@@ -17,12 +17,15 @@ import os
 import sys
 import time
 import concurrent.futures
+import threading
 from pathlib import Path
 
 BASE_DIR = Path(__file__).parent.resolve()
 CONFIG_FILE = BASE_DIR / "sync_config.json"
 STATE_DIR = BASE_DIR / "tmp_state"
 STATE_DIR.mkdir(exist_ok=True)
+
+_config_lock = threading.Lock()
 
 def build_env():
     import os as _os
@@ -62,12 +65,20 @@ def _send_disable_notify(tid, group_name):
         print(f"[_send_disable_notify] failed: {e}")
 
 def _save_config(cfg):
-    """将更新后的配置写回 sync_config.json"""
-    try:
-        with open(CONFIG_FILE, "w", encoding="utf-8-sig") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"[_save_config] failed: {e}")
+    """将更新后的配置写回 sync_config.json（原子写入，防并发损坏）"""
+    tmp = CONFIG_FILE.with_suffix(".tmp")
+    with _config_lock:
+        try:
+            with open(tmp, "w", encoding="utf-8-sig") as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+            tmp.replace(CONFIG_FILE)
+        except Exception as e:
+            print(f"[_save_config] failed: {e}")
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except Exception:
+                    pass
 
 def run_worker(tid, group_name, task):
     """单 worker：调用原生 msgflow_worker 模块处理，输出写入 per-task 独立日志"""

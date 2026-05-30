@@ -10,29 +10,33 @@ import datetime
 import os
 import concurrent.futures
 import time as _time
+import threading
+import traceback
 from pathlib import Path
 
-# --- 配置：从 openclaw.json 读取 API key ---
-def _load_openclaw_config():
-    config_path = Path(os.environ.get("OPENCLAW_CONFIG", "C:\\Users\\Administrator\\.openclaw\\openclaw.json"))
-    try:
-        with open(config_path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return None
+# Lazy-load API key on first use (allows config hot-reload without restarting)
+_minimax_api_key = None
 
-_config = _load_openclaw_config()
-if _config:
-    _models_cfg = _config.get("models", {}).get("providers", {}).get("minimax", {})
-    MINIMAX_API_KEY = _models_cfg.get("apiKey", "")
-if not MINIMAX_API_KEY:
-    raise RuntimeError("无法从 openclaw.json 加载 MiniMax API Key，请检查 models.providers.minimax.apiKey")
-
-OCR_MAX_WORKERS = 6   # 并发 OCR 线程数
-OCR_TIMEOUT_SEC = 40  # 单次 OCR 超时
+def _get_minimax_api_key():
+    global _minimax_api_key
+    if _minimax_api_key is None:
+        config_path = Path(os.environ.get("OPENCLAW_CONFIG", "C:\\Users\\Administrator\\.openclaw\\openclaw.json"))
+        try:
+            with open(config_path, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            key = cfg.get("models", {}).get("providers", {}).get("minimax", {}).get("apiKey", "")
+            if not key:
+                raise RuntimeError("无法从 openclaw.json 加载 MiniMax API Key，请检查 models.providers.minimax.apiKey")
+            _minimax_api_key = key
+        except Exception as e:
+            raise RuntimeError(f"无法从 openclaw.json 加载 MiniMax API Key: {e}")
+    return _minimax_api_key
 
 BASE_DIR = Path(__file__).parent.resolve()
 LOG_DIR  = BASE_DIR / "logs"
+OCR_MAX_WORKERS = 6
+OCR_TIMEOUT_SEC = 40
+_llm_count_lock = threading.Lock()
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 每日 LLM 计数文件
@@ -44,18 +48,20 @@ def _get_llm_count_file():
 def _get_llm_count_today():
     fpath = _get_llm_count_file()
     try:
-        return int(fpath.read_text().strip()) if fpath.exists() else 0
-    except:
+        with _llm_count_lock:
+            return int(fpath.read_text().strip()) if fpath.exists() else 0
+    except Exception:
         return 0
 
 def _increment_llm_count():
     fpath = _get_llm_count_file()
-    try:
-        count = int(fpath.read_text().strip()) if fpath.exists() else 0
-    except:
-        count = 0
-    count += 1
-    fpath.write_text(str(count))
+    with _llm_count_lock:
+        try:
+            count = int(fpath.read_text().strip()) if fpath.exists() else 0
+        except Exception:
+            count = 0
+        count += 1
+        fpath.write_text(str(count))
     return count
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -71,15 +77,20 @@ def _llm_log(msg, level="INFO", task_tid=None):
     """写入当日 llm 日志，task_tid 时同时写全局 + task 独立日志"""
     now = datetime.datetime.now()
     ts  = now.strftime("%Y-%m-%d %H:%M:%S")
-    total = _get_llm_count_today()
+    # 获取计数要在锁外侧，避免和 _increment_llm_count 死锁
+    try:
+        total = int(_get_llm_count_file().read_text().strip()) if _get_llm_count_file().exists() else 0
+    except Exception:
+        total = 0
     line = f"[{ts}][{level}][TID={task_tid}] {msg} (today_llm_calls={total})"
     print(line, file=sys.stderr)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    with open(_get_llm_log_file(), "a", encoding="utf-8") as f:
-        f.write(line + "\n")
-    if task_tid:
-        with open(_get_llm_log_file(task_tid), "a", encoding="utf-8") as f:
+    with _llm_count_lock:
+        with open(_get_llm_log_file(), "a", encoding="utf-8") as f:
             f.write(line + "\n")
+        if task_tid:
+            with open(_get_llm_log_file(task_tid), "a", encoding="utf-8") as f:
+                f.write(line + "\n")
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 主 OCR 日志（写入 logs/ocr_YYYY-MM-DD.log）
@@ -144,7 +155,7 @@ def _ocr_one(args, task_tid=None):
         # ── 构造请求 ──
         url = "https://api.minimaxi.com/v1/coding_plan/vlm"
         headers = {
-            "Authorization": f"Bearer {MINIMAX_API_KEY}",
+            "Authorization": f"Bearer {_get_minimax_api_key()}",
             "Content-Type": "application/json"
         }
         payload = {

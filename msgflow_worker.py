@@ -11,6 +11,7 @@ import base64
 import re
 import requests
 import concurrent.futures
+import traceback
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -29,23 +30,26 @@ USER_NOTIFY_ID = None  # 启动时从配置文件加载
 STATE_DIR.mkdir(exist_ok=True)
 
 
-def send_notify(text):
+def send_notify(text, notify_ids=None):
     """发送错误/失败通知到个人飞书账号(支持多 ID)"""
-    if not USER_NOTIFY_ID:
+    ids = notify_ids or []
+    if not ids:
         return
-    for uid in USER_NOTIFY_ID:
+    for uid in ids:
         _send_notify_one(text, uid)
 
 def _send_notify_one(text, uid):
     """发送给单个 user_id"""
+    import uuid
     data = json.dumps({
         "receive_id": uid,
         "msg_type": "text",
         "content": json.dumps({"text": text}, ensure_ascii=False)
     }, ensure_ascii=False)
     tmp_dir = BASE_DIR
-    data_file = tmp_dir / "_notify_data.json"
-    params_file = tmp_dir / "_notify_params.json"
+    uid_hex = uuid.uuid4().hex
+    data_file = tmp_dir / f"_notify_data_{uid_hex}.json"
+    params_file = tmp_dir / f"_notify_params_{uid_hex}.json"
     try:
         with open(data_file, "w", encoding="utf-8") as f:
             json.dump(json.loads(data), f, ensure_ascii=False)
@@ -54,7 +58,7 @@ def _send_notify_one(text, uid):
         env = build_env()
         result = subprocess.run(
             ["powershell", "-ExecutionPolicy", "Bypass", "-Command",
-             f"& lark-cli api post /open-apis/im/v1/messages --params '@./_notify_params.json' --data '@./_notify_data.json'"],
+             f"& lark-cli api post /open-apis/im/v1/messages --params '@{params_file}' --data '@{data_file}'"],
             capture_output=True, env=env, cwd=str(tmp_dir), timeout=15
         )
         r = result.stdout.decode("utf-8", errors="replace").strip()
@@ -111,7 +115,7 @@ def parse_out(proc):
     if out:
         try:
             return json.loads(out)
-        except:
+        except Exception:
             pass
     return {"code": -1, "msg": out + err}
 
@@ -122,7 +126,7 @@ def parse_raw(stdout, stderr):
     if out:
         try:
             return json.loads(out)
-        except:
+        except Exception:
             pass
     return {"code": -1, "msg": out + err}
 
@@ -273,7 +277,7 @@ def fetch_youdao_note(url):
         print(f"[Link] Youdao timeout for {url[:60]}, returning original URL")
         return [url]
     except Exception as e:
-        print(f"[Link] Youdao fetch failed {url[:60]}: {e}")
+        print(f"[Link] Youdao fetch failed {url[:60]}: {e}\n{traceback.format_exc()}")
         return [url]
 
     html = r.text
@@ -318,7 +322,7 @@ def fetch_docx(url):
     if tmp.exists():
         try:
             tmp.unlink()
-        except:
+        except Exception:
             pass
 
     try:
@@ -343,12 +347,12 @@ def fetch_docx(url):
                 paragraphs.append(t)
         return paragraphs if paragraphs else [url]
     except Exception as e:
-        print(f"[Link] Docx parse failed {url[:60]}: {e}")
+        print(f"[Link] Docx parse failed {url[:60]}: {e}\n{traceback.format_exc()}")
         return [url]
     finally:
         try:
             tmp.unlink()
-        except:
+        except Exception:
             pass
 
 
@@ -476,7 +480,12 @@ _DOWNLOAD_WORKERS = 6  # 下载并发线程数
 def _download_image_single(args):
     """单张图片下载,供线程池调用。返回 (image_key, local_b64_or_None)"""
     image_key, message_id = args
-    img_path = BASE_DIR / f"tmp_ocr_{image_key.replace('-','').replace('_','')}.png"
+    # Validate image_key: only allow alphanumeric, dash, underscore; prevent path traversal
+    safe_key = re.sub(r'[^a-zA-Z0-9_-]', '', image_key)
+    if not safe_key or safe_key != image_key:
+        print(f"[OCR][download] Invalid image_key rejected: {image_key[:40]}...")
+        return (image_key, None)
+    img_path = BASE_DIR / f"tmp_ocr_{safe_key}.png"
     img_filename = img_path.name  # 相对文件名给 lark-cli 用
     if img_path.exists():
         try:
@@ -560,11 +569,11 @@ def ocr_images_batch(image_key_to_b64, filters, task_tid=None):
     task_tid: 若传入则同时写 logs/llm_task_N_YYYY-MM-DD.log
     返回: dict {image_key: ocr_text_or_None}
     """
-    from importlib import import_module
     if not image_key_to_b64:
         return {}
-    ocr_mod = import_module("ocr_engine")
     items = [(b64, ik) for ik, b64 in image_key_to_b64.items()]
+    from importlib import import_module
+    ocr_mod = import_module("ocr_engine")
     ocr_results = ocr_mod.ocr_batch(items, task_tid=task_tid)
     return {ik: text for ik, text in zip(image_key_to_b64.keys(), ocr_results)}
 
@@ -575,7 +584,7 @@ def extract_text_and_images(body_content):
         return [], []
     try:
         obj = json.loads(body_content)
-    except:
+    except Exception:
         return [body_content], []
 
     text_parts = []
@@ -666,7 +675,7 @@ def _normalize_chat_ids(raw_chat_ids):
     return result
 
 
-def process_task(tid, task, filters):
+def process_task(tid, task, filters, notify_ids=None):
     """
     处理一个 Task(支持多 chat_ids + 多 webhooks)。
     每个 chat_id 独立拉取、独立 cursor,按空行分段推送至所有 webhooks。
@@ -680,20 +689,20 @@ def process_task(tid, task, filters):
     if init_time:
         try:
             ts = int(time.mktime(time.strptime(init_time, "%Y-%m-%d %H:%M:%S")))
-        except:
+        except Exception:
             ts = None
 
     total_count = 0
     for entry in normalized:
         chat_id = entry.get("chat_id")
         chat_group_name = entry.get("chat_group_name", group_name)  # 无 per-chat 名则用 task group_name
-        cnt = _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name)
+        cnt = _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name, notify_ids)
         total_count += cnt
 
     print(f"[Task {tid}] {group_name} done. Sent {total_count} msgs across {len(normalized)} chat(s).")
 
 
-def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name=None):
+def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name=None, notify_ids=None):
     """处理单个 chat_id 的消息拉取与推送
     chat_group_name: 用于多 chat_id 时卡片头部的来源群名称显示"""
     cur = STATE_DIR / f"{chat_id}_cursor.txt"
@@ -711,11 +720,17 @@ def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, cha
                 last_id = raw
 
     # 全局URL去重集合(跨消息、跨session持久化)
+    # 限制最大条数防止 OOM，超出时清理最旧的一半
+    _SEEN_URL_MAX = 50000
     seen_urls = set()
     if url_seen.exists():
-        for line in url_seen.read_text(encoding="utf-8").splitlines():
+        lines = url_seen.read_text(encoding="utf-8").splitlines()
+        for line in lines:
             if line.strip():
                 seen_urls.add(line.strip())
+        if len(seen_urls) > _SEEN_URL_MAX:
+            sorted_urls = sorted(seen_urls)
+            seen_urls = set(sorted_urls[len(sorted_urls)//2:])
 
     seen_urls_changed = False
 
@@ -744,7 +759,7 @@ def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, cha
             else:
                 print(f"[{tid}] Chat {chat_id} init_time query failed: code={r.get('code')}")
             if _check_auth_error(r):
-                send_notify(f"🔑 Task {tid} Auth Expired\n\n{group_name}\n需要重新登录 lark-cli auth login")
+                send_notify(f"🔑 Task {tid} Auth Expired\n\n{group_name}\n需要重新登录 lark-cli auth login", notify_ids=notify_ids)
                 sys.exit(1)
         else:
             # cursor 丢失且无 init_time：拉取最新消息，用其 msg_id 和 create_time 作为 cursor
@@ -766,7 +781,7 @@ def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, cha
                     print(f"[{tid}] Chat {chat_id} cursor restored: msg_id={last_id}, ct={last_ct}")
                     return 0  # 只建立 cursor，不处理历史消息
             elif _check_auth_error(r_latest):
-                send_notify(f"🔑 Task {tid} Auth Expired\n\n{group_name}\n需要重新登录 lark-cli auth login")
+                send_notify(f"🔑 Task {tid} Auth Expired\n\n{group_name}\n需要重新登录 lark-cli auth login", notify_ids=notify_ids)
                 sys.exit(1)
             else:
                 print(f"[{tid}] Chat {chat_id} failed to fetch latest message, skipping")
@@ -785,7 +800,7 @@ def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, cha
             resume_ts = last_ct_sec + 2
             start_time_str = str(resume_ts)
             print(f"[{tid}] Chat {chat_id} resume from cursor ct={last_ct}, start_time={start_time_str}")
-        except:
+        except Exception:
             start_time_str = None
     elif ts:
         start_time_str = str(ts)
@@ -804,7 +819,7 @@ def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, cha
         # 防御性断言：start_time 和 page_token 绝对不能同时传给 messages list API
         # 否则飞书 API 会退化为从群最早消息开始拉取
         if "start_time" in p and "page_token" in p:
-            send_notify(f"⚠️ Task {tid} {group_name} 同时有 start_time 和 page_token！请检查代码！")
+            send_notify(f"⚠️ Task {tid} {group_name} 同时有 start_time 和 page_token！请检查代码！", notify_ids=notify_ids)
             raise RuntimeError(f"[Bug] Chat {chat_id} 传了 start_time + page_token 给 messages list API")
 
         r = run_lark("get", "/open-apis/im/v1/messages", params=p, timeout=15)
@@ -812,9 +827,9 @@ def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, cha
             err_msg = f"API err {r.get('code')}: {r.get('msg', '')}"
             print(f"[{tid}] Chat {chat_id} {err_msg}")
             if _check_auth_error(r):
-                send_notify(f"🔑 Task {tid} Auth Expired\n\n{group_name}\n需要重新登录 lark-cli auth login")
+                send_notify(f"🔑 Task {tid} Auth Expired\n\n{group_name}\n需要重新登录 lark-cli auth login", notify_ids=notify_ids)
                 break
-            send_notify(f"❌ Task {tid} / Chat {chat_id} API Error\n\n{group_name}\n{err_msg}")
+            send_notify(f"❌ Task {tid} / Chat {chat_id} API Error\n\n{group_name}\n{err_msg}", notify_ids=notify_ids)
             break
 
         items = r.get("data", {}).get("items", [])
@@ -846,7 +861,7 @@ def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, cha
                         break
                 if has_blacklisted:
                     print(f"[{tid}] Chat {chat_id} blacklisted URL detected, discarding: {msg_id[:20]}...")
-                    send_notify(f"🚫 Task {tid} Blacklisted URL\n\n{group_name}\nmsg_id={msg_id[:30]}...")
+                    send_notify(f"🚫 Task {tid} Blacklisted URL\n\n{group_name}\nmsg_id={msg_id[:30]}...", notify_ids=notify_ids)
                     if msg_id:
                         _write_cursor(cur, msg_id, ct)
                     continue
@@ -948,7 +963,7 @@ def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, cha
                 ok = _send_card(para, ymd_hms, webhooks, tid, group_name, header_label=header_label, skip_time_head=skip_time_head)
                 if not ok:
                     print(f"[{tid}] __PUSH_FAIL__")
-                    send_notify(f"❌ Task {tid} Webhook Fail\n\n{group_name}\nmsg_id={msg_id[:30]}...")
+                    send_notify(f"❌ Task {tid} Webhook Fail\n\n{group_name}\nmsg_id={msg_id[:30]}...", notify_ids=notify_ids)
                 else:
                     print(f"[{tid}] __PUSH_OK__")
                 count += 1
@@ -974,18 +989,17 @@ def main():
     target = sys.argv[1] if len(sys.argv) > 1 else None
     with open(CONFIG_FILE, encoding="utf-8-sig") as f:
         cfg = json.load(f)
-    global USER_NOTIFY_ID
     flt = cfg.get("global_filters", {})
-    USER_NOTIFY_ID = cfg.get("notify_user_id") or []
-    if isinstance(USER_NOTIFY_ID, str):
-        USER_NOTIFY_ID = [USER_NOTIFY_ID]
+    notify_user_id = cfg.get("notify_user_id") or []
+    if isinstance(notify_user_id, str):
+        notify_user_id = [notify_user_id]
     for i, t in enumerate(cfg.get("tasks", [])):
         tid = i + 1
         if target and int(target) != tid:
             continue
         try:
             print(f"Task {tid} running...")
-            process_task(tid, t, flt)
+            process_task(tid, t, flt, notify_ids=notify_user_id)
         except Exception as e:
             import traceback
             tb_str = ""
@@ -995,7 +1009,7 @@ def main():
                 tb_str = str(e)
             err_msg = f"[Task {tid} CRASH] {type(e).__name__}: {e}\n{tb_str[:500]}"
             print(err_msg, file=sys.stderr)
-            send_notify(f"❌ Task {tid} Failed\n\n{err_msg[:500]}")
+            send_notify(f"❌ Task {tid} Failed\n\n{err_msg[:500]}", notify_ids=notify_user_id)
 
 
 if __name__ == "__main__":
