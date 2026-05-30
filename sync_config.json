@@ -1,0 +1,241 @@
+﻿{
+    "global_filters": {
+        "keywords": [
+            "防断更\\+微信：522513733一手订阅",
+            "522513733",
+            "小植物",
+            "1980845116",
+            "非小植物群随机出坑票跌停",
+            "prp7878",
+            "ID：100189",
+            "防断更\\+小植物VX：prp7878",
+            "这张图片中的文字内容如下",
+            "红色水印",
+            "图片中没有文字",
+            "该图片中没有文字"
+        ],
+        "url_patterns": [
+            "pan.baidu.com",
+            "tieba.baidu.com",
+            "weibo.com",
+            "bilibili.com",
+            "douyin.com"
+        ]
+    },
+    "notify_user_id": "oc_efbc1e8c0b56318b00cd75083f7eb0ac",
+    "tasks": [
+        {
+            "group_name": "花月痕",
+            "init_time": "2026-05-30 00:00:00",
+            "chat_ids": [
+                "oc_1539d810483e19f72074f6f939ee8e9d"
+            ],
+            "webhooks": [
+                "https://open.feishu.cn/open-apis/bot/v2/hook/8215705e-1e27-4b83-a672-8dcc8787e2d8"
+            ],
+            "interval_windows": [],
+            "enable": true,
+            "fail_count": 0
+        },
+        {
+            "group_name": "小猎豹",
+            "init_time": "2026-05-30 00:00:00",
+            "chat_ids": [
+                "oc_2778c4634e51c1b8310b5959547ce558"
+            ],
+            "webhooks": [
+                "https://open.feishu.cn/open-apis/bot/v2/hook/3167d511-4a50-495b-b35d-475294eb27ea"
+            ],
+            "interval_windows": [],
+            "enable": true,
+            "fail_count": 0
+        },
+        {
+            "group_name": "私募机构圈",
+            "init_time": "2026-05-30 00:00:00",
+            "chat_ids": [
+                "oc_a4c7bfce4e5a4fd73894209487f63307"
+            ],
+            "webhooks": [
+                "https://open.feishu.cn/open-apis/bot/v2/hook/a4aef3e9-6871-4370-b09f-59b84b3540ba"
+            ],
+            "interval_windows": [],
+            "enable": true,
+            "fail_count": 0
+        },
+        {
+            "group_name": "潘凤",
+            "init_time": "2026-05-30 00:00:00",
+            "chat_ids": [
+                "oc_7a9d9ae89bc01a2892346460359afe48"
+            ],
+            "webhooks": [
+                "https://open.feishu.cn/open-apis/bot/v2/hook/b9497835-b34c-4c36-a0ce-ad6e599d882f"
+            ],
+            "interval_windows": [],
+            "enable": true,
+            "fail_count": 0
+        },
+        {
+            "group_name": "猫十三",
+            "init_time": "2026-05-30 00:00:00",
+            "chat_ids": [
+                "oc_19a9a3384e654e9711df0c80c0b3e05f"
+            ],
+            "webhooks": [
+                "https://open.feishu.cn/open-apis/bot/v2/hook/023ba090-1bd3-4082-b387-8e5eb3f24243"
+            ],
+            "interval_windows": [],
+            "enable": true,
+            "fail_count": 0
+        },
+        {
+            "group_name": "打赏大V合集",
+            "init_time": "2026-05-30 00:00:00",
+            "chat_ids": [
+                {
+                    "chat_id": "oc_fdc5d73360e0212fb5e5b226a49d90bc",
+                    "chat_group_name": "大V合集"
+                },
+                {
+                    "chat_id": "oc_71bdd39704b35ab8fcf999eac9638972",
+                    "chat_group_name": "馨儿"
+                },
+                {
+                    "chat_id": "oc_7b35bb95d103110301ba2cfb079ae29a",
+                    "chat_group_name": "橙子橙"
+                }
+            ],
+            "webhooks": [
+                "https://open.feishu.cn/open-apis/bot/v2/hook/219583ef-3438-43b6-960a-c7d1f9b0a06e"
+            ],
+            "interval_windows": [],
+            "enable": true,
+            "fail_count": 0
+        },
+        {
+            "group_name": "杰哥进阶",
+            "init_time": "2026-05-30 00:00:00",
+            "chat_ids": [
+                "oc_f23f926aded997fba978458f48ca14cf"
+            ],
+            "webhooks": [
+                "https://open.feishu.cn/open-apis/bot/v2/hook/81b7f82e-e828-42c5-817d-fe153bce5e65"
+            ],
+            "interval_windows": [],
+            "enable": true,
+            "fail_count": 0
+        },
+        {
+            "group_name": "复盘哥",
+            "init_time": "2026-05-29 15:20:00",
+            "chat_ids": [
+                "oc_e2c144b69e70af3bc062d3f7382c6346"
+            ],
+            "webhooks": [
+                "https://open.feishu.cn/open-apis/bot/v2/hook/1e6fbe14-8442-45d1-809b-9ebda4c6cdf0"
+            ],
+            "interval_windows": [],
+            "enable": true,
+            "fail_count": 0
+        },
+        {
+            "group_name": "市场消息合集",
+            "init_time": "2026-05-30 00:00:00",
+            "chat_ids": [
+                {
+                    "chat_id": "oc_9c4fca23712a44b7cb228712e2be233f",
+                    "chat_group_name": "黑火信息差"
+                },
+                {
+                    "chat_id": "oc_4ece8a2f7c8a9abdecf6e18960557d4a",
+                    "chat_group_name": "嗅嗅挖金"
+                }
+            ],
+            "webhooks": [
+                "https://open.feishu.cn/open-apis/bot/v2/hook/b7a41651-2074-43c2-bc56-143788603333"
+            ],
+            "interval_windows": [],
+            "enable": true,
+            "fail_count": 0
+        },
+        {
+            "group_name": "大师兄",
+            "init_time": "2026-05-30 00:00:00",
+            "chat_ids": [
+                "oc_e8c0263eb93eabfb67847742b1b0a6ca"
+            ],
+            "webhooks": [
+                "https://open.feishu.cn/open-apis/bot/v2/hook/641b71b9-aeab-405a-a5fa-f737118fba1b"
+            ],
+            "interval_windows": [],
+            "enable": true,
+            "fail_count": 0
+        },
+        {
+            "group_name": "樱花常开",
+            "init_time": "2026-05-30 00:00:00",
+            "chat_ids": [
+                "oc_1c04af600069fab3d277a5ef5fe0fcb8"
+            ],
+            "webhooks": [
+                "https://open.feishu.cn/open-apis/bot/v2/hook/62360f73-5965-40f6-9333-c7fffdb7263c"
+            ],
+            "interval_windows": [],
+            "enable": true,
+            "fail_count": 0
+        },
+        {
+            "group_name": "震哥",
+            "init_time": "2026-05-30 00:00:00",
+            "chat_ids": [
+                "oc_bedbc7662fbaf6f4501d4f0aa90cb1d8"
+            ],
+            "webhooks": [
+                "https://open.feishu.cn/open-apis/bot/v2/hook/ca499893-083d-4731-ba90-e22c4374b2ab"
+            ],
+            "interval_windows": [],
+            "enable": true,
+            "fail_count": 0,
+            "filter_content": [
+                "胡汉胡汉三",
+                "Tinker Bell"
+            ]
+        },
+        {
+            "group_name": "大成路",
+            "init_time": "2026-05-30 00:00:00",
+            "chat_ids": [
+                "oc_fe58d95cb604b9b26c411cd89ede4b98"
+            ],
+            "webhooks": [
+                "https://open.feishu.cn/open-apis/bot/v2/hook/b0edf0cf-a74c-4364-b8f5-3faad3f9bbbb"
+            ],
+            "interval_windows": [],
+            "enable": true,
+            "fail_count": 0,
+            "filter_content": "【老师",
+            "pre_ocr": "【老师"
+        },
+        {
+            "group_name": "宏观消息",
+            "init_time": "2026-05-30 00:00:00",
+            "chat_ids": [
+                {
+                    "chat_id": "oc_8c0e400b239940c233c8c5eca3f62647",
+                    "chat_group_name": "坦途宏观"
+                },
+                {
+                    "chat_id": "oc_072a529e0d0455bbaa04ca0c03ec6b34",
+                    "chat_group_name": "洪灏"
+                }
+            ],
+            "webhooks": [
+                "https://open.feishu.cn/open-apis/bot/v2/hook/f5e94aa2-f4da-46dc-83bf-da7c090173d3"
+            ],
+            "interval_windows": [],
+            "enable": true,
+            "fail_count": 0
+        }
+    ]
+}

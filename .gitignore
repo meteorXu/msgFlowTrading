@@ -1,0 +1,17 @@
+# Python bytecode
+__pycache__/
+*.pyc
+*.pyo
+
+# Runtime state
+tmp_state/
+*.tmp
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local overrides
+_params_msg.json
+head_version.txt
