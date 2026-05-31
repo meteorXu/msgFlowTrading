@@ -12,6 +12,7 @@ import re
 import requests
 import concurrent.futures
 import traceback
+import datetime
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -28,6 +29,29 @@ MAX_MSG_LENGTH = 30000
 USER_NOTIFY_ID = None  # 启动时从配置文件加载
 
 STATE_DIR.mkdir(exist_ok=True)
+
+
+def _ingest_to_msgflowweb(channel_uuid, messages, cfg):
+    """将消息 POST 到 msgflowweb /api/ingest"""
+    url = cfg.get("msgflowweb_ingest_url")
+    token = cfg.get("msgflowweb_ingest_token")
+    if not url or not token:
+        return
+    try:
+        resp = requests.post(url, json={
+            "channelId": channel_uuid,
+            "messages": messages,
+        }, headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }, timeout=15)
+        if resp.status_code == 200:
+            data = resp.json()
+            print(f"[INGEST] -> msgflowweb {data.get('newCount', 0)} new, {data.get('skipCount', 0)} skip")
+        else:
+            print(f"[INGEST] msgflowweb error {resp.status_code}: {resp.text[:100]}")
+    except Exception as e:
+        print(f"[INGEST] failed: {e}")
 
 
 def send_notify(text, notify_ids=None):
@@ -675,7 +699,7 @@ def _normalize_chat_ids(raw_chat_ids):
     return result
 
 
-def process_task(tid, task, filters, notify_ids=None):
+def process_task(tid, task, filters, notify_ids=None, cfg=None):
     """
     处理一个 Task(支持多 chat_ids + 多 webhooks)。
     每个 chat_id 独立拉取、独立 cursor,按空行分段推送至所有 webhooks。
@@ -693,16 +717,22 @@ def process_task(tid, task, filters, notify_ids=None):
             ts = None
 
     total_count = 0
+    ingest_queue = []  # 收集成功推送的消息，用于同步到 msgflowweb
     for entry in normalized:
         chat_id = entry.get("chat_id")
         chat_group_name = entry.get("chat_group_name", group_name)  # 无 per-chat 名则用 task group_name
-        cnt = _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name, notify_ids)
+        cnt = _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name, notify_ids, ingest_queue)
         total_count += cnt
 
     print(f"[Task {tid}] {group_name} done. Sent {total_count} msgs across {len(normalized)} chat(s).")
 
+    # 同步完成后推送到 msgflowweb
+    channel_uuid = task.get("channelUuid", "")
+    if channel_uuid and ingest_queue:
+        _ingest_to_msgflowweb(channel_uuid, ingest_queue, cfg)
 
-def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name=None, notify_ids=None):
+
+def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name=None, notify_ids=None, ingest_queue=None):
     """处理单个 chat_id 的消息拉取与推送
     chat_group_name: 用于多 chat_id 时卡片头部的来源群名称显示"""
     cur = STATE_DIR / f"{chat_id}_cursor.txt"
@@ -966,6 +996,13 @@ def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, cha
                     send_notify(f"❌ Task {tid} Webhook Fail\n\n{group_name}\nmsg_id={msg_id[:30]}...", notify_ids=notify_ids)
                 else:
                     print(f"[{tid}] __PUSH_OK__")
+                    if ingest_queue is not None:
+                        ts_sec = int(ct) // 1000 if ct and ct.isdigit() else int(time.time())
+                        ingest_queue.append({
+                            "feishuMsgId": msg_id,
+                            "content": para,
+                            "createdAt": datetime.datetime.utcfromtimestamp(ts_sec).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        })
                 count += 1
                 print(f"[{tid}] Chat {chat_id} sent card: {msg_id[:20]}...")
 
@@ -999,7 +1036,7 @@ def main():
             continue
         try:
             print(f"Task {tid} running...")
-            process_task(tid, t, flt, notify_ids=notify_user_id)
+            process_task(tid, t, flt, notify_ids=notify_user_id, cfg=cfg)
         except Exception as e:
             import traceback
             tb_str = ""
