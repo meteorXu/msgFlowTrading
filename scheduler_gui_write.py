@@ -10,62 +10,128 @@ $BASE_DIR = Split-Path -Parent $MyInvocation.MyCommand.Path
 $CONFIG_FILE = Join-Path $BASE_DIR "sync_config.json"
 $STATE_DIR = Join-Path $BASE_DIR "tmp_state"
 $SCRIPT = Join-Path $BASE_DIR "msgflowtrading.ps1"
+$STOCK_SCRIPT = Join-Path $BASE_DIR "stock_temperature.py"
 
 $frm = New-Object System.Windows.Forms.Form
 $frm.Text = "msgflowtrading task scheduler manager"
-$frm.Size = New-Object System.Drawing.Size(500, 370)
+$frm.Size = New-Object System.Drawing.Size(580, 440)
 $frm.StartPosition = "CenterScreen"
 $frm.FormBorderStyle = "FixedDialog"
 $frm.MaximizeBox = $false
 
+# ============================================
+# Section 1: Stock Temperature Controls
+# ============================================
+$lblStockSection = New-Object System.Windows.Forms.Label
+$lblStockSection.Location = New-Object System.Drawing.Point(20, 10)
+$lblStockSection.Size = New-Object System.Drawing.Size(200, 18)
+$lblStockSection.Text = "Stock Temperature Crawler"
+$lblStockSection.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 8, [System.Drawing.FontStyle]::Bold)
+
+$chkStockEnabled = New-Object System.Windows.Forms.CheckBox
+$chkStockEnabled.Location = New-Object System.Drawing.Point(20, 32)
+$chkStockEnabled.Size = New-Object System.Drawing.Size(150, 20)
+$chkStockEnabled.Text = "Enable Stock Crawler"
+$chkStockEnabled.Checked = $true
+
+$lblStockInterval = New-Object System.Windows.Forms.Label
+$lblStockInterval.Location = New-Object System.Drawing.Point(180, 32)
+$lblStockInterval.Size = New-Object System.Drawing.Size(80, 20)
+$lblStockInterval.Text = "Interval (s):"
+
+$txtStockInterval = New-Object System.Windows.Forms.TextBox
+$txtStockInterval.Location = New-Object System.Drawing.Point(265, 30)
+$txtStockInterval.Size = New-Object System.Drawing.Size(50, 22)
+$txtStockInterval.TextAlign = [System.Windows.Forms.HorizontalAlignment]::Right
+$txtStockInterval.Text = "30"
+
+$btnStockStart = New-Object System.Windows.Forms.Button
+$btnStockStart.Location = New-Object System.Drawing.Point(330, 28)
+$btnStockStart.Size = New-Object System.Drawing.Size(100, 26)
+$btnStockStart.Text = "Start"
+
+$btnStockStop = New-Object System.Windows.Forms.Button
+$btnStockStop.Location = New-Object System.Drawing.Point(440, 28)
+$btnStockStop.Size = New-Object System.Windows.Size(100, 26)
+$btnStockStop.Text = "Stop"
+$btnStockStop.BackColor = [System.Drawing.Color]::LightCoral
+
+$lblStockStatus = New-Object System.Windows.Forms.Label
+$lblStockStatus.Location = New-Object System.Drawing.Point(20, 58)
+$lblStockStatus.Size = New-Object System.Drawing.Size(520, 18)
+$lblStockStatus.Text = "Stock crawler: Stopped"
+$lblStockStatus.ForeColor = [System.Drawing.Color]::Gray
+
+# ============================================
+# Section 2: Task Scheduler Controls
+# ============================================
+$sepLine = New-Object System.Windows.Forms.Label
+$sepLine.Location = New-Object System.Drawing.Point(20, 82)
+$sepLine.Size = New-Object System.Drawing.Size(540, 10)
+$sepLine.BorderStyle = [System.Windows.Forms.BorderStyle]::Fixed3
+
+$lblTaskSection = New-Object System.Windows.Forms.Label
+$lblTaskSection.Location = New-Object System.Drawing.Point(20, 95)
+$lblTaskSection.Size = New-Object System.Drawing.Size(200, 18)
+$lblTaskSection.Text = "Feishu Task Scheduler"
+$lblTaskSection.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 8, [System.Drawing.FontStyle]::Bold)
+
 $lblInterval = New-Object System.Windows.Forms.Label
-$lblInterval.Location = New-Object System.Drawing.Point(20, 18)
+$lblInterval.Location = New-Object System.Drawing.Point(20, 118)
 $lblInterval.Size = New-Object System.Drawing.Size(100, 22)
 $lblInterval.Text = "Refresh interval (s):"
 
 $txtInterval = New-Object System.Windows.Forms.TextBox
-$txtInterval.Location = New-Object System.Drawing.Point(125, 16)
+$txtInterval.Location = New-Object System.Drawing.Point(125, 116)
 $txtInterval.Size = New-Object System.Drawing.Size(70, 22)
-$txtInterval.TextAlign = "Right"
+$txtInterval.TextAlign = [System.Windows.Forms.HorizontalAlignment]::Right
 $txtInterval.Text = "30"
 
 $lblHint = New-Object System.Windows.Forms.Label
-$lblHint.Location = New-Object System.Drawing.Point(200, 18)
+$lblHint.Location = New-Object System.Drawing.Point(200, 118)
 $lblHint.Size = New-Object System.Drawing.Size(180, 20)
 $lblHint.Text = "(must divide 60 evenly)"
 $lblHint.ForeColor = [System.Drawing.Color]::Gray
 
 $btnStart = New-Object System.Windows.Forms.Button
-$btnStart.Location = New-Object System.Drawing.Point(20, 48)
+$btnStart.Location = New-Object System.Drawing.Point(20, 148)
 $btnStart.Size = New-Object System.Drawing.Size(130, 32)
 $btnStart.Text = "Start Tasks"
 
 $btnStop = New-Object System.Windows.Forms.Button
-$btnStop.Location = New-Object System.Drawing.Point(160, 48)
+$btnStop.Location = New-Object System.Drawing.Point(160, 148)
 $btnStop.Size = New-Object System.Drawing.Size(130, 32)
 $btnStop.Text = "Stop All Tasks"
 $btnStop.BackColor = [System.Drawing.Color]::LightCoral
 
 $btnAdvanced = New-Object System.Windows.Forms.Button
-$btnAdvanced.Location = New-Object System.Drawing.Point(300, 48)
+$btnAdvanced.Location = New-Object System.Drawing.Size(300, 148)
 $btnAdvanced.Size = New-Object System.Drawing.Size(120, 32)
 $btnAdvanced.Text = "Advanced"
 
 $txtLog = New-Object System.Windows.Forms.TextBox
-$txtLog.Location = New-Object System.Drawing.Point(20, 88)
-$txtLog.Size = New-Object System.Drawing.Size(450, 200)
+$txtLog.Location = New-Object System.Drawing.Point(20, 188)
+$txtLog.Size = New-Object System.Drawing.Size(530, 160)
 $txtLog.Multiline = $true
 $txtLog.ReadOnly = $true
 $txtLog.ScrollBars = "Vertical"
 $txtLog.Font = New-Object System.Drawing.Font("Consolas", 9)
 
 $lblStatus = New-Object System.Windows.Forms.Label
-$lblStatus.Location = New-Object System.Drawing.Point(20, 295)
-$lblStatus.Size = New-Object System.Drawing.Size(450, 20)
+$lblStatus.Location = New-Object System.Drawing.Point(20, 355)
+$lblStatus.Size = New-Object System.Drawing.Size(530, 20)
 $lblStatus.Text = "Ready"
 $lblStatus.ForeColor = [System.Drawing.Color]::DarkGreen
 
-$frm.Controls.AddRange(@($lblInterval, $txtInterval, $lblHint, $btnStart, $btnStop, $btnAdvanced, $txtLog, $lblStatus))
+# Add all controls
+$frm.Controls.AddRange(@(
+    $lblStockSection, $chkStockEnabled, $lblStockInterval, $txtStockInterval,
+    $btnStockStart, $btnStockStop, $lblStockStatus,
+    $sepLine,
+    $lblTaskSection, $lblInterval, $txtInterval, $lblHint,
+    $btnStart, $btnStop, $btnAdvanced,
+    $txtLog, $lblStatus
+))
 
 function Log {
     param([string]$Msg)
@@ -87,7 +153,6 @@ function Get-CurrentTasks {
 }
 
 function Refresh-TaskList {
-    $txtLog.Clear()
     $tasks = Get-CurrentTasks
     $ts = Get-Date -Format "HH:mm:ss"
     if ($tasks.Count -eq 0) {
@@ -103,16 +168,16 @@ function Refresh-TaskList {
 function Validate-Interval {
     $val = $txtInterval.Text.Trim()
     if (-not ($val -match "^\d+$")) {
-        [System.Windows.Forms.MessageBox]::Show("Please enter a positive integer", "Input Error", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
+        [System.Windows.Forms.MessageBox]::Show("Please enter a positive integer", "Input Error", [System.Windows.Forms.MessageBoxBoxButtons]::OK, [System.Windows.Forms.MessageBoxBoxIcon]::Warning)
         return $false
     }
     $interval = [int]$val
     if ($interval -lt 1 -or $interval -gt 3600) {
-        [System.Windows.Forms.MessageBox]::Show("Interval must be between 1 and 3600 seconds", "Input Error", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
+        [System.Windows.Forms.MessageBox]::Show("Interval must be between 1 and 3600 seconds", "Input Error", [System.Windows.Forms.MessageBoxBoxButtons]::OK, [System.Windows.Forms.MessageBoxBoxIcon]::Warning)
         return $false
     }
     if ((60 % $interval) -ne 0) {
-        [System.Windows.Forms.MessageBox]::Show("Interval must divide 60 evenly (e.g. 1,2,3,4,5,6,10,12,15,20,30,60,120,300...)", "Input Error", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
+        [System.Windows.Forms.MessageBox]::Show("Interval must divide 60 evenly (e.g. 1,2,3,4,5,6,10,12,15,20,30,60,120,300...)", "Input Error", [System.Windows.Forms.MessageBoxBoxButtons]::OK, [System.Windows.Forms.MessageBoxBoxIcon]::Warning)
         return $false
     }
     return $interval
@@ -173,7 +238,7 @@ function Show-AdvancedDialog {
     $panel.Location = New-Object System.Drawing.Point(15, 65)
     $panel.Size = New-Object System.Drawing.Size(575, 340)
     $panel.AutoScroll = $true
-    $panel.BorderStyle = "FixedSingle"
+    $panel.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
 
     $tasks = Load-TaskInitTimes
     $rowControls = @()
@@ -251,21 +316,83 @@ function Show-AdvancedDialog {
     }
 }
 
+# ============================================
+# Stock Temperature Task Logic
+# ============================================
+$stockJobRunning = $false
+
+function Get-StockJobStatus {
+    $task = Get-ScheduledTask -TaskName "mf_stock" -ErrorAction SilentlyContinue
+    if ($task) {
+        $info = $task | Get-ScheduledTaskInfo
+        return $info.State
+    }
+    return "None"
+}
+
+function Update-StockStatus {
+    $state = Get-StockJobStatus
+    if ($state -eq "Running") {
+        $lblStockStatus.Text = "Stock crawler: Running"
+        $lblStockStatus.ForeColor = [System.Drawing.Color]::DarkGreen
+    } else {
+        $lblStockStatus.Text = "Stock crawler: Stopped"
+        $lblStockStatus.ForeColor = [System.Drawing.Color]::Gray
+    }
+}
+
+$btnStockStart.Add_Click({
+    $interval = $txtStockInterval.Text.Trim()
+    if (-not ($interval -match "^\d+$") -or [int]$interval -lt 5) {
+        [System.Windows.Forms.MessageBox]::Show("Interval must be >= 5 seconds", "Input Error", [System.Windows.Forms.MessageBoxBoxButtons]::OK, [System.Windows.Forms.MessageBoxBoxIcon]::Warning)
+        return
+    }
+
+    Log "Starting stock crawler (interval=${interval}s)..."
+
+    # Remove existing task if any
+    Get-ScheduledTask -TaskName "mf_stock" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
+
+    # Create stock temperature scheduled task
+    $taskName = "mf_stock"
+    $arg = "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$STOCK_SCRIPT`""
+    $action = New-ScheduledTaskAction -Execute "python.exe" -Argument $arg
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+    $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Seconds $interval) -RepetitionDuration (New-TimeSpan -Days 9999)
+
+    Register-ScheduledTask -TaskName $taskName -Trigger $trigger -Action $action -Settings $settings -Force
+    Log "Stock crawler task registered: $taskName"
+    Update-StockStatus
+})
+
+$btnStockStop.Add_Click({
+    Log "Stopping stock crawler..."
+    Get-ScheduledTask -TaskName "mf_stock" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
+    Log "Stock crawler stopped"
+    Update-StockStatus
+})
+
+# ============================================
+# Main Timer
+# ============================================
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 30000
 $timer.Add_Tick({
     $tasks = Get-CurrentTasks
     $statusLine = if ($tasks.Count -eq 0) { "No running tasks" } else { "mf_01=$((($tasks | Where-Object { $_.Name -eq 'mf_01' }).State)) mf_02=$((($tasks | Where-Object { $_.Name -eq 'mf_02' }).State))" }
     $lblStatus.Text = $statusLine
+
+    # Update stock crawler status
+    Update-StockStatus
+
     $ts = Get-Date -Format "HH:mm:ss"
-    $txtLog.Clear()
-    $txtLog.AppendText("[$ts] Task count: $($tasks.Count)`r`n")
-    $tasks | ForEach-Object {
-        $txtLog.AppendText("  $($_.Name) | $($_.State) | Next:$($_.NextRun)`r`n")
-    }
+    $txtLog.AppendText("[$ts] Task check: $($tasks.Count) feishu tasks`r`n")
 })
 $timer.Start()
 
+# ============================================
+# Feishu Task Button Events
+# ============================================
 $btnStart.Add_Click({
     $interval = Validate-Interval
     if ($null -eq $interval) { return }
@@ -273,6 +400,7 @@ $btnStart.Add_Click({
     Log "Installing tasks (interval=$($interval)s)..."
 
     Get-ScheduledTask -TaskName "mf_*" -ErrorAction SilentlyContinue |
+        Where-Object { $_.TaskName -ne "mf_stock" } |
         Unregister-ScheduledTask -Confirm:$false
     Log "Cleaned old tasks"
 
@@ -304,8 +432,9 @@ $btnStart.Add_Click({
 $btnStop.Add_Click({
     Log "Stopping all tasks..."
     Get-ScheduledTask -TaskName "mf_*" -ErrorAction SilentlyContinue |
+        Where-Object { $_.TaskName -ne "mf_stock" } |
         Unregister-ScheduledTask -Confirm:$false
-    Log "All tasks stopped"
+    Log "All feishu tasks stopped"
     Refresh-TaskList
 })
 
@@ -313,6 +442,21 @@ $btnAdvanced.Add_Click({
     Show-AdvancedDialog
 })
 
-$frm.Add_Shown({ Refresh-TaskList })
+# ============================================
+# Initialize
+# ============================================
+$frm.Add_Shown({
+    # Load config for stock settings
+    try {
+        $cfg = Get-Content $CONFIG_FILE -Raw | ConvertFrom-Json
+        if ($cfg.stock_temperature) {
+            $txtStockInterval.Text = $cfg.stock_temperature.interval
+            $chkStockEnabled.Checked = $cfg.stock_temperature.enabled
+        }
+    } catch {}
+
+    Update-StockStatus
+    Refresh-TaskList
+})
 
 $frm.ShowDialog()
