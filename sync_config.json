@@ -227,11 +227,7 @@
       ],
       "interval_windows": [],
       "enable": true,
-      "fail_count": 0,
-      "filter_content": [
-        "胡汉胡汉三",
-        "Tinker Bell"
-      ]
+      "fail_count": 0
     },
     {
       "group_name": "大成路",
