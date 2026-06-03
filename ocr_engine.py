@@ -17,20 +17,76 @@ from pathlib import Path
 # Lazy-load API key on first use (allows config hot-reload without restarting)
 _minimax_api_key = None
 
+# Env-var names that may carry the MiniMax API key directly.
+# Most reliable on machines where openclaw.json has been lost or never pointed at the key.
+_MINIMAX_KEY_ENV_NAMES = (
+    "ANTHROPIC_AUTH_TOKEN",   # MiniMax exposes the key under this name (Anthropic-compatible setup)
+    "MiniMax_API_KEY",
+    "MINIMAX_API_KEY",
+    "MiniMax_API_KEY",
+    "MINIMAX_API_KEY",
+)
+
+# Candidate config file paths, tried in order. The first one that exists AND contains
+# a non-empty key wins.
+def _candidate_config_paths():
+    seen = []
+    p = os.environ.get("OPENCLAW_CONFIG")
+    if p:
+        seen.append(Path(p))
+    seen.append(Path(r"C:\Users\Administrator\.lark-cli\openclaw\config.json"))
+    seen.append(Path(r"C:\Users\Administrator\.openclaw\openclaw.json"))
+    seen.append(Path(r"C:\Users\Administrator\.openclaw\config.json"))
+    seen.append(BASE_DIR / "openclaw.json")
+    return seen
+
+def _read_key_from_config(path):
+    """Read the key from a config file. Supports both layouts:
+    - { "models": { "providers": { "minimax": { "apiKey": "..." } } } }
+    - { "apiKey": "..." } (top-level)"""
+    with open(path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    return (
+        cfg.get("models", {}).get("providers", {}).get("minimax", {}).get("apiKey", "")
+        or cfg.get("models", {}).get("providers", {}).get("minimax", {}).get("api_key", "")
+        or cfg.get("apiKey", "")
+        or cfg.get("api_key", "")
+    )
+
 def _get_minimax_api_key():
     global _minimax_api_key
-    if _minimax_api_key is None:
-        config_path = Path(os.environ.get("OPENCLAW_CONFIG", "C:\\Users\\Administrator\\.openclaw\\openclaw.json"))
+    if _minimax_api_key is not None:
+        return _minimax_api_key
+
+    # 1) Direct env-var keys (fastest, no file I/O)
+    for name in _MINIMAX_KEY_ENV_NAMES:
+        val = os.environ.get(name, "").strip()
+        if val:
+            _minimax_api_key = val
+            print(f"[OCR] key loaded from env {name} (len={len(val)})", file=sys.stderr)
+            return _minimax_api_key
+
+    # 2) Config files (OPENCLAW_CONFIG or fallback candidates)
+    errors = []
+    for path in _candidate_config_paths():
+        if not path.exists():
+            continue
         try:
-            with open(config_path, "r", encoding="utf-8") as f:
-                cfg = json.load(f)
-            key = cfg.get("models", {}).get("providers", {}).get("minimax", {}).get("apiKey", "")
-            if not key:
-                raise RuntimeError("无法从 openclaw.json 加载 MiniMax API Key，请检查 models.providers.minimax.apiKey")
-            _minimax_api_key = key
+            key = _read_key_from_config(path).strip()
+            if key:
+                _minimax_api_key = key
+                print(f"[OCR] key loaded from {path} (len={len(key)})", file=sys.stderr)
+                return _minimax_api_key
         except Exception as e:
-            raise RuntimeError(f"无法从 openclaw.json 加载 MiniMax API Key: {e}")
-    return _minimax_api_key
+            errors.append(f"{path}: {e}")
+
+    raise RuntimeError(
+        "无法加载 MiniMax API Key。请通过以下任一方式提供：\n"
+        "  1) 设置环境变量 ANTHROPIC_AUTH_TOKEN / MiniMax_API_KEY\n"
+        "  2) 设置 OPENCLAW_CONFIG 指向含 apiKey 的 json\n"
+        "  3) 在 C:\\Users\\Administrator\\.lark-cli\\openclaw\\config.json 中放 apiKey\n"
+        f"  尝试过的配置路径: {errors}"
+    )
 
 BASE_DIR = Path(__file__).parent.resolve()
 LOG_DIR  = BASE_DIR / "logs"

@@ -501,6 +501,19 @@ def _compress_image(img_path, image_key):
 # ============================================================
 _DOWNLOAD_WORKERS = 6  # 下载并发线程数
 
+# OCR 阶段产物: 真实文字 = "success"；"[图片]" 占位（pre_ocr 跳过 或 兜底）= "failed"。
+# msgflowweb 的 MessageImage.ocrStatus 仅支持 pending/success/failed，所以用这两种之一。
+_PLACEHOLDER = "[图片]"
+
+def _image_ingest_entry(image_key: str, ocr_text):
+    """序列化单张图片到 msgflowweb ingest payload。
+    真实 OCR 文字 → success；占位/缺省 → failed。
+    text 始终带上（即使是占位），让前端知道发生了什么。
+    """
+    if ocr_text and ocr_text != _PLACEHOLDER:
+        return {"imageKey": image_key, "ocrText": ocr_text, "ocrStatus": "success"}
+    return {"imageKey": image_key, "ocrText": ocr_text or "", "ocrStatus": "failed"}
+
 def _download_image_single(args):
     """单张图片下载,供线程池调用。返回 (image_key, local_b64_or_None)"""
     image_key, message_id = args
@@ -986,7 +999,8 @@ def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, cha
                     seen_urls_changed = True
 
             # 拆分段落，逐段发卡
-            for para in split_paragraphs(clean):
+            paragraphs = split_paragraphs(clean)
+            for para_idx, para in enumerate(paragraphs):
                 # 判断文本是否已含时间格式（避免重复加时间 head）
                 # 匹配纯时间格式如 2026-05-29 15:24:42 或 2026-05-29 15:24
                 skip_time_head = bool(re.search(r"\b\d{4}-\d{2}-\d{2}[^\d]\d{2}:\d{2}(?::\d{2})?\b", para))
@@ -998,10 +1012,21 @@ def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, cha
                     print(f"[{tid}] __PUSH_OK__")
                     if ingest_queue is not None:
                         ts_sec = int(ct) // 1000 if ct and ct.isdigit() else int(time.time())
+                        # images 只挂在第一条 ingest 消息上：msgflowweb 按 feishuMsgId 唯一，
+                        # 后续段落若带 images 会被 P2002 拒收，等于浪费带宽。
+                        # 每张图带上 OCR 文本与状态，msgflowweb 直接写 MessageImage 表。
+                        first_para = (para_idx == 0)
+                        images_payload = None
+                        if first_para and image_keys:
+                            images_payload = json.dumps([
+                                _image_ingest_entry(ik, img_ocr_results.get(ik))
+                                for ik in image_keys
+                            ], ensure_ascii=False)
                         ingest_queue.append({
                             "feishuMsgId": msg_id,
                             "content": para,
                             "createdAt": datetime.datetime.utcfromtimestamp(ts_sec).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                            **({"images": images_payload} if images_payload else {}),
                         })
                 count += 1
                 print(f"[{tid}] Chat {chat_id} sent card: {msg_id[:20]}...")

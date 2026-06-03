@@ -6,6 +6,7 @@ import sys
 import os
 import json
 import time
+import argparse
 import requests
 from datetime import datetime
 
@@ -370,10 +371,10 @@ def is_trading_hours():
            (afternoon_start <= current_minutes <= afternoon_end)
 
 
-def main():
-    print(f"[{datetime.now().strftime('%H:%M:%S')}] Stock temperature crawler starting...")
+def main(force=False):
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] Stock temperature crawler starting..." + (" [FORCE]" if force else ""))
 
-    if not is_trading_hours():
+    if not force and not is_trading_hours():
         print("[INFO] Outside trading hours, skipping")
         return
 
@@ -426,4 +427,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="A股温度计爬虫")
+    parser.add_argument("--force", action="store_true", help="跳过交易时间段检查，立即执行一次")
+    args = parser.parse_args()
+    main(force=args.force)
