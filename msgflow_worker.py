@@ -14,6 +14,7 @@ import concurrent.futures
 import traceback
 import datetime
 from pathlib import Path
+from contextlib import contextmanager
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 sys.stderr.reconfigure(encoding='utf-8', errors='replace')
@@ -29,6 +30,39 @@ MAX_MSG_LENGTH = 30000
 USER_NOTIFY_ID = None  # 启动时从配置文件加载
 
 STATE_DIR.mkdir(exist_ok=True)
+
+
+@contextmanager
+def _chat_file_lock(chat_id):
+    """Best-effort cross-process lock for per-chat cursor/url state."""
+    lock_path = STATE_DIR / f"{chat_id}.lock"
+    lock_file = open(lock_path, "a+", encoding="utf-8")
+    acquired = False
+    try:
+        if os.name == "nt":
+            import msvcrt
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        acquired = True
+        yield True
+    except OSError:
+        yield False
+    finally:
+        if acquired:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            except Exception:
+                pass
+        lock_file.close()
 
 
 def _ingest_to_msgflowweb(channel_uuid, messages, cfg):
@@ -746,6 +780,14 @@ def process_task(tid, task, filters, notify_ids=None, cfg=None):
 
 
 def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name=None, notify_ids=None, ingest_queue=None):
+    with _chat_file_lock(chat_id) as acquired:
+        if not acquired:
+            print(f"[{tid}] Chat {chat_id} is locked by another worker, skipping this cycle")
+            return 0
+        return _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name, notify_ids, ingest_queue)
+
+
+def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name=None, notify_ids=None, ingest_queue=None):
     """处理单个 chat_id 的消息拉取与推送
     chat_group_name: 用于多 chat_id 时卡片头部的来源群名称显示"""
     cur = STATE_DIR / f"{chat_id}_cursor.txt"
