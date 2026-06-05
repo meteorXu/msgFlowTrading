@@ -1,51 +1,71 @@
 """
-ocr_engine.py - 图片 OCR 引擎，基于 MiniMax vlm 接口
-所有 LLM 调用均有详细日志，写入 logs/llm_YYYY-MM-DD.log
+ocr_engine.py - 图片 OCR 引擎
+
+Primary:
+- MiniMax VLM
+
+Fallback:
+- OpenAI Responses-compatible endpoint, e.g. https://anytokens.cc
 """
-import sys
-import requests
-import json
+
 import base64
-import datetime
-import os
 import concurrent.futures
-import time as _time
+import datetime
+import json
+import os
+import sys
 import threading
+import time as _time
 import traceback
 from pathlib import Path
 
-# Lazy-load API key on first use (allows config hot-reload without restarting)
-_minimax_api_key = None
+import requests
 
-# Env-var names that may carry the MiniMax API key directly.
-# Most reliable on machines where openclaw.json has been lost or never pointed at the key.
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+BASE_DIR = Path(__file__).parent.resolve()
+LOG_DIR = BASE_DIR / "logs"
+OCR_MAX_WORKERS = 6
+OCR_TIMEOUT_SEC = 40
+DEFAULT_FALLBACK_TIMEOUT_SEC = 90
+DEFAULT_OPENAI_ENDPOINT = "https://anytokens.cc"
+DEFAULT_OPENAI_MODEL = "gpt-5.5"
+
+_llm_count_lock = threading.Lock()
+_minimax_api_key = None
+_openai_api_key = None
+
 _MINIMAX_KEY_ENV_NAMES = (
-    "ANTHROPIC_AUTH_TOKEN",   # MiniMax exposes the key under this name (Anthropic-compatible setup)
-    "MiniMax_API_KEY",
-    "MINIMAX_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
     "MiniMax_API_KEY",
     "MINIMAX_API_KEY",
 )
 
-# Candidate config file paths, tried in order. The first one that exists AND contains
-# a non-empty key wins.
+_OPENAI_KEY_ENV_NAMES = (
+    "OPENAI_API_KEY",
+)
+
+
 def _candidate_config_paths():
     seen = []
-    p = os.environ.get("OPENCLAW_CONFIG")
-    if p:
-        seen.append(Path(p))
+    custom = os.environ.get("OPENCLAW_CONFIG")
+    if custom:
+        seen.append(Path(custom))
     seen.append(Path(r"C:\Users\Administrator\.lark-cli\openclaw\config.json"))
     seen.append(Path(r"C:\Users\Administrator\.openclaw\openclaw.json"))
     seen.append(Path(r"C:\Users\Administrator\.openclaw\config.json"))
     seen.append(BASE_DIR / "openclaw.json")
     return seen
 
-def _read_key_from_config(path):
-    """Read the key from a config file. Supports both layouts:
-    - { "models": { "providers": { "minimax": { "apiKey": "..." } } } }
-    - { "apiKey": "..." } (top-level)"""
+
+def _read_json(path: Path):
     with open(path, "r", encoding="utf-8") as f:
-        cfg = json.load(f)
+        return json.load(f)
+
+
+def _read_minimax_key_from_config(path: Path) -> str:
+    cfg = _read_json(path)
     return (
         cfg.get("models", {}).get("providers", {}).get("minimax", {}).get("apiKey", "")
         or cfg.get("models", {}).get("providers", {}).get("minimax", {}).get("api_key", "")
@@ -53,53 +73,124 @@ def _read_key_from_config(path):
         or cfg.get("api_key", "")
     )
 
+
+def _read_openai_key_from_config(path: Path) -> str:
+    cfg = _read_json(path)
+    return (
+        cfg.get("model_providers", {}).get("OpenAI", {}).get("api_key", "")
+        or cfg.get("model_providers", {}).get("OpenAI", {}).get("apiKey", "")
+        or cfg.get("OPENAI_API_KEY", "")
+        or cfg.get("openai_api_key", "")
+    )
+
+
+def _read_key_from_env(names):
+    for name in names:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return name, value
+    return None, ""
+
+
 def _get_minimax_api_key():
     global _minimax_api_key
     if _minimax_api_key is not None:
         return _minimax_api_key
 
-    # 1) Direct env-var keys (fastest, no file I/O)
-    for name in _MINIMAX_KEY_ENV_NAMES:
-        val = os.environ.get(name, "").strip()
-        if val:
-            _minimax_api_key = val
-            print(f"[OCR] key loaded from env {name} (len={len(val)})", file=sys.stderr)
-            return _minimax_api_key
+    env_name, value = _read_key_from_env(_MINIMAX_KEY_ENV_NAMES)
+    if value:
+        _minimax_api_key = value
+        print(f"[OCR] MiniMax key loaded from env {env_name} (len={len(value)})", file=sys.stderr)
+        return _minimax_api_key
 
-    # 2) Config files (OPENCLAW_CONFIG or fallback candidates)
     errors = []
     for path in _candidate_config_paths():
         if not path.exists():
             continue
         try:
-            key = _read_key_from_config(path).strip()
+            key = _read_minimax_key_from_config(path).strip()
             if key:
                 _minimax_api_key = key
-                print(f"[OCR] key loaded from {path} (len={len(key)})", file=sys.stderr)
+                print(f"[OCR] MiniMax key loaded from {path} (len={len(key)})", file=sys.stderr)
                 return _minimax_api_key
-        except Exception as e:
-            errors.append(f"{path}: {e}")
+        except Exception as exc:
+            errors.append(f"{path}: {exc}")
 
     raise RuntimeError(
-        "无法加载 MiniMax API Key。请通过以下任一方式提供：\n"
-        "  1) 设置环境变量 ANTHROPIC_AUTH_TOKEN / MiniMax_API_KEY\n"
-        "  2) 设置 OPENCLAW_CONFIG 指向含 apiKey 的 json\n"
-        "  3) 在 C:\\Users\\Administrator\\.lark-cli\\openclaw\\config.json 中放 apiKey\n"
-        f"  尝试过的配置路径: {errors}"
+        "Unable to load MiniMax API key. Set ANTHROPIC_AUTH_TOKEN / MINIMAX_API_KEY "
+        "or point OPENCLAW_CONFIG to a config file with the key. "
+        f"Tried: {errors}"
     )
 
-BASE_DIR = Path(__file__).parent.resolve()
-LOG_DIR  = BASE_DIR / "logs"
-OCR_MAX_WORKERS = 6
-OCR_TIMEOUT_SEC = 40
-_llm_count_lock = threading.Lock()
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 每日 LLM 计数文件
-# ─────────────────────────────────────────────────────────────────────────────
+def _get_openai_api_key():
+    global _openai_api_key
+    if _openai_api_key is not None:
+        return _openai_api_key
+
+    env_name, value = _read_key_from_env(_OPENAI_KEY_ENV_NAMES)
+    if value:
+        _openai_api_key = value
+        print(f"[OCR] Fallback key loaded from env {env_name} (len={len(value)})", file=sys.stderr)
+        return _openai_api_key
+
+    errors = []
+    for path in _candidate_config_paths():
+        if not path.exists():
+            continue
+        try:
+            key = _read_openai_key_from_config(path).strip()
+            if key:
+                _openai_api_key = key
+                print(f"[OCR] Fallback key loaded from {path} (len={len(key)})", file=sys.stderr)
+                return _openai_api_key
+        except Exception as exc:
+            errors.append(f"{path}: {exc}")
+
+    raise RuntimeError(
+        "Unable to load OpenAI fallback API key. Set OPENAI_API_KEY or configure it in openclaw config. "
+        f"Tried: {errors}"
+    )
+
+
+def _fallback_enabled() -> bool:
+    provider = (
+        os.environ.get("OCR_FALLBACK_PROVIDER")
+        or os.environ.get("LLM_FALLBACK_PROVIDER")
+        or ""
+    ).strip().lower()
+    return provider == "openai"
+
+
+def _normalize_endpoint(endpoint: str) -> str:
+    return endpoint.strip().rstrip("/")
+
+
+def _responses_endpoint() -> str:
+    base = _normalize_endpoint(
+        os.environ.get("OCR_FALLBACK_ENDPOINT")
+        or os.environ.get("LLM_FALLBACK_ENDPOINT")
+        or DEFAULT_OPENAI_ENDPOINT
+    )
+    if base.endswith("/responses"):
+        return base
+    if base.endswith("/v1"):
+        return f"{base}/responses"
+    return f"{base}/v1/responses"
+
+
+def _fallback_model() -> str:
+    return (
+        os.environ.get("OCR_FALLBACK_MODEL")
+        or os.environ.get("LLM_FALLBACK_MODEL")
+        or DEFAULT_OPENAI_MODEL
+    ).strip()
+
+
 def _get_llm_count_file():
     today = datetime.date.today().isoformat()
     return LOG_DIR / f"llm_call_count_{today}.txt"
+
 
 def _get_llm_count_today():
     fpath = _get_llm_count_file()
@@ -109,6 +200,7 @@ def _get_llm_count_today():
     except Exception:
         return 0
 
+
 def _increment_llm_count():
     fpath = _get_llm_count_file()
     with _llm_count_lock:
@@ -117,28 +209,21 @@ def _increment_llm_count():
         except Exception:
             count = 0
         count += 1
-        fpath.write_text(str(count))
+        fpath.write_text(str(count), encoding="utf-8")
     return count
 
-# ─────────────────────────────────────────────────────────────────────────────
-# LLM 专用日志文件（所有 MiniMax API 调用写入此文件）
-# ─────────────────────────────────────────────────────────────────────────────
+
 def _get_llm_log_file(task_tid=None):
     today = datetime.date.today().isoformat()
     if task_tid:
         return LOG_DIR / f"llm_task_{task_tid}_{today}.log"
     return LOG_DIR / f"llm_{today}.log"
 
+
 def _llm_log(msg, level="INFO", task_tid=None):
-    """写入当日 llm 日志，task_tid 时同时写全局 + task 独立日志"""
-    now = datetime.datetime.now()
-    ts  = now.strftime("%Y-%m-%d %H:%M:%S")
-    # 获取计数要在锁外侧，避免和 _increment_llm_count 死锁
-    try:
-        total = int(_get_llm_count_file().read_text().strip()) if _get_llm_count_file().exists() else 0
-    except Exception:
-        total = 0
-    line = f"[{ts}][{level}][TID={task_tid}] {msg} (today_llm_calls={total})"
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    total = _get_llm_count_today()
+    line = f"[{now}][{level}][TID={task_tid}] {msg} (today_llm_calls={total})"
     print(line, file=sys.stderr)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     with _llm_count_lock:
@@ -148,26 +233,23 @@ def _llm_log(msg, level="INFO", task_tid=None):
             with open(_get_llm_log_file(task_tid), "a", encoding="utf-8") as f:
                 f.write(line + "\n")
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 主 OCR 日志（写入 logs/ocr_YYYY-MM-DD.log）
-# ─────────────────────────────────────────────────────────────────────────────
+
 def _get_ocr_log_file(task_tid=None):
     today = datetime.date.today().isoformat()
     if task_tid:
         return LOG_DIR / f"ocr_task_{task_tid}_{today}.log"
     return LOG_DIR / f"ocr_{today}.log"
 
+
 def _ocr_log(msg, level="INFO", task_tid=None):
-    now = datetime.datetime.now()
-    ts  = now.strftime("%Y-%m-%d %H:%M:%S")
-    line = f"[{ts}][{level}][TID={task_tid}] {msg}"
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{now}][{level}][TID={task_tid}] {msg}"
     print(line, file=sys.stderr)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
     with open(_get_ocr_log_file(task_tid), "a", encoding="utf-8") as f:
         f.write(line + "\n")
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 清理 OCR 噪声
-# ─────────────────────────────────────────────────────────────────────────────
+
 def _clean_ocr_text(text):
     if not text:
         return text
@@ -178,120 +260,205 @@ def _clean_ocr_text(text):
         "图片中的文字内容如下：",
         "这张图片中的文字内容如下：",
         "以下是图片中的文字内容：",
-        "加微信：", "加微信:", "加科植物微信：", "加科植物微信:",
-        "红色水印：", "黑色正文：", "水印文字：",
-        "加植物微信：", "加植物微信:", "prp7878",
+        "加微信：",
+        "加微信",
+        "加科植物微信：",
+        "加科植物微信:",
+        "红色水印：",
+        "黑色正文：",
+        "水印文字：",
+        "加植物微信：",
+        "加植物微信",
+        "prp7878",
     ]
-    for n in noise:
-        text = text.replace(n, "")
-    lines = [l.strip() for l in text.split("\n")]
-    return "\n".join(l for l in lines if l).strip()
+    for item in noise:
+        text = text.replace(item, "")
+    lines = [line.strip() for line in text.split("\n")]
+    return "\n".join(line for line in lines if line).strip()
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 单张图片 OCR
-# ─────────────────────────────────────────────────────────────────────────────
+
+def _parse_minimax_response(response_json):
+    return (response_json.get("content") or "").strip()
+
+
+def _parse_openai_response(response_json):
+    if isinstance(response_json.get("output_text"), str) and response_json["output_text"].strip():
+        return response_json["output_text"].strip()
+
+    texts = []
+    for item in response_json.get("output") or []:
+        if item.get("type") != "message":
+            continue
+        for part in item.get("content") or []:
+            text = part.get("text") or part.get("content") or ""
+            if text:
+                texts.append(text)
+    return "\n".join(texts).strip()
+
+
+def _build_fallback_payload(b64_data):
+    return {
+        "model": _fallback_model(),
+        "input": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_text",
+                        "text": (
+                            "严格执行以下要求："
+                            "1.只输出图片中可见的原始文字，一字不改，不做任何润色；"
+                            "2.不添加任何前缀说明；"
+                            "3.不翻译、不解释、不总结；"
+                            "4.忽略所有红色/黑色水印文字、引流文字及噪声内容；"
+                            "5.若图片中无文字则输出空字符串。"
+                        ),
+                    },
+                    {
+                        "type": "input_image",
+                        "image_url": f"data:image/jpeg;base64,{b64_data}",
+                    },
+                ],
+            }
+        ],
+        "max_output_tokens": 2048,
+    }
+
+
+def _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid):
+    url = "https://api.minimaxi.com/v1/coding_plan/vlm"
+    headers = {
+        "Authorization": f"Bearer {_get_minimax_api_key()}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "prompt": (
+            "严格执行以下要求："
+            "1.只输出图片中可见的原始文字，一字不改，不做任何润色；"
+            "2.不添加任何前缀说明；"
+            "3.不翻译、不解释、不总结；"
+            "4.忽略所有红色/黑色水印文字、引流文字及噪声内容；"
+            "5.若图片中无文字则输出空字符串。"
+        ),
+        "image_url": f"data:image/jpeg;base64,{b64_data}",
+    }
+    _llm_log(f"{msg_tag} [CALL #{call_num}] POST {url}", "LLM_CALL", task_tid)
+    req_start = _time.perf_counter()
+    response = requests.post(url, headers=headers, json=payload, timeout=OCR_TIMEOUT_SEC)
+    elapsed_ms = int((_time.perf_counter() - req_start) * 1000)
+    _llm_log(
+        f"{msg_tag} [CALL #{call_num}] RESP status={response.status_code} "
+        f"elapsed={elapsed_ms}ms response_body={response.text[:800]}",
+        "LLM_RESP",
+        task_tid,
+    )
+    if response.status_code != 200:
+        raise RuntimeError(f"primary HTTP {response.status_code}: {response.text[:300]}")
+    return _parse_minimax_response(response.json())
+
+
+def _call_openai_fallback(b64_data, msg_tag, call_num, task_tid):
+    url = _responses_endpoint()
+    headers = {
+        "Authorization": f"Bearer {_get_openai_api_key()}",
+        "Content-Type": "application/json",
+    }
+    payload = _build_fallback_payload(b64_data)
+    _llm_log(f"{msg_tag} [CALL #{call_num}] FALLBACK POST {url}", "LLM_CALL", task_tid)
+    req_start = _time.perf_counter()
+    response = requests.post(
+        url,
+        headers=headers,
+        json=payload,
+        timeout=max(OCR_TIMEOUT_SEC, DEFAULT_FALLBACK_TIMEOUT_SEC),
+    )
+    elapsed_ms = int((_time.perf_counter() - req_start) * 1000)
+    _llm_log(
+        f"{msg_tag} [CALL #{call_num}] FALLBACK RESP status={response.status_code} "
+        f"elapsed={elapsed_ms}ms response_body={response.text[:800]}",
+        "LLM_RESP",
+        task_tid,
+    )
+    if response.status_code != 200:
+        raise RuntimeError(f"fallback HTTP {response.status_code}: {response.text[:300]}")
+    return _parse_openai_response(response.json())
+
+
 def _ocr_one(args, task_tid=None):
     image_path_or_base64, message_id = args
     msg_tag = f"[msg_id={message_id}]" if message_id else "[msg_id=unknown]"
-
     is_path = os.path.exists(image_path_or_base64)
     start_ms = _time.perf_counter()
 
     try:
-        # ── 编码 ──
         if is_path:
             file_size = os.path.getsize(image_path_or_base64)
             with open(image_path_or_base64, "rb") as f:
                 b64_data = base64.b64encode(f.read()).decode("ascii")
-            _llm_log(f"{msg_tag} image loaded from path={image_path_or_base64} size={file_size} bytes", task_tid=task_tid)
+            _llm_log(
+                f"{msg_tag} image loaded from path={image_path_or_base64} size={file_size} bytes",
+                task_tid=task_tid,
+            )
         else:
             b64_data = image_path_or_base64
             _llm_log(f"{msg_tag} image provided as base64 len={len(b64_data)}", task_tid=task_tid)
 
-        # ── 构造请求 ──
-        url = "https://api.minimaxi.com/v1/coding_plan/vlm"
-        headers = {
-            "Authorization": f"Bearer {_get_minimax_api_key()}",
-            "Content-Type": "application/json"
-        }
-        payload = {
-            "prompt": (
-                "严格按以下要求执行："
-                "1.只输出图片中可见的原始文字，一字不改，不做任何润色；"
-                "2.不添加任何前缀说明（如图片显示、文字内容如下等）；"
-                "3.不翻译、不解释、不总结；"
-                "4.忽略所有红色/黑色水印文字、引流文字（如加微信）及噪声内容；"
-                "5.若图片中无文字则输出空字符串。"
-            ),
-            "image_url": f"data:image/jpeg;base64,{b64_data}"
-        }
-
-        # ── 计数 + 发送 ──
         call_num = _increment_llm_count()
-        _llm_log(f"{msg_tag} [CALL #{call_num}] POST {url}", "LLM_CALL", task_tid)
-        req_start = _time.perf_counter()
+        text = None
+        primary_err = None
 
-        response = requests.post(url, headers=headers, json=payload, timeout=OCR_TIMEOUT_SEC)
-        req_elapsed_ms = int((_time.perf_counter() - req_start) * 1000)
-
-        # ── 记录响应 ──
-        status = response.status_code
-        _llm_log(
-            f"{msg_tag} [CALL #{call_num}] RESP status={status} "
-            f"elapsed={req_elapsed_ms}ms response_body={response.text[:800]}",
-            "LLM_RESP", task_tid
-        )
-
-        # ── 解析结果 ──
-        if status != 200:
-            _ocr_log(f"{msg_tag} HTTP错误 status={status} body={response.text[:300]}", "ERROR", task_tid)
-            return (message_id, None)
-
-        result = response.json()
-        text = result.get("content", "").strip()
+        try:
+            text = _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid)
+        except Exception as exc:
+            primary_err = exc
+            _llm_log(f"{msg_tag} primary MiniMax failed: {type(exc).__name__}: {exc}", "WARN", task_tid)
+            if _fallback_enabled():
+                text = _call_openai_fallback(b64_data, msg_tag, call_num, task_tid)
+            else:
+                raise
 
         if text:
             text = _clean_ocr_text(text)
             total_ms = int((_time.perf_counter() - start_ms) * 1000)
-            _ocr_log(f"{msg_tag} 成功 text_len={len(text)} total_time={total_ms}ms", task_tid=task_tid)
+            provider = "fallback" if primary_err else "primary"
+            _ocr_log(
+                f"{msg_tag} success provider={provider} text_len={len(text)} total_time={total_ms}ms",
+                task_tid=task_tid,
+            )
             return (message_id, text)
-        else:
-            _ocr_log(f"{msg_tag} 成功但内容为空", task_tid=task_tid)
-            return (message_id, None)
+
+        _ocr_log(f"{msg_tag} success but empty content", task_tid=task_tid)
+        return (message_id, None)
 
     except requests.exceptions.Timeout:
-        _llm_log(f"{msg_tag} TIMEOUT，超过 {OCR_TIMEOUT_SEC}s 无响应", "ERROR", task_tid)
+        _llm_log(f"{msg_tag} TIMEOUT > {OCR_TIMEOUT_SEC}s", "ERROR", task_tid)
         _ocr_log(f"{msg_tag} TIMEOUT > {OCR_TIMEOUT_SEC}s", "ERROR", task_tid)
         return (message_id, None)
-    except requests.exceptions.ConnectionError as e:
-        _llm_log(f"{msg_tag} 连接错误 {type(e).__name__}: {e}", "ERROR", task_tid)
-        _ocr_log(f"{msg_tag} 连接错误 {e}", "ERROR", task_tid)
+    except requests.exceptions.ConnectionError as exc:
+        _llm_log(f"{msg_tag} connection error {type(exc).__name__}: {exc}", "ERROR", task_tid)
+        _ocr_log(f"{msg_tag} connection error {exc}", "ERROR", task_tid)
         return (message_id, None)
-    except Exception as e:
-        _llm_log(f"{msg_tag} 异常 {type(e).__name__}: {e}", "ERROR", task_tid)
-        _ocr_log(f"{msg_tag} 异常 {type(e).__name__}: {e}", "ERROR", task_tid)
+    except Exception as exc:
+        _llm_log(f"{msg_tag} exception {type(exc).__name__}: {exc}", "ERROR", task_tid)
+        _ocr_log(f"{msg_tag} exception {type(exc).__name__}: {exc}", "ERROR", task_tid)
         return (message_id, None)
 
 
 def ocr(image_path_or_base64, message_id=None, task_tid=None):
-    """单张图片 OCR"""
     _, text = _ocr_one((image_path_or_base64, message_id), task_tid=task_tid)
     return text
 
 
 def ocr_batch(items, max_workers=None, task_tid=None):
-    """
-    批量并发 OCR，严格保序返回。
-    items: list of (image_path_or_base64, message_id)
-    """
     if not items:
         return []
 
     workers = max_workers or OCR_MAX_WORKERS
-    results  = [None] * len(items)
-    successes = errors = timeouts = 0
+    results = [None] * len(items)
+    successes = 0
+    errors = 0
 
-    _llm_log(f"[BATCH] 开始并发处理 {len(items)} 张图片，workers={workers}", "BATCH", task_tid)
+    _llm_log(f"[BATCH] start total={len(items)} workers={workers}", "BATCH", task_tid)
     batch_start = _time.perf_counter()
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
@@ -303,32 +470,30 @@ def ocr_batch(items, max_workers=None, task_tid=None):
         for future in concurrent.futures.as_completed(futures):
             idx = futures[future]
             try:
-                msg_id, text = future.result()
+                _, text = future.result()
                 results[idx] = text
                 if text is not None:
                     successes += 1
                 else:
                     errors += 1
-            except Exception as e:
-                _ocr_log(f"[BATCH] item idx={idx} 异常: {e}", "ERROR")
+            except Exception as exc:
+                _ocr_log(f"[BATCH] item idx={idx} exception: {exc}", "ERROR", task_tid)
                 results[idx] = None
                 errors += 1
 
     elapsed_ms = int((_time.perf_counter() - batch_start) * 1000)
-    total_llm  = _get_llm_count_today()
-
+    total_llm = _get_llm_count_today()
     _llm_log(
-        f"[BATCH] 完成 {len(items)} 张图片 "
-        f"success={successes} error={errors} elapsed={elapsed_ms}ms "
-        f"today_total_llm_calls={total_llm}",
-        "BATCH_DONE", task_tid
+        f"[BATCH] done total={len(items)} success={successes} error={errors} "
+        f"elapsed={elapsed_ms}ms today_total_llm_calls={total_llm}",
+        "BATCH_DONE",
+        task_tid,
     )
     _ocr_log(
         f"[BATCH SUMMARY] total={len(items)} success={successes} error={errors} "
         f"elapsed={elapsed_ms}ms today_llm_calls={total_llm}",
-        task_tid=task_tid
+        task_tid=task_tid,
     )
-
     return results
 
 
