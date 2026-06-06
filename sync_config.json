@@ -1,4 +1,4 @@
-﻿{
+{
   "global_filters": {
     "keywords": [
       "防断更\\+微信：522513733一手订阅",
@@ -270,6 +270,68 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0
+    },
+    {
+      "group_name": "机构信息",
+      "init_time": "2026-06-05 00:00:00",
+      "chat_ids": [
+        "oc_63582288d3f981cc3adeb110214d3aea"
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "channelUuid": "cmpzmafkk000055lqad6h2i7n",
+      "retention_days": 5
+    },
+    {
+      "group_name": "机构小密圈",
+      "init_time": "2026-06-05 00:00:00",
+      "chat_ids": [
+        "oc_8df9cc48e7efc18e730cf575ccd1bebc"
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "channelUuid": "cmq20q6q500006d762w5r8y36",
+      "retention_days": 5
+    },
+    {
+      "group_name": "格兰投研",
+      "init_time": "2026-06-05 00:00:00",
+      "chat_ids": [
+        "oc_59e60fac5df9004879dcb917f48a49d1"
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "channelUuid": "cmq20q7o500016d76plcu3b9l"
+    },
+    {
+      "group_name": "盘前解读",
+      "init_time": "2026-06-05 00:00:00",
+      "chat_ids": [
+        "oc_be6f0e1f0b64526e1d23ca017d5f4030"
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "channelUuid": "cmq20oo860000bgx21suxj06c"
+    },
+    {
+      "group_name": "全能的野人",
+      "init_time": "2026-06-05 00:00:00",
+      "chat_ids": [
+        "oc_58e33a4a0624faea8076320f9b907a97"
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "channelUuid": "cmq20op640001bgx21kcz056j"
     }
   ]
 }
