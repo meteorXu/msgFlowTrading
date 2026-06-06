@@ -31,6 +31,20 @@ USER_NOTIFY_ID = None  # 启动时从配置文件加载
 
 STATE_DIR.mkdir(exist_ok=True)
 
+_HTTP = requests.Session()
+_HTTP.mount("http://", requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=50))
+_HTTP.mount("https://", requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=50))
+_BASE_ENV = None
+_OCR_NOISE_RE = re.compile(r"图片中没有文字|该图片中没有文字")
+_SHORT_LINK_RE = re.compile(
+    r"https?://(?:curl\.so|t\.co|bit\.ly|tinyurl\.com|goo\.gl)/[^\s]*"
+)
+_PHONE_RE = re.compile(r"\b1[3-9]\d{9}\b")
+_EXTRACT_URL_RE = re.compile(r"https?://[^\s\)\]\"'>]+")
+_PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n+")
+_QUOTE_SEPARATOR_RE = re.compile(r"(\n|\r\n|\r)\s*-{3,}\s*(\n|\r\n|\r)")
+_TIME_HEAD_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[^\d]\d{2}:\d{2}(?::\d{2})?\b")
+
 
 @contextmanager
 def _chat_file_lock(chat_id):
@@ -72,7 +86,7 @@ def _ingest_to_msgflowweb(channel_uuid, messages, cfg):
     if not url or not token:
         return
     try:
-        resp = requests.post(url, json={
+        resp = _HTTP.post(url, json={
             "channelId": channel_uuid,
             "messages": messages,
         }, headers={
@@ -162,9 +176,13 @@ def run_lark(method, path, *, data=None, params=None, timeout=15):
 
 
 def build_env():
+    global _BASE_ENV
+    if _BASE_ENV is not None:
+        return _BASE_ENV
     e = os.environ.copy()
     e["PATH"] = f"{NPM_BIN};{JQ_BIN};" + e.get("PATH", "")
-    return e
+    _BASE_ENV = e
+    return _BASE_ENV
 
 
 def parse_out(proc):
@@ -225,21 +243,20 @@ def _send_card(text, time_str, webhooks, tid, group_name, header_label=None, ski
         for wh in webhooks:
             last_err = None
             for attempt in range(_retry + 1):
-                r = subprocess.run(
-                    ["curl", "-s", "-X", "POST", "--max-time", "10",
-                     "-H", "Content-Type: application/json",
-                     "-d", payload, wh],
-                    capture_output=True, env=build_env(), timeout=15,
-                    creationflags=subprocess.CREATE_NO_WINDOW
-                )
                 try:
-                    resp = json.loads(r.stdout.decode("utf-8", errors="replace"))
+                    r = _HTTP.post(
+                        wh,
+                        data=payload.encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        timeout=10,
+                    )
+                    resp = r.json()
                     if resp.get("code") == 0 or resp.get("statusCode") == 0:
                         last_err = None
                         break
                     last_err = resp
                 except Exception as e:
-                    last_err = {"code": -1, "msg": str(e), "raw": r.stdout.decode("utf-8", errors="replace")[:100]}
+                    last_err = {"code": -1, "msg": str(e)}
                 # Feishu rate limit (code=43001) or 5xx: retry after backoff
                 if last_err and attempt < _retry:
                     time.sleep(2)
@@ -264,15 +281,10 @@ def _is_regex(s):
     """判断关键词是否为正则表达式(以明显正则特征开头)"""
     return s[0:1] in ('^', '(', '[') or s.startswith(('\\d', '\\w', '\\s', '\\b'))
 
-def clean_text(content, kws=None, url_patterns=None):
+def clean_text(content, kws=None, url_patterns=None, url_pattern_res=None):
     """过滤关键词、URL、OCR 失效提示和手机号,返回干净文本"""
     # OCR 失效通用提示(正则)
-    ocr_noise = [
-        r"图片中没有文字",
-        r"该图片中没有文字",
-    ]
-    for pat in ocr_noise:
-        content = re.sub(pat, "", content)
+    content = _OCR_NOISE_RE.sub("", content)
 
     # 关键词过滤(支持正则,检测开头特征)
     if kws:
@@ -283,23 +295,18 @@ def clean_text(content, kws=None, url_patterns=None):
                 content = content.replace(k, "")
 
     # URL 过滤(过滤黑名单域名)
-    if url_patterns:
+    if url_pattern_res:
+        for url_re in url_pattern_res:
+            content = url_re.sub("", content)
+    elif url_patterns:
         for pat in url_patterns:
             content = re.sub(r"https?://" + re.escape(pat) + r"[^\s]*", "", content)
 
     # 过滤短链接(curl 等短链服务)
-    short_link_patterns = [
-        r"https?://curl\.so/[^\s]*",
-        r"https?://t\.co/[^\s]*",
-        r"https?://bit\.ly/[^\s]*",
-        r"https?://tinyurl\.com/[^\s]*",
-        r"https?://goo\.gl/[^\s]*",
-    ]
-    for pat in short_link_patterns:
-        content = re.sub(pat, "", content)
+    content = _SHORT_LINK_RE.sub("", content)
 
     # 手机号脱敏(1xx 开头,11位数字)
-    content = re.sub(r'\b1[3-9]\d{9}\b', '****_mask****', content)
+    content = _PHONE_RE.sub('****_mask****', content)
 
     return content.strip()
 
@@ -313,9 +320,9 @@ def split_paragraphs(text):
     # 先将回复引用分隔符行（---）及其前后的段落级换行合并为普通空格，
     # 防止 --- 行被误判为独立段落。
     # 匹配: (换行)(零或多空白+至少3个-)(换行) → 替换为 " \2"（分隔符内容保留，但前后换行变空格）
-    text = re.sub(r'(\n|\r\n|\r)\s*-{3,}\s*(\n|\r\n|\r)', r' \2', text)
+    text = _QUOTE_SEPARATOR_RE.sub(r' \2', text)
     # 再按段落级空行切分
-    parts = re.split(r'\n\s*\n+', text)
+    parts = _PARAGRAPH_SPLIT_RE.split(text)
     return [p.strip() for p in parts if p.strip()]
 
 
@@ -328,7 +335,7 @@ def fetch_youdao_note(url):
         "Accept": "text/html,application/xhtml+xml",
     }
     try:
-        r = _req.get(url, headers=headers, timeout=(10, 20), allow_redirects=True)
+        r = _HTTP.get(url, headers=headers, timeout=(10, 20), allow_redirects=True)
         r.raise_for_status()
         r.encoding = r.apparent_encoding or 'utf-8'
     except _req.exceptions.Timeout:
@@ -384,7 +391,7 @@ def fetch_docx(url):
             pass
 
     try:
-        r = _req.get(url, headers=headers, timeout=(10, 20), stream=True)
+        r = _HTTP.get(url, headers=headers, timeout=(10, 20), stream=True)
         r.raise_for_status()
         tmp.write_bytes(r.content)
     except Exception as e:
@@ -431,8 +438,7 @@ def fetch_link_content(url):
 
 def extract_urls(text):
     """从文本中提取所有 https URL"""
-    pattern = r'https?://[^\s\)\]"\'>]+'
-    return re.findall(pattern, text)
+    return _EXTRACT_URL_RE.findall(text)
 
 
 # ============================================================
@@ -876,6 +882,12 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
     has_more = True
     page = ""
     count = 0
+    header_label = chat_group_name if len(_normalize_chat_ids(task.get("chat_ids", []))) > 1 else None
+    url_patterns = filters.get("url_patterns", [])
+    url_pattern_res = [
+        re.compile(r"https?://" + re.escape(pat) + r"[^\s]*")
+        for pat in url_patterns
+    ] if url_patterns else []
 
     # 续跑：用 cursor 中存储的 create_time（不需要查 API）
     # 只接受数字格式（13 位毫秒时间戳），字符串格式（如 "2026-05-29 15:20"）则降级用 ts 或 start_time
@@ -931,17 +943,14 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             text_parts, image_keys = extract_text_and_images(body_content)
 
             # 多 chat_id 时用 chat_group_name 作为卡片头部标签,单一 chat_id 不显示
-            header_label = chat_group_name if len(_normalize_chat_ids(task.get("chat_ids", []))) > 1 else None
-
             # ============================================================
             # 黑名单 URL 检测（检测原生文本，未过滤前）
             # ============================================================
             raw_text_for_check = "".join(text_parts)
-            url_patterns = filters.get("url_patterns", [])
-            if url_patterns and raw_text_for_check:
+            if url_pattern_res and raw_text_for_check:
                 has_blacklisted = False
-                for pat in url_patterns:
-                    if re.search(r"https?://" + re.escape(pat) + r"[^\s]*", raw_text_for_check):
+                for url_re in url_pattern_res:
+                    if url_re.search(raw_text_for_check):
                         has_blacklisted = True
                         break
                 if has_blacklisted:
@@ -1024,7 +1033,8 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             # ============================================================
             clean = clean_text(final_text,
                                kws=filters.get("keywords"),
-                               url_patterns=filters.get("url_patterns"))
+                               url_patterns=url_patterns,
+                               url_pattern_res=url_pattern_res)
 
             # 清理后文本变空（只剩被过滤的 URL 等）→ 丢弃整条消息
             if not clean:
@@ -1045,7 +1055,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             for para_idx, para in enumerate(paragraphs):
                 # 判断文本是否已含时间格式（避免重复加时间 head）
                 # 匹配纯时间格式如 2026-05-29 15:24:42 或 2026-05-29 15:24
-                skip_time_head = bool(re.search(r"\b\d{4}-\d{2}-\d{2}[^\d]\d{2}:\d{2}(?::\d{2})?\b", para))
+                skip_time_head = bool(_TIME_HEAD_RE.search(para))
                 ok = _send_card(para, ymd_hms, webhooks, tid, group_name, header_label=header_label, skip_time_head=skip_time_head)
                 if not ok:
                     print(f"[{tid}] __PUSH_FAIL__")

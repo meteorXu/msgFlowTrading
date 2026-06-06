@@ -15,6 +15,9 @@ sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(BASE_DIR, "sync_config.json")
+_HTTP = requests.Session()
+_HTTP.mount("http://", requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=16))
+_HTTP.mount("https://", requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=16))
 
 
 def load_config():
@@ -30,11 +33,9 @@ def load_config():
 def get_stock_temperature_sina():
     """使用 Sina 批量行情 API 获取 A 股市场温度"""
     try:
-        import requests
-
         all_stocks = []
         for page in range(1, 60):
-            r = requests.get(
+            r = _HTTP.get(
                 "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData",
                 params={
                     "page": page,
@@ -322,7 +323,7 @@ def get_stock_temperature():
 def fetch_from_msgflowweb(url, token):
     """从 msgflowweb GET 接口拉取市场温度数据"""
     try:
-        resp = requests.get(url, headers={
+        resp = _HTTP.get(url, headers={
             "Authorization": f"Bearer {token}",
         }, timeout=15)
         if resp.status_code == 200:
@@ -340,7 +341,7 @@ def fetch_from_msgflowweb(url, token):
 def push_to_msgflowweb(data, url, token):
     """推送数据到 msgflowweb POST 接口"""
     try:
-        resp = requests.post(url, json=data, headers={
+        resp = _HTTP.post(url, json=data, headers={
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
         }, timeout=15)

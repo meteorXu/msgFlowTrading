@@ -5,6 +5,7 @@ __pycache__/
 
 # Runtime state
 tmp_state/
+logs/
 *.tmp
 *.log
 
@@ -13,5 +14,6 @@ tmp_state/
 Thumbs.db
 
 # Local overrides
+.env.local
 _params_msg.json
 head_version.txt

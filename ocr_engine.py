@@ -35,6 +35,7 @@ DEFAULT_OPENAI_MODEL = "gpt-5.5"
 _llm_count_lock = threading.Lock()
 _minimax_api_key = None
 _openai_api_key = None
+_env_files_loaded = False
 
 _MINIMAX_KEY_ENV_NAMES = (
     "ANTHROPIC_AUTH_TOKEN",
@@ -45,6 +46,81 @@ _MINIMAX_KEY_ENV_NAMES = (
 _OPENAI_KEY_ENV_NAMES = (
     "OPENAI_API_KEY",
 )
+
+_ENV_FILE_NAMES = (
+    ".env.local",
+    ".env.production",
+    ".env.vercel.runtime",
+    ".env.vercel.runtime2",
+    ".env",
+)
+
+_ENV_KEYS_TO_IMPORT = {
+    "ANTHROPIC_AUTH_TOKEN",
+    "MiniMax_API_KEY",
+    "MINIMAX_API_KEY",
+    "OPENAI_API_KEY",
+    "OCR_FALLBACK_PROVIDER",
+    "OCR_FALLBACK_ENDPOINT",
+    "OCR_FALLBACK_MODEL",
+    "LLM_FALLBACK_PROVIDER",
+    "LLM_FALLBACK_ENDPOINT",
+    "LLM_FALLBACK_MODEL",
+}
+
+
+def _candidate_env_paths():
+    paths = []
+    for root in (BASE_DIR, BASE_DIR.parent / "msgFlowWeb"):
+        for name in _ENV_FILE_NAMES:
+            paths.append(root / name)
+    return paths
+
+
+def _parse_env_line(line: str):
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#") or "=" not in stripped:
+        return None
+    if stripped.startswith("export "):
+        stripped = stripped[len("export "):].lstrip()
+    key, value = stripped.split("=", 1)
+    key = key.strip()
+    value = value.strip()
+    if not key:
+        return None
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        value = value[1:-1]
+    return key, value
+
+
+def _load_env_files_once():
+    global _env_files_loaded
+    if _env_files_loaded:
+        return
+    _env_files_loaded = True
+
+    loaded = []
+    for path in _candidate_env_paths():
+        if not path.exists():
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                imported = []
+                for line in f:
+                    parsed = _parse_env_line(line)
+                    if not parsed:
+                        continue
+                    key, value = parsed
+                    if key in _ENV_KEYS_TO_IMPORT and value and not os.environ.get(key):
+                        os.environ[key] = value
+                        imported.append(key)
+                if imported:
+                    loaded.append(f"{path.name}:{','.join(imported)}")
+        except Exception as exc:
+            print(f"[OCR] env file load skipped {path}: {exc}", file=sys.stderr)
+
+    if loaded:
+        print(f"[OCR] env keys loaded from files: {'; '.join(loaded)}", file=sys.stderr)
 
 
 def _candidate_config_paths():
@@ -85,11 +161,28 @@ def _read_openai_key_from_config(path: Path) -> str:
 
 
 def _read_key_from_env(names):
+    _load_env_files_once()
     for name in names:
         value = os.environ.get(name, "").strip()
         if value:
             return name, value
     return None, ""
+
+
+def _has_minimax_key_source() -> bool:
+    _load_env_files_once()
+    _, env_value = _read_key_from_env(_MINIMAX_KEY_ENV_NAMES)
+    if env_value:
+        return True
+    for path in _candidate_config_paths():
+        if not path.exists():
+            continue
+        try:
+            if _read_minimax_key_from_config(path).strip():
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def _get_minimax_api_key():
@@ -154,6 +247,7 @@ def _get_openai_api_key():
 
 
 def _fallback_enabled() -> bool:
+    _load_env_files_once()
     provider = (
         os.environ.get("OCR_FALLBACK_PROVIDER")
         or os.environ.get("LLM_FALLBACK_PROVIDER")
@@ -167,6 +261,7 @@ def _normalize_endpoint(endpoint: str) -> str:
 
 
 def _responses_endpoint() -> str:
+    _load_env_files_once()
     base = _normalize_endpoint(
         os.environ.get("OCR_FALLBACK_ENDPOINT")
         or os.environ.get("LLM_FALLBACK_ENDPOINT")
@@ -180,6 +275,7 @@ def _responses_endpoint() -> str:
 
 
 def _fallback_model() -> str:
+    _load_env_files_once()
     return (
         os.environ.get("OCR_FALLBACK_MODEL")
         or os.environ.get("LLM_FALLBACK_MODEL")
@@ -407,15 +503,22 @@ def _ocr_one(args, task_tid=None):
         text = None
         primary_err = None
 
-        try:
+        if _has_minimax_key_source():
+            try:
+                text = _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid)
+            except Exception as exc:
+                primary_err = exc
+                _llm_log(f"{msg_tag} primary MiniMax failed: {type(exc).__name__}: {exc}", "WARN", task_tid)
+                if _fallback_enabled():
+                    text = _call_openai_fallback(b64_data, msg_tag, call_num, task_tid)
+                else:
+                    raise
+        elif _fallback_enabled():
+            primary_err = RuntimeError("MiniMax API key not configured")
+            _llm_log(f"{msg_tag} MiniMax key missing, using fallback OCR", "WARN", task_tid)
+            text = _call_openai_fallback(b64_data, msg_tag, call_num, task_tid)
+        else:
             text = _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid)
-        except Exception as exc:
-            primary_err = exc
-            _llm_log(f"{msg_tag} primary MiniMax failed: {type(exc).__name__}: {exc}", "WARN", task_tid)
-            if _fallback_enabled():
-                text = _call_openai_fallback(b64_data, msg_tag, call_num, task_tid)
-            else:
-                raise
 
         if text:
             text = _clean_ocr_text(text)

@@ -11,6 +11,7 @@ $CONFIG_FILE = Join-Path $BASE_DIR "sync_config.json"
 $STATE_DIR = Join-Path $BASE_DIR "tmp_state"
 $SCRIPT = Join-Path $BASE_DIR "msgflowtrading.ps1"
 $STOCK_SCRIPT = Join-Path $BASE_DIR "stock_temperature.py"
+$STOCK_WRAPPER = Join-Path $BASE_DIR "stock_temperature.ps1"
 
 # Python interpreter path. The PATH version (C:\Users\...\WindowsApps\python.exe) is
 # a Microsoft Store AppX alias that only resolves in interactive user sessions —
@@ -442,8 +443,8 @@ $btnStockStart.Add_Click({
     Get-ScheduledTask -TaskName "mf_stock" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
 
     $taskName = "mf_stock"
-    $arg = "`"$STOCK_SCRIPT`""
-    $action = New-ScheduledTaskAction -Execute $PYTHON_EXE -Argument $arg
+    $arg = "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$STOCK_WRAPPER`""
+    $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $arg
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
     $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Seconds $interval) -RepetitionDuration (New-TimeSpan -Days 9999)
 
