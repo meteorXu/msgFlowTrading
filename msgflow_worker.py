@@ -81,10 +81,12 @@ def _chat_file_lock(chat_id):
 
 def _ingest_to_msgflowweb(channel_uuid, messages, cfg):
     """将消息 POST 到 msgflowweb /api/ingest"""
+    cfg = cfg or {}
     url = cfg.get("msgflowweb_ingest_url")
     token = cfg.get("msgflowweb_ingest_token")
     if not url or not token:
-        return
+        print("[INGEST] skipped: msgflowweb_ingest_url/token not configured")
+        return True
     link_payload_count = 0
     for msg in messages:
         links = msg.get("links")
@@ -107,10 +109,24 @@ def _ingest_to_msgflowweb(channel_uuid, messages, cfg):
         if resp.status_code == 200:
             data = resp.json()
             print(f"[INGEST] -> msgflowweb {data.get('newCount', 0)} new, {data.get('skipCount', 0)} skip")
+            return True
         else:
             print(f"[INGEST] msgflowweb error {resp.status_code}: {resp.text[:100]}")
     except Exception as e:
         print(f"[INGEST] failed: {e}")
+    return False
+
+
+def _flush_ingest_queue(channel_uuid, ingest_queue, cfg):
+    if not channel_uuid or not ingest_queue:
+        return True
+    pending = list(ingest_queue)
+    ok = _ingest_to_msgflowweb(channel_uuid, pending, cfg)
+    if ok:
+        del ingest_queue[:len(pending)]
+    else:
+        print(f"[INGEST] keeping {len(ingest_queue)} queued message(s) for final retry")
+    return ok
 
 
 def send_notify(text, notify_ids=None):
@@ -874,29 +890,32 @@ def process_task(tid, task, filters, notify_ids=None, cfg=None):
 
     total_count = 0
     ingest_queue = []  # 收集成功推送的消息，用于同步到 msgflowweb
+    channel_uuid = task.get("channelUuid", "")
+
+    def ingest_flush():
+        return _flush_ingest_queue(channel_uuid, ingest_queue, cfg)
     for entry in normalized:
         chat_id = entry.get("chat_id")
         chat_group_name = entry.get("chat_group_name", group_name)  # 无 per-chat 名则用 task group_name
-        cnt = _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name, notify_ids, ingest_queue)
+        cnt = _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name, notify_ids, ingest_queue, ingest_flush)
         total_count += cnt
 
     print(f"[Task {tid}] {group_name} done. Sent {total_count} msgs across {len(normalized)} chat(s).")
 
     # 同步完成后推送到 msgflowweb
-    channel_uuid = task.get("channelUuid", "")
     if channel_uuid and ingest_queue:
-        _ingest_to_msgflowweb(channel_uuid, ingest_queue, cfg)
+        ingest_flush()
 
 
-def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name=None, notify_ids=None, ingest_queue=None):
+def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name=None, notify_ids=None, ingest_queue=None, ingest_flush=None):
     with _chat_file_lock(chat_id) as acquired:
         if not acquired:
             print(f"[{tid}] Chat {chat_id} is locked by another worker, skipping this cycle")
             return 0
-        return _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name, notify_ids, ingest_queue)
+        return _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name, notify_ids, ingest_queue, ingest_flush)
 
 
-def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name=None, notify_ids=None, ingest_queue=None):
+def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name=None, notify_ids=None, ingest_queue=None, ingest_flush=None):
     """处理单个 chat_id 的消息拉取与推送
     chat_group_name: 用于多 chat_id 时卡片头部的来源群名称显示"""
     cur = STATE_DIR / f"{chat_id}_cursor.txt"
@@ -986,6 +1005,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
     page = ""
     count = 0
     header_label = chat_group_name if len(_normalize_chat_ids(task.get("chat_ids", []))) > 1 else None
+    ingest_only = bool(task.get("channelUuid")) and not webhooks and task.get("ocr_for_ingest_only") is not True
     url_patterns = filters.get("url_patterns", [])
     url_pattern_res = [
         re.compile(r"https?://" + re.escape(pat) + r"[^\s]*")
@@ -1072,6 +1092,8 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                             f"[{tid}] Chat {chat_id} preserved blacklisted links for ingest "
                             f"msg={msg_id[:20]} links={len(raw_links)}"
                         )
+                        if ingest_flush is not None:
+                            ingest_flush()
                     send_notify(f"🚫 Task {tid} Blacklisted URL\n\n{group_name}\nmsg_id={msg_id[:30]}...", notify_ids=notify_ids)
                     if msg_id:
                         _write_cursor(cur, msg_id, ct)
@@ -1085,12 +1107,13 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
 
             # 图片处理：OCR 或 pre_ocr 跳过
             img_ocr_results = {}  # {img_key: ocr_text}
-            skip_ocr = bool(pre_ocr and not raw_text_for_check.startswith(pre_ocr))
+            skip_ocr = ingest_only or bool(pre_ocr and not raw_text_for_check.startswith(pre_ocr))
 
             if image_keys:
                 if skip_ocr:
                     # 跳过 OCR，图片直接标记为 [图片] 占位
-                    print(f"[{tid}] Chat {chat_id} pre_ocr skip OCR for msg: {msg_id[:20]}...")
+                    reason = "ingest_only" if ingest_only else "pre_ocr"
+                    print(f"[{tid}] Chat {chat_id} {reason} skip OCR for msg: {msg_id[:20]}...")
                     for ik in image_keys:
                         img_ocr_results[ik] = "[图片]"
                 else:
@@ -1108,6 +1131,8 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             # 先加文字
             if raw_text_for_check:
                 final_content_parts.append(raw_text_for_check)
+            elif image_keys and ingest_only:
+                final_content_parts.append("[图片]")
 
             # 再按图片 key 顺序追加 OCR 结果（只在有内容时追加，避免全 [图片] 时重复）
             has_meaningful_ocr = any(
@@ -1211,6 +1236,8 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                             **({"images": images_payload} if images_payload else {}),
                             **({"links": links_payload} if links_payload else {}),
                         })
+                        if ingest_flush is not None:
+                            ingest_flush()
                 count += 1
                 print(f"[{tid}] Chat {chat_id} sent card: {msg_id[:20]}...")
 

@@ -24,7 +24,7 @@ BASE_DIR = Path(__file__).parent.resolve()
 CONFIG_FILE = BASE_DIR / "sync_config.json"
 STATE_DIR = BASE_DIR / "tmp_state"
 STATE_DIR.mkdir(exist_ok=True)
-DEFAULT_WORKER_TIMEOUT_SEC = 120
+DEFAULT_WORKER_TIMEOUT_SEC = int(os.environ.get("MSGFLOW_WORKER_TIMEOUT_SEC", "900"))
 
 _config_lock = threading.Lock()
 
