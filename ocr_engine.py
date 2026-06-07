@@ -16,9 +16,12 @@ import concurrent.futures
 import datetime
 import json
 import os
+import shutil
+import subprocess
 import sys
 import threading
 import time as _time
+import tempfile
 import traceback
 from pathlib import Path
 
@@ -46,9 +49,8 @@ _initial_env_keys = set(os.environ.keys())
 _initial_env_values = dict(os.environ)
 
 _MINIMAX_KEY_ENV_NAMES = (
-    "ANTHROPIC_AUTH_TOKEN",
-    "MiniMax_API_KEY",
     "MINIMAX_API_KEY",
+    "MiniMax_API_KEY",
 )
 
 _OPENAI_KEY_ENV_NAMES = (
@@ -71,7 +73,6 @@ _ENV_FILE_NAMES = (
 )
 
 _ENV_KEYS_TO_IMPORT = {
-    "ANTHROPIC_AUTH_TOKEN",
     "MiniMax_API_KEY",
     "MINIMAX_API_KEY",
     "OPENAI_API_KEY",
@@ -287,7 +288,7 @@ def _get_minimax_api_key():
             errors.append(f"{path}: {exc}")
 
     raise RuntimeError(
-        "Unable to load MiniMax API key. Set ANTHROPIC_AUTH_TOKEN / MINIMAX_API_KEY "
+        "Unable to load MiniMax API key. Set MINIMAX_API_KEY "
         "or point OPENCLAW_CONFIG to a config file with the key. "
         f"Tried: {errors}"
     )
@@ -544,6 +545,15 @@ def _parse_openai_response(response_json):
     return "\n".join(texts).strip()
 
 
+OCR_PROMPT = (
+    "Read the attached image as OCR. Return only the original visible text in the image. "
+    "Do not summarize, translate, explain, add labels, or add markdown. "
+    "Strictly exclude watermark text, promotional overlay text, QR-code prompts, account "
+    "handles, and other non-content noise. "
+    "If there is no readable text, return an empty string."
+)
+
+
 def _build_fallback_payload(b64_data):
     return {
         "model": _fallback_model(),
@@ -551,17 +561,7 @@ def _build_fallback_payload(b64_data):
             {
                 "role": "user",
                 "content": [
-                    {
-                        "type": "input_text",
-                        "text": (
-                            "严格执行以下要求："
-                            "1.只输出图片中可见的原始文字，一字不改，不做任何润色；"
-                            "2.不添加任何前缀说明；"
-                            "3.不翻译、不解释、不总结；"
-                            "4.忽略所有红色/黑色水印文字、引流文字及噪声内容；"
-                            "5.若图片中无文字则输出空字符串。"
-                        ),
-                    },
+                    {"type": "input_text", "text": OCR_PROMPT},
                     {
                         "type": "input_image",
                         "image_url": f"data:image/jpeg;base64,{b64_data}",
@@ -573,6 +573,7 @@ def _build_fallback_payload(b64_data):
     }
 
 
+
 def _build_glm_payload(b64_data):
     return {
         "model": _glm_model(),
@@ -580,17 +581,7 @@ def _build_glm_payload(b64_data):
             {
                 "role": "user",
                 "content": [
-                    {
-                        "type": "text",
-                        "text": (
-                            "严格执行以下要求："
-                            "1.只输出图片中可见的原始文字，一字不改，不做任何润色；"
-                            "2.不添加任何前缀说明；"
-                            "3.不翻译、不解释、不总结；"
-                            "4.忽略所有红色/黑色水印文字、引流文字及噪声内容；"
-                            "5.若图片中无文字则输出空字符串。"
-                        ),
-                    },
+                    {"type": "text", "text": OCR_PROMPT},
                     {
                         "type": "image_url",
                         "image_url": {"url": f"data:image/jpeg;base64,{b64_data}"},
@@ -618,14 +609,7 @@ def _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid):
         "Content-Type": "application/json",
     }
     payload = {
-        "prompt": (
-            "严格执行以下要求："
-            "1.只输出图片中可见的原始文字，一字不改，不做任何润色；"
-            "2.不添加任何前缀说明；"
-            "3.不翻译、不解释、不总结；"
-            "4.忽略所有红色/黑色水印文字、引流文字及噪声内容；"
-            "5.若图片中无文字则输出空字符串。"
-        ),
+        "prompt": OCR_PROMPT,
         "image_url": f"data:image/jpeg;base64,{b64_data}",
     }
     _llm_log(f"{msg_tag} [CALL #{call_num}] POST {url}", "LLM_CALL", task_tid)
@@ -643,8 +627,72 @@ def _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid):
     return _parse_minimax_response(response.json())
 
 
+def _codex_cli_enabled() -> bool:
+    return "new.sharedchat.cc/codex" in _responses_endpoint()
+
+
+def _call_codex_cli_fallback(b64_data, msg_tag, call_num, task_tid):
+    codex_bin = shutil.which("codex") or shutil.which("codex.cmd")
+    if not codex_bin:
+        raise RuntimeError("codex CLI not found in PATH")
+
+    with tempfile.TemporaryDirectory(prefix="msgflow_ocr_") as tmp_dir:
+        image_path = Path(tmp_dir) / "ocr_image.jpg"
+        output_path = Path(tmp_dir) / "codex_ocr.txt"
+        image_path.write_bytes(base64.b64decode(b64_data))
+        cmd = [
+            codex_bin,
+            "-a",
+            "never",
+            "-c",
+            'model_reasoning_effort="low"',
+            "exec",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "-C",
+            str(BASE_DIR),
+            "-m",
+            _fallback_model(),
+            "-i",
+            str(image_path),
+            "-o",
+            str(output_path),
+            OCR_PROMPT,
+        ]
+        _llm_log(f"{msg_tag} [CALL #{call_num}] CODEX_CLI FALLBACK model={_fallback_model()}", "LLM_CALL", task_tid)
+        req_start = _time.perf_counter()
+        proc = subprocess.run(
+            cmd,
+            cwd=str(BASE_DIR),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=max(OCR_TIMEOUT_SEC, DEFAULT_FALLBACK_TIMEOUT_SEC),
+        )
+        elapsed_ms = int((_time.perf_counter() - req_start) * 1000)
+        stdout_tail = (proc.stdout or "")[-500:].replace("\n", "\\n")
+        stderr_tail = (proc.stderr or "")[-500:].replace("\n", "\\n")
+        _llm_log(
+            f"{msg_tag} [CALL #{call_num}] CODEX_CLI RESP exit={proc.returncode} "
+            f"elapsed={elapsed_ms}ms stdout_tail={stdout_tail} stderr_tail={stderr_tail}",
+            "LLM_RESP",
+            task_tid,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"codex CLI fallback exit {proc.returncode}: {stderr_tail or stdout_tail}")
+        if not output_path.exists():
+            raise RuntimeError("codex CLI fallback did not create output file")
+        return output_path.read_text(encoding="utf-8", errors="replace").strip()
+
+
 def _call_openai_fallback(b64_data, msg_tag, call_num, task_tid):
     url = _responses_endpoint()
+    if _codex_cli_enabled():
+        return _call_codex_cli_fallback(b64_data, msg_tag, call_num, task_tid)
+
     headers = {
         "Authorization": f"Bearer {_get_openai_api_key()}",
         "Content-Type": "application/json",
