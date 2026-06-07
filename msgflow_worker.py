@@ -85,6 +85,17 @@ def _ingest_to_msgflowweb(channel_uuid, messages, cfg):
     token = cfg.get("msgflowweb_ingest_token")
     if not url or not token:
         return
+    link_payload_count = 0
+    for msg in messages:
+        links = msg.get("links")
+        if not links:
+            continue
+        try:
+            parsed = json.loads(links) if isinstance(links, str) else links
+            link_payload_count += len(parsed) if isinstance(parsed, list) else 1
+        except Exception:
+            link_payload_count += 1
+    print(f"[INGEST] posting channel={channel_uuid} messages={len(messages)} links={link_payload_count}")
     try:
         resp = _HTTP.post(url, json={
             "channelId": channel_uuid,
@@ -441,6 +452,36 @@ def extract_urls(text):
     return _EXTRACT_URL_RE.findall(text)
 
 
+def _url_type(url):
+    lower = (url or "").lower()
+    if "share.note.youdao.com" in lower:
+        return "youdao"
+    if ".docx" in lower or lower.endswith(".docx"):
+        return "docx"
+    return "other"
+
+
+def _link_ingest_entry(url, source="raw"):
+    return {
+        "url": url,
+        "urlType": _url_type(url),
+        "fetchStatus": "skipped",
+        "source": source,
+    }
+
+
+def _append_link(url, link_entries, seen_link_urls, source="raw"):
+    if not url:
+        return
+    cleaned = url.strip()
+    if not cleaned.startswith(("http://", "https://")):
+        return
+    if cleaned in seen_link_urls:
+        return
+    seen_link_urls.add(cleaned)
+    link_entries.append(_link_ingest_entry(cleaned, source=source))
+
+
 # ============================================================
 # 图片压缩(PowerShell + System.Drawing,无临时脚本文件)
 # 图片类型自适应策略
@@ -718,10 +759,10 @@ def _append_image_key(node, image_keys, seen_image_keys):
         image_keys.append(image_key)
 
 
-def _extract_rich_parts(node, text_parts, image_keys, seen_image_keys):
+def _extract_rich_parts(node, text_parts, image_keys, seen_image_keys, link_entries=None, seen_link_urls=None):
     if isinstance(node, list):
         for item in node:
-            _extract_rich_parts(item, text_parts, image_keys, seen_image_keys)
+            _extract_rich_parts(item, text_parts, image_keys, seen_image_keys, link_entries, seen_link_urls)
         return
 
     if not isinstance(node, dict):
@@ -734,7 +775,10 @@ def _extract_rich_parts(node, text_parts, image_keys, seen_image_keys):
         _append_image_key(node, image_keys, seen_image_keys)
     elif tag == "a":
         attrs = node.get("attrs") if isinstance(node.get("attrs"), dict) else {}
-        text_parts.append(attrs.get("href") or node.get("text", ""))
+        href = attrs.get("href") or ""
+        if link_entries is not None and seen_link_urls is not None:
+            _append_link(href, link_entries, seen_link_urls, source="rich_a")
+        text_parts.append(href or node.get("text", ""))
     elif tag == "hr":
         text_parts.append("-----")
     elif node.get("image_key"):
@@ -742,27 +786,36 @@ def _extract_rich_parts(node, text_parts, image_keys, seen_image_keys):
 
     for value in node.values():
         if isinstance(value, (dict, list)):
-            _extract_rich_parts(value, text_parts, image_keys, seen_image_keys)
+            _extract_rich_parts(value, text_parts, image_keys, seen_image_keys, link_entries, seen_link_urls)
 
 
 def extract_text_and_images(body_content):
     """Parse Feishu rich text and collect plain text plus image keys."""
     if not body_content:
-        return [], []
+        return [], [], []
     try:
         obj = json.loads(body_content)
     except Exception:
-        return [body_content], []
+        links = []
+        seen_link_urls = set()
+        for url in extract_urls(body_content):
+            _append_link(url, links, seen_link_urls, source="raw_text")
+        return [body_content], [], links
 
     text_parts = []
     image_keys = []
-    _extract_rich_parts(obj.get("content", obj), text_parts, image_keys, set())
-    return text_parts, image_keys
+    links = []
+    seen_link_urls = set()
+    _extract_rich_parts(obj.get("content", obj), text_parts, image_keys, set(), links, seen_link_urls)
+    for part in text_parts:
+        for url in extract_urls(part):
+            _append_link(url, links, seen_link_urls, source="raw_text")
+    return text_parts, image_keys, links
 
 
 def extract_text(body_content):
     """兼容旧接口:只返回纯文本"""
-    parts, _ = extract_text_and_images(body_content)
+    parts, _, _ = extract_text_and_images(body_content)
     return "\n".join(parts)
 
 
@@ -990,7 +1043,9 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             ymd_hms = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(ct[:10]))) if ct.isdigit() and len(ct) >= 13 else "??:??"
 
             body_content = item.get("body", {}).get("content", "")
-            text_parts, image_keys = extract_text_and_images(body_content)
+            text_parts, image_keys, raw_links = extract_text_and_images(body_content)
+            if raw_links:
+                print(f"[{tid}] Chat {chat_id} raw links detected msg={msg_id[:20]} count={len(raw_links)}")
 
             # 多 chat_id 时用 chat_group_name 作为卡片头部标签,单一 chat_id 不显示
             # ============================================================
@@ -1100,6 +1155,16 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     seen_urls.add(url)
                     seen_urls_changed = True
 
+            ingest_links = list(raw_links)
+            ingest_link_seen = {entry.get("url") for entry in ingest_links}
+            for url in urls_in_clean:
+                _append_link(url, ingest_links, ingest_link_seen, source="clean_text")
+            if ingest_links:
+                print(
+                    f"[{tid}] Chat {chat_id} ingest links msg={msg_id[:20]} "
+                    f"raw={len(raw_links)} clean={len(urls_in_clean)} total={len(ingest_links)}"
+                )
+
             # 拆分段落，逐段发卡
             paragraphs = split_paragraphs(clean)
             for para_idx, para in enumerate(paragraphs):
@@ -1124,11 +1189,15 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                                 _image_ingest_entry(ik, img_ocr_results.get(ik))
                                 for ik in image_keys
                             ], ensure_ascii=False)
+                        links_payload = None
+                        if first_para and ingest_links:
+                            links_payload = json.dumps(ingest_links, ensure_ascii=False)
                         ingest_queue.append({
                             "feishuMsgId": msg_id,
                             "content": para,
                             "createdAt": datetime.datetime.utcfromtimestamp(ts_sec).strftime("%Y-%m-%dT%H:%M:%SZ"),
                             **({"images": images_payload} if images_payload else {}),
+                            **({"links": links_payload} if links_payload else {}),
                         })
                 count += 1
                 print(f"[{tid}] Chat {chat_id} sent card: {msg_id[:20]}...")
