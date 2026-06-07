@@ -1060,6 +1060,18 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                         break
                 if has_blacklisted:
                     print(f"[{tid}] Chat {chat_id} blacklisted URL detected, discarding: {msg_id[:20]}...")
+                    if ingest_queue is not None and raw_links:
+                        ts_sec = int(ct) // 1000 if ct and ct.isdigit() else int(time.time())
+                        ingest_queue.append({
+                            "feishuMsgId": msg_id,
+                            "content": raw_text_for_check or raw_links[0].get("url", ""),
+                            "createdAt": datetime.datetime.utcfromtimestamp(ts_sec).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                            "links": json.dumps(raw_links, ensure_ascii=False),
+                        })
+                        print(
+                            f"[{tid}] Chat {chat_id} preserved blacklisted links for ingest "
+                            f"msg={msg_id[:20]} links={len(raw_links)}"
+                        )
                     send_notify(f"🚫 Task {tid} Blacklisted URL\n\n{group_name}\nmsg_id={msg_id[:30]}...", notify_ids=notify_ids)
                     if msg_id:
                         _write_cursor(cur, msg_id, ct)
