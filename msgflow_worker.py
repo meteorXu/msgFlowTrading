@@ -44,6 +44,11 @@ _EXTRACT_URL_RE = re.compile(r"https?://[^\s\)\]\"'>]+")
 _PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n+")
 _QUOTE_SEPARATOR_RE = re.compile(r"(\n|\r\n|\r)\s*-{3,}\s*(\n|\r\n|\r)")
 _TIME_HEAD_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[^\d]\d{2}:\d{2}(?::\d{2})?\b")
+_PROMO_ACCOUNT_RE = re.compile(
+    r"(?:加|添加|联系)\s*(?:微信|vx|v信|VX|V信)\s*[：:]?\s*[A-Za-z0-9_-]{4,}",
+    re.IGNORECASE,
+)
+_PROMO_PRP_RE = re.compile(r"\bprp\d{4,}\b", re.IGNORECASE)
 
 
 @contextmanager
@@ -308,18 +313,41 @@ def _is_regex(s):
     """判断关键词是否为正则表达式(以明显正则特征开头)"""
     return s[0:1] in ('^', '(', '[') or s.startswith(('\\d', '\\w', '\\s', '\\b'))
 
+def _keyword_variants(keyword):
+    variants = [keyword]
+    if "\\+" in keyword:
+        variants.append(keyword.replace("\\+", "+"))
+    if "\\" in keyword:
+        variants.append(keyword.replace("\\", ""))
+    seen = set()
+    for item in variants:
+        if item and item not in seen:
+            seen.add(item)
+            yield item
+
+
 def clean_text(content, kws=None, url_patterns=None, url_pattern_res=None):
     """过滤关键词、URL、OCR 失效提示和手机号,返回干净文本"""
     # OCR 失效通用提示(正则)
     content = _OCR_NOISE_RE.sub("", content)
+    content = _PROMO_ACCOUNT_RE.sub("", content)
+    content = _PROMO_PRP_RE.sub("", content)
 
     # 关键词过滤(支持正则,检测开头特征)
     if kws:
         for k in kws:
-            if _is_regex(k):
+            if not isinstance(k, str):
+                continue
+            if isinstance(k, str) and k.startswith("regex:"):
+                try:
+                    content = re.sub(k[len("regex:"):], "", content)
+                except re.error:
+                    pass
+            elif _is_regex(k):
                 content = re.sub(k, "", content)
             else:
-                content = content.replace(k, "")
+                for variant in _keyword_variants(k):
+                    content = content.replace(variant, "")
 
     # URL 过滤(过滤黑名单域名)
     if url_pattern_res:
@@ -496,6 +524,12 @@ def _append_link(url, link_entries, seen_link_urls, source="raw"):
         return
     seen_link_urls.add(cleaned)
     link_entries.append(_link_ingest_entry(cleaned, source=source))
+
+
+def _is_filtered_link(url, url_pattern_res):
+    if not url:
+        return False
+    return any(url_re.search(url) for url_re in (url_pattern_res or []))
 
 
 # ============================================================
@@ -791,10 +825,11 @@ def _extract_rich_parts(node, text_parts, image_keys, seen_image_keys, link_entr
         _append_image_key(node, image_keys, seen_image_keys)
     elif tag == "a":
         attrs = node.get("attrs") if isinstance(node.get("attrs"), dict) else {}
-        href = attrs.get("href") or ""
+        href = attrs.get("href") or attrs.get("url") or node.get("href") or node.get("url") or ""
+        label = node.get("text", "")
         if link_entries is not None and seen_link_urls is not None:
             _append_link(href, link_entries, seen_link_urls, source="rich_a")
-        text_parts.append(href or node.get("text", ""))
+        text_parts.append(f"{label} {href}".strip() if href else label)
     elif tag == "hr":
         text_parts.append("-----")
     elif node.get("image_key"):
@@ -1072,33 +1107,6 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             # 黑名单 URL 检测（检测原生文本，未过滤前）
             # ============================================================
             raw_text_for_check = "".join(text_parts)
-            if url_pattern_res and raw_text_for_check:
-                has_blacklisted = False
-                for url_re in url_pattern_res:
-                    if url_re.search(raw_text_for_check):
-                        has_blacklisted = True
-                        break
-                if has_blacklisted:
-                    print(f"[{tid}] Chat {chat_id} blacklisted URL detected, discarding: {msg_id[:20]}...")
-                    if ingest_queue is not None and raw_links:
-                        ts_sec = int(ct) // 1000 if ct and ct.isdigit() else int(time.time())
-                        ingest_queue.append({
-                            "feishuMsgId": msg_id,
-                            "content": raw_text_for_check or raw_links[0].get("url", ""),
-                            "createdAt": datetime.datetime.utcfromtimestamp(ts_sec).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                            "links": json.dumps(raw_links, ensure_ascii=False),
-                        })
-                        print(
-                            f"[{tid}] Chat {chat_id} preserved blacklisted links for ingest "
-                            f"msg={msg_id[:20]} links={len(raw_links)}"
-                        )
-                        if ingest_flush is not None:
-                            ingest_flush()
-                    send_notify(f"🚫 Task {tid} Blacklisted URL\n\n{group_name}\nmsg_id={msg_id[:30]}...", notify_ids=notify_ids)
-                    if msg_id:
-                        _write_cursor(cur, msg_id, ct)
-                    continue
-
             # ============================================================
             # 组装消息内容：文字 + 图片 OCR 结果（或 [图片]）
             # 全部组装好后，再统一过 filter_content
@@ -1192,7 +1200,10 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     seen_urls.add(url)
                     seen_urls_changed = True
 
-            ingest_links = list(raw_links)
+            ingest_links = [
+                entry for entry in raw_links
+                if not _is_filtered_link(entry.get("url", ""), url_pattern_res)
+            ]
             ingest_link_seen = {entry.get("url") for entry in ingest_links}
             for url in urls_in_clean:
                 _append_link(url, ingest_links, ingest_link_seen, source="clean_text")
