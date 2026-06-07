@@ -655,7 +655,7 @@ def ocr_images_batch(image_key_to_b64, filters, task_tid=None):
     return {ik: text for ik, text in zip(image_key_to_b64.keys(), ocr_results)}
 
 
-def extract_text_and_images(body_content):
+def _extract_text_and_images_legacy(body_content):
     """从 Feishu post body.content 解析纯文本和图片列表"""
     if not body_content:
         return [], []
@@ -707,6 +707,56 @@ def extract_text_and_images(body_content):
                                 text_parts.append(seg.get("text", ""))
                     elif tag == "hr":
                         text_parts.append("-----")
+    return text_parts, image_keys
+
+
+def _append_image_key(node, image_keys, seen_image_keys):
+    attrs = node.get("attrs") if isinstance(node.get("attrs"), dict) else {}
+    image_key = node.get("image_key") or attrs.get("image_key")
+    if image_key and image_key not in seen_image_keys:
+        seen_image_keys.add(image_key)
+        image_keys.append(image_key)
+
+
+def _extract_rich_parts(node, text_parts, image_keys, seen_image_keys):
+    if isinstance(node, list):
+        for item in node:
+            _extract_rich_parts(item, text_parts, image_keys, seen_image_keys)
+        return
+
+    if not isinstance(node, dict):
+        return
+
+    tag = node.get("tag")
+    if tag == "text":
+        text_parts.append(node.get("text", ""))
+    elif tag == "img":
+        _append_image_key(node, image_keys, seen_image_keys)
+    elif tag == "a":
+        attrs = node.get("attrs") if isinstance(node.get("attrs"), dict) else {}
+        text_parts.append(attrs.get("href") or node.get("text", ""))
+    elif tag == "hr":
+        text_parts.append("-----")
+    elif node.get("image_key"):
+        _append_image_key(node, image_keys, seen_image_keys)
+
+    for value in node.values():
+        if isinstance(value, (dict, list)):
+            _extract_rich_parts(value, text_parts, image_keys, seen_image_keys)
+
+
+def extract_text_and_images(body_content):
+    """Parse Feishu rich text and collect plain text plus image keys."""
+    if not body_content:
+        return [], []
+    try:
+        obj = json.loads(body_content)
+    except Exception:
+        return [body_content], []
+
+    text_parts = []
+    image_keys = []
+    _extract_rich_parts(obj.get("content", obj), text_parts, image_keys, set())
     return text_parts, image_keys
 
 

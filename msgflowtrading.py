@@ -24,6 +24,7 @@ BASE_DIR = Path(__file__).parent.resolve()
 CONFIG_FILE = BASE_DIR / "sync_config.json"
 STATE_DIR = BASE_DIR / "tmp_state"
 STATE_DIR.mkdir(exist_ok=True)
+DEFAULT_WORKER_TIMEOUT_SEC = 120
 
 _config_lock = threading.Lock()
 
@@ -103,13 +104,14 @@ def run_worker(tid, group_name, task):
             cwd=str(BASE_DIR),
             creationflags=subprocess.CREATE_NO_WINDOW
         )
+        worker_timeout = int(task.get("worker_timeout_sec") or DEFAULT_WORKER_TIMEOUT_SEC)
         try:
-            proc.wait(timeout=120)
+            proc.wait(timeout=worker_timeout)
             exit_code = proc.returncode
         except subprocess.TimeoutExpired:
             proc.kill()
             exit_code = -1
-            f.write(f"[{ymd_hms}] Worker killed after 120s timeout\n")
+            f.write(f"[{ymd_hms}] Worker killed after {worker_timeout}s timeout\n")
 
     # Read back output for batch-level fail_count analysis
     output = log_file.read_text(encoding="utf-8", errors="replace")

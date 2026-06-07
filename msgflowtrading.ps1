@@ -33,7 +33,7 @@ if ($IntervalOverride -gt 0) {
     $psi.RedirectStandardError = $true
     $psi.CreateNoWindow = $true
     $proc = [System.Diagnostics.Process]::Start($psi)
-    $proc.WaitForExit(300000)
+    $proc.WaitForExit(900000)
     $exitCode = $proc.ExitCode
     Write-Log "EXEC done: exit=$exitCode"
     Write-Log "=== end ===`n"
@@ -69,7 +69,7 @@ $proc = [System.Diagnostics.Process]::Start($psi)
 
 $exitCode = 0
 # 鍗曚釜 batch 瓒呮椂涓婇檺 120 绉掞紙2鍒嗛挓锛屾甯?batch ~5s 璺戝畬锛屼笉浼氳Е鍙戯級
-$exited = $proc.WaitForExit(300000)
+$exited = $proc.WaitForExit(900000)
 if ($exited) {
     $exitCode = $proc.ExitCode
 } else {
