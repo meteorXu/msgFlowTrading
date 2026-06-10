@@ -314,7 +314,20 @@ def _enqueue_ocr_retry_entries(channel_uuid, entries):
         print(f"[OCR][retry] queued {added} image(s), pending={len(merged)}")
 
 
-def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, limit=10):
+def _format_ocr_backfill_time(created_at):
+    if not created_at:
+        return time.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        normalized = str(created_at).replace("Z", "+00:00")
+        dt = datetime.datetime.fromisoformat(normalized)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone()
+        return dt.strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return str(created_at)
+
+
+def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=None, group_name=None, limit=10):
     queue = _load_ocr_retry_outbox(channel_uuid)
     if not queue:
         return
@@ -339,6 +352,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, limit=10):
         return
 
     successful_messages = {}
+    successful_ocr_texts = {}
     still_pending = []
     entry_by_key = {entry.get("imageKey"): entry for entry in batch if entry.get("imageKey")}
     for entry in batch:
@@ -353,6 +367,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, limit=10):
                 "images": [],
             })
             payload["images"].append(_image_ingest_entry(image_key, text))
+            successful_ocr_texts.setdefault(msg_id, []).append(text)
         else:
             entry["attempts"] = int(entry.get("attempts") or 0) + 1
             _update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_failed", ocrAttempts=entry["attempts"])
@@ -369,6 +384,35 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, limit=10):
             print(f"[OCR][retry] updated {len(ingest_messages)} message(s) in msgflowweb")
             for msg in ingest_messages:
                 _update_message_state(channel_uuid, msg.get("feishuMsgId"), ocrStatus="ocr_success")
+            if webhooks:
+                for msg in ingest_messages:
+                    msg_id = msg.get("feishuMsgId")
+                    texts = [
+                        text.strip()
+                        for text in successful_ocr_texts.get(msg_id, [])
+                        if text and text.strip()
+                    ]
+                    if not texts:
+                        continue
+                    time_str = _format_ocr_backfill_time(msg.get("createdAt"))
+                    supplement = "[补]\n" + "\n\n".join(texts)
+                    sent = _send_card(
+                        supplement,
+                        time_str,
+                        webhooks,
+                        task_tid,
+                        group_name or "OCR补发",
+                        header_label=group_name,
+                    )
+                    _update_message_state(
+                        channel_uuid,
+                        msg_id,
+                        ocrWebhookBackfillPushed=bool(sent),
+                    )
+                    if sent:
+                        print(f"[OCR][retry] webhook backfill pushed msg={str(msg_id)[:20]}...")
+                    else:
+                        print(f"[OCR][retry] webhook backfill failed msg={str(msg_id)[:20]}...")
         else:
             for msg in ingest_messages:
                 try:
@@ -1217,7 +1261,7 @@ def process_task(tid, task, filters, notify_ids=None, cfg=None):
     if channel_uuid:
         with _chat_file_lock("__ocr_global_minimax__") as ocr_acquired:
             if ocr_acquired:
-                _process_ocr_retry_outbox(channel_uuid, cfg, filters, tid)
+                _process_ocr_retry_outbox(channel_uuid, cfg, filters, tid, webhooks=webhooks, group_name=group_name)
             else:
                 print(f"[OCR][retry] global OCR lease busy, skip task={tid}")
 

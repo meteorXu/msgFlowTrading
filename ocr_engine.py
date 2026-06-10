@@ -27,7 +27,7 @@ LOG_DIR = BASE_DIR / "logs"
 STATE_DIR = BASE_DIR / "tmp_state"
 STATE_DIR.mkdir(exist_ok=True)
 OCR_MAX_WORKERS = int(os.environ.get("OCR_MAX_WORKERS", "2"))
-OCR_TIMEOUT_SEC = 40
+OCR_TIMEOUT_SEC = int(os.environ.get("OCR_TIMEOUT_SEC", "90"))
 
 _llm_count_lock = threading.Lock()
 _minimax_api_key = None
