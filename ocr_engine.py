@@ -1,14 +1,8 @@
 """
 ocr_engine.py - 图片 OCR 引擎
 
-Primary:
-- MiniMax VLM
-
-Fallback:
-- Current Codex LLM Responses-compatible endpoint, default https://new.sharedchat.cc/codex
-
-GLM Fallback:
-- 智谱 GLM Chat Completions API, default glm-5.1
+Provider:
+- MiniMax VLM only
 """
 
 import base64
@@ -16,12 +10,10 @@ import concurrent.futures
 import datetime
 import json
 import os
-import shutil
-import subprocess
+import re
 import sys
 import threading
 import time as _time
-import tempfile
 import traceback
 from pathlib import Path
 
@@ -32,36 +24,23 @@ sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 BASE_DIR = Path(__file__).parent.resolve()
 LOG_DIR = BASE_DIR / "logs"
-OCR_MAX_WORKERS = 6
+STATE_DIR = BASE_DIR / "tmp_state"
+STATE_DIR.mkdir(exist_ok=True)
+OCR_MAX_WORKERS = int(os.environ.get("OCR_MAX_WORKERS", "2"))
 OCR_TIMEOUT_SEC = 40
-DEFAULT_FALLBACK_TIMEOUT_SEC = 90
-DEFAULT_OPENAI_ENDPOINT = os.environ.get("OPENAI_BASE_URL", "https://new.sharedchat.cc/codex")
-DEFAULT_OPENAI_MODEL = "gpt-5.5"
-DEFAULT_GLM_ENDPOINT = "https://open.bigmodel.cn/api/paas/v4"
-DEFAULT_GLM_MODEL = "glm-5.1"
 
 _llm_count_lock = threading.Lock()
 _minimax_api_key = None
-_openai_api_key = None
-_glm_api_key = None
 _env_files_loaded = False
-_initial_env_keys = set(os.environ.keys())
-_initial_env_values = dict(os.environ)
+_provider_state_lock = threading.Lock()
+_minimax_disabled_reason = None
+_minimax_pause_until_ts = 0.0
+_minimax_pause_reason = None
+_MINIMAX_QUOTA_STATE_FILE = STATE_DIR / "minimax_ocr_quota_state.json"
 
 _MINIMAX_KEY_ENV_NAMES = (
     "MINIMAX_API_KEY",
     "MiniMax_API_KEY",
-)
-
-_OPENAI_KEY_ENV_NAMES = (
-    "OCR_FALLBACK_API_KEY",
-    "LLM_FALLBACK_API_KEY",
-    "OPENAI_API_KEY",
-)
-
-_GLM_KEY_ENV_NAMES = (
-    "OCR_GLM_API_KEY",
-    "GLM_API_KEY",
 )
 
 _ENV_FILE_NAMES = (
@@ -75,19 +54,6 @@ _ENV_FILE_NAMES = (
 _ENV_KEYS_TO_IMPORT = {
     "MiniMax_API_KEY",
     "MINIMAX_API_KEY",
-    "OPENAI_API_KEY",
-    "OCR_FALLBACK_API_KEY",
-    "LLM_FALLBACK_API_KEY",
-    "OCR_FALLBACK_PROVIDER",
-    "OCR_FALLBACK_ENDPOINT",
-    "OCR_FALLBACK_MODEL",
-    "LLM_FALLBACK_PROVIDER",
-    "LLM_FALLBACK_ENDPOINT",
-    "LLM_FALLBACK_MODEL",
-    "OCR_GLM_API_KEY",
-    "GLM_API_KEY",
-    "OCR_GLM_ENDPOINT",
-    "OCR_GLM_MODEL",
 }
 
 
@@ -113,19 +79,6 @@ def _parse_env_line(line: str):
     if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
         value = value[1:-1]
     return key, value
-
-
-def _read_env_file_values(path: Path):
-    values = {}
-    with open(path, "r", encoding="utf-8") as f:
-        for line in f:
-            parsed = _parse_env_line(line)
-            if not parsed:
-                continue
-            key, value = parsed
-            if value:
-                values[key] = value
-    return values
 
 
 def _load_env_files_once():
@@ -187,16 +140,6 @@ def _read_minimax_key_from_config(path: Path) -> str:
     )
 
 
-def _read_openai_key_from_config(path: Path) -> str:
-    cfg = _read_json(path)
-    return (
-        cfg.get("model_providers", {}).get("OpenAI", {}).get("api_key", "")
-        or cfg.get("model_providers", {}).get("OpenAI", {}).get("apiKey", "")
-        or cfg.get("OPENAI_API_KEY", "")
-        or cfg.get("openai_api_key", "")
-    )
-
-
 def _read_key_from_env(names):
     _load_env_files_once()
     for name in names:
@@ -204,47 +147,6 @@ def _read_key_from_env(names):
         if value:
             return name, value
     return None, ""
-
-
-def _read_fallback_key_from_matching_env_file():
-    active_endpoint = _responses_endpoint()
-    active_model = _fallback_model()
-    fallback_keys = {
-        "OCR_FALLBACK_PROVIDER",
-        "OCR_FALLBACK_ENDPOINT",
-        "OCR_FALLBACK_MODEL",
-        "LLM_FALLBACK_PROVIDER",
-        "LLM_FALLBACK_ENDPOINT",
-        "LLM_FALLBACK_MODEL",
-    }
-    for path in _candidate_env_paths():
-        if not path.exists():
-            continue
-        try:
-            values = _read_env_file_values(path)
-        except Exception:
-            continue
-        if not any(values.get(key) for key in fallback_keys):
-            continue
-        file_endpoint = values.get("OCR_FALLBACK_ENDPOINT") or values.get("LLM_FALLBACK_ENDPOINT") or ""
-        if file_endpoint:
-            candidate_endpoint = _normalize_endpoint(file_endpoint)
-            if candidate_endpoint.endswith("/responses"):
-                normalized_candidate = candidate_endpoint
-            elif candidate_endpoint.endswith("/v1"):
-                normalized_candidate = f"{candidate_endpoint}/responses"
-            else:
-                normalized_candidate = f"{candidate_endpoint}/v1/responses"
-            if normalized_candidate != active_endpoint:
-                continue
-        file_model = values.get("OCR_FALLBACK_MODEL") or values.get("LLM_FALLBACK_MODEL") or ""
-        if file_model and file_model.strip() != active_model:
-            continue
-        for key_name in _OPENAI_KEY_ENV_NAMES:
-            key = values.get(key_name, "").strip()
-            if key:
-                return path, key_name, key
-    return None, "", ""
 
 
 def _has_minimax_key_source() -> bool:
@@ -291,142 +193,6 @@ def _get_minimax_api_key():
         "Unable to load MiniMax API key. Set MINIMAX_API_KEY "
         "or point OPENCLAW_CONFIG to a config file with the key. "
         f"Tried: {errors}"
-    )
-
-
-def _get_openai_api_key():
-    global _openai_api_key
-    if _openai_api_key is not None:
-        return _openai_api_key
-
-    active_endpoint = _responses_endpoint()
-    if "new.sharedchat.cc/codex" in active_endpoint:
-        for env_name in ("CODEX_API_KEY", "OPENAI_API_KEY"):
-            value = _initial_env_values.get(env_name, "").strip()
-            if value:
-                _openai_api_key = value
-                print(f"[OCR] Fallback key loaded from process env {env_name} (len={len(value)})", file=sys.stderr)
-                return _openai_api_key
-
-    env_name, value = _read_key_from_env(("OCR_FALLBACK_API_KEY", "LLM_FALLBACK_API_KEY"))
-    if value:
-        _openai_api_key = value
-        print(f"[OCR] Fallback key loaded from env {env_name} (len={len(value)})", file=sys.stderr)
-        return _openai_api_key
-
-    path, env_name, value = _read_fallback_key_from_matching_env_file()
-    if value:
-        _openai_api_key = value
-        print(f"[OCR] Fallback key loaded from {path} {env_name} (len={len(value)})", file=sys.stderr)
-        return _openai_api_key
-
-    if "OPENAI_API_KEY" in _initial_env_keys:
-        value = _initial_env_values.get("OPENAI_API_KEY", "").strip()
-        if value:
-            _openai_api_key = value
-            print(f"[OCR] Fallback key loaded from process env OPENAI_API_KEY (len={len(value)})", file=sys.stderr)
-            return _openai_api_key
-
-    env_name, value = _read_key_from_env(("OPENAI_API_KEY",))
-    if value:
-        _openai_api_key = value
-        print(f"[OCR] Fallback key loaded from env {env_name} (len={len(value)})", file=sys.stderr)
-        return _openai_api_key
-
-    errors = []
-    for path in _candidate_config_paths():
-        if not path.exists():
-            continue
-        try:
-            key = _read_openai_key_from_config(path).strip()
-            if key:
-                _openai_api_key = key
-                print(f"[OCR] Fallback key loaded from {path} (len={len(key)})", file=sys.stderr)
-                return _openai_api_key
-        except Exception as exc:
-            errors.append(f"{path}: {exc}")
-
-    raise RuntimeError(
-        "Unable to load OpenAI fallback API key. Set OPENAI_API_KEY or configure it in openclaw config. "
-        f"Tried: {errors}"
-    )
-
-
-def _fallback_enabled() -> bool:
-    _load_env_files_once()
-    provider = (
-        os.environ.get("OCR_FALLBACK_PROVIDER")
-        or os.environ.get("LLM_FALLBACK_PROVIDER")
-        or ""
-    ).strip().lower()
-    return provider == "openai"
-
-
-def _normalize_endpoint(endpoint: str) -> str:
-    return endpoint.strip().rstrip("/")
-
-
-def _responses_endpoint() -> str:
-    _load_env_files_once()
-    base = _normalize_endpoint(
-        os.environ.get("OCR_FALLBACK_ENDPOINT")
-        or os.environ.get("LLM_FALLBACK_ENDPOINT")
-        or DEFAULT_OPENAI_ENDPOINT
-    )
-    if base.endswith("/responses"):
-        return base
-    if base.endswith("/v1"):
-        return f"{base}/responses"
-    return f"{base}/v1/responses"
-
-
-def _fallback_model() -> str:
-    _load_env_files_once()
-    return (
-        os.environ.get("OCR_FALLBACK_MODEL")
-        or os.environ.get("LLM_FALLBACK_MODEL")
-        or DEFAULT_OPENAI_MODEL
-    ).strip()
-
-
-def _glm_fallback_enabled() -> bool:
-    _load_env_files_once()
-    return bool(os.environ.get("OCR_GLM_API_KEY", "").strip()
-                or os.environ.get("GLM_API_KEY", "").strip())
-
-
-def _glm_endpoint() -> str:
-    _load_env_files_once()
-    base = _normalize_endpoint(
-        os.environ.get("OCR_GLM_ENDPOINT")
-        or DEFAULT_GLM_ENDPOINT
-    )
-    if base.endswith("/chat/completions"):
-        return base
-    return f"{base}/chat/completions"
-
-
-def _glm_model() -> str:
-    _load_env_files_once()
-    return (
-        os.environ.get("OCR_GLM_MODEL")
-        or DEFAULT_GLM_MODEL
-    ).strip()
-
-
-def _get_glm_api_key():
-    global _glm_api_key
-    if _glm_api_key is not None:
-        return _glm_api_key
-
-    env_name, value = _read_key_from_env(_GLM_KEY_ENV_NAMES)
-    if value:
-        _glm_api_key = value
-        print(f"[OCR] GLM key loaded from env {env_name} (len={len(value)})", file=sys.stderr)
-        return _glm_api_key
-
-    raise RuntimeError(
-        "Unable to load GLM API key. Set OCR_GLM_API_KEY or GLM_API_KEY."
     )
 
 
@@ -530,76 +296,112 @@ def _parse_minimax_response(response_json):
     return (response_json.get("content") or "").strip()
 
 
-def _parse_openai_response(response_json):
-    if isinstance(response_json.get("output_text"), str) and response_json["output_text"].strip():
-        return response_json["output_text"].strip()
+def _disable_minimax(reason):
+    global _minimax_disabled_reason
+    with _provider_state_lock:
+        if _minimax_disabled_reason is None:
+            _minimax_disabled_reason = reason
 
-    texts = []
-    for item in response_json.get("output") or []:
-        if item.get("type") != "message":
-            continue
-        for part in item.get("content") or []:
-            text = part.get("text") or part.get("content") or ""
-            if text:
-                texts.append(text)
-    return "\n".join(texts).strip()
+
+def _is_minimax_disabled():
+    return _minimax_disabled_reason is not None
+
+
+def _is_invalid_minimax_key_error(exc):
+    msg = str(exc).lower()
+    return "invalid api key" in msg or "business status 2049" in msg
+
+
+def _is_minimax_quota_error(exc):
+    msg = str(exc).lower()
+    return "usage limit exceeded" in msg or "business status 2056" in msg
+
+
+def _quota_pause_seconds(reason):
+    msg = str(reason)
+    iso_match = re.search(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:\d{2}|Z)?)", msg)
+    if iso_match:
+        try:
+            iso_text = iso_match.group(1).replace("Z", "+00:00")
+            target = datetime.datetime.fromisoformat(iso_text)
+            now = datetime.datetime.now(target.tzinfo) if target.tzinfo else datetime.datetime.now()
+            if target > now:
+                return max(60, min(6 * 3600, int((target - now).total_seconds()) + 30))
+        except Exception:
+            pass
+    minute_match = re.search(r"reset[^0-9]*(\d{1,2}):(\d{2})", msg, re.IGNORECASE)
+    if minute_match:
+        now = datetime.datetime.now()
+        target = now.replace(
+            hour=int(minute_match.group(1)),
+            minute=int(minute_match.group(2)),
+            second=0,
+            microsecond=0,
+        )
+        if target <= now:
+            target += datetime.timedelta(days=1)
+        return max(60, min(3600, int((target - now).total_seconds()) + 30))
+    return 600
+
+
+def _read_minimax_quota_state():
+    try:
+        data = json.loads(_MINIMAX_QUOTA_STATE_FILE.read_text(encoding="utf-8-sig"))
+        until = float(data.get("pauseUntilTs") or 0)
+        reason = data.get("reason")
+        return until, reason
+    except Exception:
+        return 0.0, None
+
+
+def _write_minimax_quota_state(until_ts, reason):
+    tmp = _MINIMAX_QUOTA_STATE_FILE.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps({
+            "pauseUntilTs": until_ts,
+            "pauseUntilIso": datetime.datetime.fromtimestamp(until_ts).isoformat(),
+            "reason": str(reason),
+        }, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(_MINIMAX_QUOTA_STATE_FILE)
+    except Exception as exc:
+        _llm_log(f"MiniMax quota state save failed: {exc}", "WARN")
+
+
+def _pause_minimax_for_quota(reason):
+    global _minimax_pause_until_ts, _minimax_pause_reason
+    pause_sec = _quota_pause_seconds(reason)
+    with _provider_state_lock:
+        until = _time.time() + pause_sec
+        if until > _minimax_pause_until_ts:
+            _minimax_pause_until_ts = until
+            _minimax_pause_reason = str(reason)
+            _write_minimax_quota_state(until, reason)
+    return pause_sec
+
+
+def _minimax_quota_pause_remaining():
+    with _provider_state_lock:
+        file_until, file_reason = _read_minimax_quota_state()
+        if file_until > _minimax_pause_until_ts:
+            until = file_until
+            reason = file_reason
+        else:
+            until = _minimax_pause_until_ts
+            reason = _minimax_pause_reason
+        remaining = int(until - _time.time())
+    return max(0, remaining), reason
 
 
 OCR_PROMPT = (
-    "Read the attached image as OCR. Return only the original visible text in the image. "
-    "Do not summarize, translate, explain, add labels, or add markdown. "
-    "Strictly exclude watermark text, promotional overlay text, QR-code prompts, account "
-    "handles, and other non-content noise. "
-    "If there is no readable text, return an empty string."
+    "严格执行以下要求："
+    "1.只输出图片中可见的原始文字，一字不改，不做任何润色；"
+    "2.必须保留图片中所有的可见内容，包括回复头（如『回复 @xxx：』）、"
+    "分隔线（如 ---、===、连续 5 个及以上 - 或 =）、空行、换行结构；"
+    "3.不添加任何前缀说明；"
+    "4.不翻译、不解释、不总结；"
+    "5.忽略所有红色/黑色水印文字、二维码提示、引流微信号等明显非正文噪声；"
+    "6.若图片中无文字则输出空字符串。"
 )
-
-
-def _build_fallback_payload(b64_data):
-    return {
-        "model": _fallback_model(),
-        "input": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "input_text", "text": OCR_PROMPT},
-                    {
-                        "type": "input_image",
-                        "image_url": f"data:image/jpeg;base64,{b64_data}",
-                    },
-                ],
-            }
-        ],
-        "max_output_tokens": 2048,
-    }
-
-
-
-def _build_glm_payload(b64_data):
-    return {
-        "model": _glm_model(),
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": OCR_PROMPT},
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:image/jpeg;base64,{b64_data}"},
-                    },
-                ],
-            }
-        ],
-        "max_tokens": 2048,
-    }
-
-
-def _parse_glm_response(response_json):
-    for choice in response_json.get("choices") or []:
-        msg = choice.get("message") or {}
-        content = msg.get("content") or ""
-        if content.strip():
-            return content.strip()
-    return ""
 
 
 def _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid):
@@ -627,124 +429,6 @@ def _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid):
     return _parse_minimax_response(response.json())
 
 
-def _codex_cli_enabled() -> bool:
-    return "new.sharedchat.cc/codex" in _responses_endpoint()
-
-
-def _call_codex_cli_fallback(b64_data, msg_tag, call_num, task_tid):
-    codex_bin = shutil.which("codex") or shutil.which("codex.cmd")
-    if not codex_bin:
-        raise RuntimeError("codex CLI not found in PATH")
-
-    with tempfile.TemporaryDirectory(prefix="msgflow_ocr_") as tmp_dir:
-        image_path = Path(tmp_dir) / "ocr_image.jpg"
-        output_path = Path(tmp_dir) / "codex_ocr.txt"
-        image_path.write_bytes(base64.b64decode(b64_data))
-        cmd = [
-            codex_bin,
-            "-a",
-            "never",
-            "-c",
-            'model_reasoning_effort="low"',
-            "exec",
-            "--ephemeral",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "read-only",
-            "-C",
-            str(BASE_DIR),
-            "-m",
-            _fallback_model(),
-            "-i",
-            str(image_path),
-            "-o",
-            str(output_path),
-            OCR_PROMPT,
-        ]
-        _llm_log(f"{msg_tag} [CALL #{call_num}] CODEX_CLI FALLBACK model={_fallback_model()}", "LLM_CALL", task_tid)
-        req_start = _time.perf_counter()
-        proc = subprocess.run(
-            cmd,
-            cwd=str(BASE_DIR),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=max(OCR_TIMEOUT_SEC, DEFAULT_FALLBACK_TIMEOUT_SEC),
-        )
-        elapsed_ms = int((_time.perf_counter() - req_start) * 1000)
-        stdout_tail = (proc.stdout or "")[-500:].replace("\n", "\\n")
-        stderr_tail = (proc.stderr or "")[-500:].replace("\n", "\\n")
-        _llm_log(
-            f"{msg_tag} [CALL #{call_num}] CODEX_CLI RESP exit={proc.returncode} "
-            f"elapsed={elapsed_ms}ms stdout_tail={stdout_tail} stderr_tail={stderr_tail}",
-            "LLM_RESP",
-            task_tid,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(f"codex CLI fallback exit {proc.returncode}: {stderr_tail or stdout_tail}")
-        if not output_path.exists():
-            raise RuntimeError("codex CLI fallback did not create output file")
-        return output_path.read_text(encoding="utf-8", errors="replace").strip()
-
-
-def _call_openai_fallback(b64_data, msg_tag, call_num, task_tid):
-    url = _responses_endpoint()
-    if _codex_cli_enabled():
-        return _call_codex_cli_fallback(b64_data, msg_tag, call_num, task_tid)
-
-    headers = {
-        "Authorization": f"Bearer {_get_openai_api_key()}",
-        "Content-Type": "application/json",
-    }
-    payload = _build_fallback_payload(b64_data)
-    _llm_log(f"{msg_tag} [CALL #{call_num}] FALLBACK POST {url}", "LLM_CALL", task_tid)
-    req_start = _time.perf_counter()
-    response = requests.post(
-        url,
-        headers=headers,
-        json=payload,
-        timeout=max(OCR_TIMEOUT_SEC, DEFAULT_FALLBACK_TIMEOUT_SEC),
-    )
-    elapsed_ms = int((_time.perf_counter() - req_start) * 1000)
-    _llm_log(
-        f"{msg_tag} [CALL #{call_num}] FALLBACK RESP status={response.status_code} "
-        f"elapsed={elapsed_ms}ms response_body={response.text[:800]}",
-        "LLM_RESP",
-        task_tid,
-    )
-    if response.status_code != 200:
-        raise RuntimeError(f"fallback HTTP {response.status_code}: {response.text[:300]}")
-    return _parse_openai_response(response.json())
-
-
-def _call_glm_fallback(b64_data, msg_tag, call_num, task_tid):
-    url = _glm_endpoint()
-    headers = {
-        "Authorization": f"Bearer {_get_glm_api_key()}",
-        "Content-Type": "application/json",
-    }
-    payload = _build_glm_payload(b64_data)
-    _llm_log(f"{msg_tag} [CALL #{call_num}] GLM FALLBACK POST {url}", "LLM_CALL", task_tid)
-    req_start = _time.perf_counter()
-    response = requests.post(
-        url,
-        headers=headers,
-        json=payload,
-        timeout=max(OCR_TIMEOUT_SEC, DEFAULT_FALLBACK_TIMEOUT_SEC),
-    )
-    elapsed_ms = int((_time.perf_counter() - req_start) * 1000)
-    _llm_log(
-        f"{msg_tag} [CALL #{call_num}] GLM FALLBACK RESP status={response.status_code} "
-        f"elapsed={elapsed_ms}ms response_body={response.text[:800]}",
-        "LLM_RESP",
-        task_tid,
-    )
-    if response.status_code != 200:
-        raise RuntimeError(f"glm fallback HTTP {response.status_code}: {response.text[:300]}")
-    return _parse_glm_response(response.json())
-
-
 def _ocr_one(args, task_tid=None):
     image_path_or_base64, message_id = args
     msg_tag = f"[msg_id={message_id}]" if message_id else "[msg_id=unknown]"
@@ -764,59 +448,38 @@ def _ocr_one(args, task_tid=None):
             b64_data = image_path_or_base64
             _llm_log(f"{msg_tag} image provided as base64 len={len(b64_data)}", task_tid=task_tid)
 
-        call_num = _increment_llm_count()
-        text = None
-        primary_err = None
-        fallback_err = None
+        if not _has_minimax_key_source():
+            raise RuntimeError("MiniMax API key not configured")
+        if _is_minimax_disabled():
+            _llm_log(f"{msg_tag} MiniMax disabled for this worker", "WARN", task_tid)
+            return (message_id, None)
+        pause_remaining, pause_reason = _minimax_quota_pause_remaining()
+        if pause_remaining > 0:
+            _llm_log(
+                f"{msg_tag} MiniMax quota pause active {pause_remaining}s: {pause_reason}",
+                "WARN",
+                task_tid,
+            )
+            return (message_id, None)
 
-        if _has_minimax_key_source():
-            try:
-                text = _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid)
-            except Exception as exc:
-                primary_err = exc
-                _llm_log(f"{msg_tag} primary MiniMax failed: {type(exc).__name__}: {exc}", "WARN", task_tid)
-                if _fallback_enabled():
-                    try:
-                        text = _call_openai_fallback(b64_data, msg_tag, call_num, task_tid)
-                    except Exception as exc2:
-                        fallback_err = exc2
-                        _llm_log(f"{msg_tag} OpenAI fallback failed: {type(exc2).__name__}: {exc2}", "WARN", task_tid)
-                        if _glm_fallback_enabled():
-                            text = _call_glm_fallback(b64_data, msg_tag, call_num, task_tid)
-                        else:
-                            raise
-                else:
-                    raise
-        elif _fallback_enabled():
-            primary_err = RuntimeError("MiniMax API key not configured")
-            _llm_log(f"{msg_tag} MiniMax key missing, using fallback OCR", "WARN", task_tid)
-            try:
-                text = _call_openai_fallback(b64_data, msg_tag, call_num, task_tid)
-            except Exception as exc2:
-                fallback_err = exc2
-                _llm_log(f"{msg_tag} OpenAI fallback failed: {type(exc2).__name__}: {exc2}", "WARN", task_tid)
-                if _glm_fallback_enabled():
-                    text = _call_glm_fallback(b64_data, msg_tag, call_num, task_tid)
-                else:
-                    raise
-        elif _glm_fallback_enabled():
-            primary_err = RuntimeError("MiniMax API key not configured")
-            _llm_log(f"{msg_tag} MiniMax key missing, using GLM fallback OCR", "WARN", task_tid)
-            text = _call_glm_fallback(b64_data, msg_tag, call_num, task_tid)
-        else:
+        call_num = _increment_llm_count()
+        try:
             text = _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid)
+        except Exception as exc:
+            _llm_log(f"{msg_tag} MiniMax failed: {type(exc).__name__}: {exc}", "ERROR", task_tid)
+            if _is_invalid_minimax_key_error(exc):
+                _disable_minimax(str(exc))
+                _llm_log(f"{msg_tag} MiniMax disabled for this worker: {exc}", "WARN", task_tid)
+            elif _is_minimax_quota_error(exc):
+                pause_sec = _pause_minimax_for_quota(str(exc))
+                _llm_log(f"{msg_tag} MiniMax quota pause for {pause_sec}s: {exc}", "WARN", task_tid)
+            return (message_id, None)
 
         if text:
             text = _clean_ocr_text(text)
             total_ms = int((_time.perf_counter() - start_ms) * 1000)
-            if fallback_err:
-                provider = "glm_fallback"
-            elif primary_err:
-                provider = "fallback"
-            else:
-                provider = "primary"
             _ocr_log(
-                f"{msg_tag} success provider={provider} text_len={len(text)} total_time={total_ms}ms",
+                f"{msg_tag} success provider=minimax text_len={len(text)} total_time={total_ms}ms",
                 task_tid=task_tid,
             )
             return (message_id, text)

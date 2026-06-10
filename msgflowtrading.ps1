@@ -29,57 +29,53 @@ if ($IntervalOverride -gt 0) {
     $psi.Arguments = "`"$BASE_DIR\msgflowtrading.py`" $IntervalOverride"
     $psi.WorkingDirectory = $BASE_DIR
     $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
+    $psi.RedirectStandardOutput = $false
+    $psi.RedirectStandardError = $false
     $psi.CreateNoWindow = $true
     $proc = [System.Diagnostics.Process]::Start($psi)
-    $proc.WaitForExit(900000)
-    $exitCode = $proc.ExitCode
+    $exited = $proc.WaitForExit(900000)
+    if ($exited) {
+        $exitCode = $proc.ExitCode
+    } else {
+        $proc.Kill(); $proc.WaitForExit()
+        $exitCode = -1
+        Write-Log "Override batch timed out, killed"
+    }
     Write-Log "EXEC done: exit=$exitCode"
     Write-Log "=== end ===`n"
     exit $exitCode
 }
 
 # --- Mutex: only one batch at a time (mf_a / mf_b / mf_c 鍏辩敤鍚屼竴鎶婇攣) ---
-$mutexName = "Global\msgflowtrading_singleton"
-try {
-    $mutex = New-Object System.Threading.Mutex($false, $mutexName)
-    $acquired = $mutex.WaitOne(0)
-} catch {
-    Write-Log "Mutex error: $_"
-    exit 0
-}
-if (-not $acquired) {
-    Write-Log "Another instance running, exiting"
-    exit 0
-}
+# No global batch mutex here. Per-chat locks inside msgflow_worker.py prevent
+# duplicate processing for the same channel while allowing other channels to run.
 
 # --- Run batch ---
 Write-Log "=== start (interval=${Interval}s) ==="
-$pythonExe = "D:\Python\Python313\python.exe"
-$psi = New-Object System.Diagnostics.ProcessStartInfo
-$psi.FileName = $pythonExe
-$psi.Arguments = "`"$BASE_DIR\msgflowtrading.py`" $Interval"
-$psi.WorkingDirectory = $BASE_DIR
-$psi.UseShellExecute = $false
-$psi.RedirectStandardOutput = $true
-$psi.RedirectStandardError = $true
-$psi.CreateNoWindow = $true
-$proc = [System.Diagnostics.Process]::Start($psi)
-
 $exitCode = 0
-# 鍗曚釜 batch 瓒呮椂涓婇檺 120 绉掞紙2鍒嗛挓锛屾甯?batch ~5s 璺戝畬锛屼笉浼氳Е鍙戯級
-$exited = $proc.WaitForExit(900000)
-if ($exited) {
-    $exitCode = $proc.ExitCode
-} else {
-    $proc.Kill(); $proc.WaitForExit()
-    $exitCode = -1
-    Write-Log "Batch timed out, killed"
+try {
+    $pythonExe = "D:\Python\Python313\python.exe"
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $pythonExe
+    $psi.Arguments = "`"$BASE_DIR\msgflowtrading.py`" $Interval"
+    $psi.WorkingDirectory = $BASE_DIR
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $false
+    $psi.RedirectStandardError = $false
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+
+    $exited = $proc.WaitForExit(420000)
+    if ($exited) {
+        $exitCode = $proc.ExitCode
+    } else {
+        $proc.Kill(); $proc.WaitForExit()
+        $exitCode = -1
+        Write-Log "Batch timed out, killed"
+    }
+} finally {
 }
 
 Write-Log "Batch done: exit=$exitCode"
-
-try { $mutex.ReleaseMutex(); $mutex.Close(); $mutex.Dispose() } catch { }
 Write-Log "=== stop ===`n"
 exit $exitCode

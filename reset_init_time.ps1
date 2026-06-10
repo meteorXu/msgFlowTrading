@@ -1,6 +1,6 @@
 # reset_init_time.ps1 - 每天凌晨01:00执行，将所有task的init_time更新为当天00:00:00
 $ErrorActionPreference = 'Stop'
-$configPath = 'D:\openclaw\msgflowtrading\sync_config.json'
+$configPath = Join-Path $PSScriptRoot 'sync_config.json'
 $today = (Get-Date).ToString('yyyy-MM-dd')
 $newInitTime = "${today} 00:00:00"
 

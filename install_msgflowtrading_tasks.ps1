@@ -4,17 +4,19 @@
 # 将来改为 20s：mf_a(00s) + mf_b(20s) + mf_c(40s)，改 $REFRESH_INTERVAL 即可
 #
 # 管理员 PowerShell 执行：
-#   powershell -ExecutionPolicy Bypass -File "D:\openclaw\msgflowtrading\install_msgflowtrading_tasks.ps1"
+#   powershell -ExecutionPolicy Bypass -File "D:\msgflow\msgflowtrading\install_msgflowtrading_tasks.ps1"
 
 $ErrorActionPreference = "Stop"
-$BASE_DIR = "D:\openclaw\msgflowtrading"
+$BASE_DIR = Split-Path -Parent $MyInvocation.MyCommand.Path
 $SCRIPT = Join-Path $BASE_DIR "msgflowtrading.ps1"
 
 # ========== 可配置参数 ==========
 $REFRESH_INTERVAL = 30
 
 # ========== 清理旧任务 ==========
-Get-ScheduledTask -TaskName "mf_*" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
+Get-ScheduledTask -TaskName "mf_*" -ErrorAction SilentlyContinue |
+    Where-Object { $_.TaskName -match '^mf_\d{2}$' } |
+    Unregister-ScheduledTask -Confirm:$false
 Get-ScheduledTask -TaskName "msgflowtrading" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
 Write-Host "Cleaned old tasks"
 
@@ -32,7 +34,7 @@ while ($idx -lt $slotsPerMinute) {
 
     $arg = "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$SCRIPT`" -Interval $REFRESH_INTERVAL"
     $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $arg
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 20)
     $trigger = New-ScheduledTaskTrigger -Once -At $at -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Days 9999)
 
     Register-ScheduledTask -TaskName $taskName -Trigger $trigger -Action $action -Settings $settings -Force

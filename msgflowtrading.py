@@ -18,6 +18,8 @@ import sys
 import time
 import concurrent.futures
 import threading
+import socket
+import re
 from pathlib import Path
 
 BASE_DIR = Path(__file__).parent.resolve()
@@ -25,6 +27,7 @@ CONFIG_FILE = BASE_DIR / "sync_config.json"
 STATE_DIR = BASE_DIR / "tmp_state"
 STATE_DIR.mkdir(exist_ok=True)
 DEFAULT_WORKER_TIMEOUT_SEC = int(os.environ.get("MSGFLOW_WORKER_TIMEOUT_SEC", "900"))
+DEFAULT_MAX_PARALLEL_TASKS = int(os.environ.get("MSGFLOW_MAX_PARALLEL_TASKS", "6"))
 
 _config_lock = threading.Lock()
 
@@ -81,6 +84,13 @@ def _save_config(cfg):
                 except Exception:
                     pass
 
+def _lark_api_reachable():
+    try:
+        socket.getaddrinfo("open.feishu.cn", 443)
+        return True, ""
+    except OSError as exc:
+        return False, str(exc)
+
 def run_worker(tid, group_name, task):
     """单 worker：调用原生 msgflow_worker 模块处理，输出写入 per-task 独立日志"""
     python_exe = sys.executable
@@ -128,6 +138,11 @@ def run_batch(interval):
         cfg = json.load(f)
     tasks = cfg["tasks"]
 
+    reachable, reason = _lark_api_reachable()
+    if not reachable:
+        print(f"[msgflowtrading] Lark API DNS unavailable, skip batch without touching cursors: {reason}")
+        return []
+
     # 初始化：每个 task 确保有 enable 和 fail_count 字段
     for t in tasks:
         if "enable" not in t:
@@ -148,7 +163,9 @@ def run_batch(interval):
             pending.append((i+1, t))
 
     # 并行执行
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(pending)) as executor:
+    max_parallel = int(cfg.get("max_parallel_tasks") or DEFAULT_MAX_PARALLEL_TASKS)
+    max_workers = max(1, min(len(pending), max_parallel)) if pending else 1
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {
             executor.submit(run_worker, tid, t["group_name"], t): (tid, t)
             for tid, t in pending
@@ -163,6 +180,35 @@ def run_batch(interval):
             except Exception as e:
                 print(f"[msgflowtrading] Task {tid} [{group_name}] ERROR: {e}")
                 results.append((tid, group_name, -1, str(e)))
+
+    summary = {
+        "fetched": 0,
+        "pushed": 0,
+        "push_failed": 0,
+        "ingested": 0,
+        "ingest_skipped": 0,
+        "ocr_success": 0,
+        "ocr_failed": 0,
+        "quota_blocked": 0,
+    }
+    for _, _, _, output in results:
+        summary["fetched"] += output.count("__FETCHED__")
+        summary["pushed"] += output.count("__PUSH_OK__")
+        summary["push_failed"] += output.count("__PUSH_FAIL__")
+        summary["ocr_success"] += output.count("success provider=minimax")
+        summary["quota_blocked"] += output.count("usage limit exceeded") + output.count("quota pause active")
+        for new_count, skip_count in re.findall(r"msgflowweb\s+(\d+)\s+new,\s+(\d+)\s+skip", output):
+            summary["ingested"] += int(new_count)
+            summary["ingest_skipped"] += int(skip_count)
+        for _, errors in re.findall(r"BATCH SUMMARY.*?success=(\d+)\s+error=(\d+)", output):
+            summary["ocr_failed"] += int(errors)
+
+    print(
+        "__BATCH_SUMMARY__ "
+        + " ".join(f"{key}={value}" for key, value in summary.items())
+    )
+    if pending and summary["pushed"] == 0 and summary["ingested"] == 0:
+        print("[WATCHDOG] no PUSH_OK or INGEST_NEW in this batch")
 
     # 分析每条 output，更新 fail_count / enable
     for tid, group_name, code, output in results:
@@ -195,7 +241,7 @@ def run_batch(interval):
     # 写回配置文件
     _save_config(cfg)
 
-    print(f"[msgflowtrading] Batch done. skipped={len(skipped)}, ran={len(results)}, interval={interval}s")
+    print(f"[msgflowtrading] Batch done. skipped={len(skipped)}, ran={len(results)}, max_workers={max_workers}, interval={interval}s")
     return results
 
 def main():

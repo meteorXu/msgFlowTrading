@@ -1,0 +1,27 @@
+# /etc/cron.d/msgflow-cron
+# msgFlowWeb cache-regeneration cron — Tencent Cloud Debian
+#
+# 安装: cp msgflow-cron.cron /etc/cron.d/msgflow-cron && chmod 644 /etc/cron.d/msgflow-cron
+# 卸载: rm /etc/cron.d/msgflow-cron
+# 注意: Debian cron 要求文件 owner=root, 否则 1 分钟内会被自动忽略
+
+CRON_TZ=Asia/Shanghai
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+
+# ============== 盘前早知道 ==============
+# 08:30 主生成, 09:00 兜底重试(防 8:30 失败 / LLM 慢)
+30 8  * * 1-5 root /opt/msgflow-cron/run.sh brief force=1     >> /var/log/msgflow-cron.log 2>&1
+0  9  * * 1-5 root /opt/msgflow-cron/run.sh brief force=1     >> /var/log/msgflow-cron.log 2>&1
+
+# ============== 智库聚合 ==============
+# 每小时强制刷新；应用内固定取过去 24 小时智库频道消息窗口。
+0  *  * * *   root /opt/msgflow-cron/run.sh research-digest force=1 >> /var/log/msgflow-cron.log 2>&1
+
+# ============== 词云 ==============
+# 18:30 收盘后跑
+30 18 * * 1-5 root /opt/msgflow-cron/run.sh wordcloud force=1 >> /var/log/msgflow-cron.log 2>&1
+
+# ============== 媒体摘要 ==============
+# 每小时一次, 走 cache (force=0) 兜底, LLM 只在必要时跑
+0  *  * * *   root /opt/msgflow-cron/run.sh media-summaries force=0 >> /var/log/msgflow-cron.log 2>&1

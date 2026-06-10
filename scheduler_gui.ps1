@@ -10,6 +10,7 @@ $BASE_DIR = Split-Path -Parent $MyInvocation.MyCommand.Path
 $CONFIG_FILE = Join-Path $BASE_DIR "sync_config.json"
 $STATE_DIR = Join-Path $BASE_DIR "tmp_state"
 $SCRIPT = Join-Path $BASE_DIR "msgflowtrading.ps1"
+$RESET_SCRIPT = Join-Path $BASE_DIR "reset_init_time.ps1"
 $STOCK_SCRIPT = Join-Path $BASE_DIR "stock_temperature.py"
 $STOCK_WRAPPER = Join-Path $BASE_DIR "stock_temperature.ps1"
 
@@ -29,11 +30,21 @@ if (-not (Test-Path $PYTHON_EXE)) {
 }
 
 $frm = New-Object System.Windows.Forms.Form
-$frm.Text = "msgflowtrading task scheduler manager"
-$frm.Size = New-Object System.Drawing.Size(620, 520)
+$frm.Text = "MsgFlow Trading Scheduler"
+$frm.Size = New-Object System.Drawing.Size(720, 690)
 $frm.StartPosition = "CenterScreen"
 $frm.FormBorderStyle = "FixedDialog"
 $frm.MaximizeBox = $false
+$frm.BackColor = [System.Drawing.Color]::FromArgb(246, 248, 250)
+
+$fontBase = New-Object System.Drawing.Font("Segoe UI", 9)
+$fontSmall = New-Object System.Drawing.Font("Segoe UI", 8)
+$fontBold = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+$fontStatus = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
+$colorOk = [System.Drawing.Color]::FromArgb(34, 139, 83)
+$colorWarn = [System.Drawing.Color]::FromArgb(184, 112, 0)
+$colorMuted = [System.Drawing.Color]::FromArgb(92, 99, 112)
+$colorPanel = [System.Drawing.Color]::White
 
 # ============================================================
 # Section 1: Stock Temperature Crawler (GroupBox)
@@ -41,8 +52,9 @@ $frm.MaximizeBox = $false
 $gbStock = New-Object System.Windows.Forms.GroupBox
 $gbStock.Text = "📊 Stock Temperature Crawler"
 $gbStock.Location = New-Object System.Drawing.Point(15, 10)
-$gbStock.Size = New-Object System.Drawing.Size(590, 130)
-$gbStock.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 8, [System.Drawing.FontStyle]::Bold)
+$gbStock.Size = New-Object System.Drawing.Size(675, 125)
+$gbStock.Font = $fontBold
+$gbStock.BackColor = $colorPanel
 
 $chkStockEnabled = New-Object System.Windows.Forms.CheckBox
 $chkStockEnabled.Location = New-Object System.Drawing.Point(15, 28)
@@ -66,28 +78,28 @@ $txtStockInterval.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 
 
 $btnStockStart = New-Object System.Windows.Forms.Button
 $btnStockStart.Location = New-Object System.Drawing.Point(355, 26)
-$btnStockStart.Size = New-Object System.Drawing.Size(95, 30)
+$btnStockStart.Size = New-Object System.Drawing.Size(120, 30)
 $btnStockStart.Text = "▶ Start"
 $btnStockStart.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 8, [System.Drawing.FontStyle]::Bold)
-$btnStockStart.BackColor = [System.Drawing.Color]::LightGreen
+$btnStockStart.BackColor = [System.Drawing.Color]::FromArgb(210, 245, 224)
 
 $btnStockStop = New-Object System.Windows.Forms.Button
-$btnStockStop.Location = New-Object System.Drawing.Point(460, 26)
-$btnStockStop.Size = New-Object System.Drawing.Size(95, 30)
+$btnStockStop.Location = New-Object System.Drawing.Point(490, 26)
+$btnStockStop.Size = New-Object System.Drawing.Size(120, 30)
 $btnStockStop.Text = "■ Stop"
 $btnStockStop.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 8, [System.Drawing.FontStyle]::Bold)
-$btnStockStop.BackColor = [System.Drawing.Color]::LightCoral
+$btnStockStop.BackColor = [System.Drawing.Color]::FromArgb(255, 222, 222)
 
 $lblStockStatus1 = New-Object System.Windows.Forms.Label
 $lblStockStatus1.Location = New-Object System.Drawing.Point(15, 65)
-$lblStockStatus1.Size = New-Object System.Drawing.Size(560, 22)
+$lblStockStatus1.Size = New-Object System.Drawing.Size(640, 22)
 $lblStockStatus1.Text = "● Stopped"
-$lblStockStatus1.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 10, [System.Drawing.FontStyle]::Bold)
+$lblStockStatus1.Font = $fontStatus
 $lblStockStatus1.ForeColor = [System.Drawing.Color]::Gray
 
 $lblStockStatus2 = New-Object System.Windows.Forms.Label
 $lblStockStatus2.Location = New-Object System.Drawing.Point(15, 90)
-$lblStockStatus2.Size = New-Object System.Drawing.Size(560, 20)
+$lblStockStatus2.Size = New-Object System.Drawing.Size(640, 20)
 $lblStockStatus2.Text = "Last run: —    Next run: —    Total today: —"
 $lblStockStatus2.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 8)
 $lblStockStatus2.ForeColor = [System.Drawing.Color]::DimGray
@@ -99,13 +111,86 @@ $gbStock.Controls.AddRange(@(
 ))
 
 # ============================================================
-# Section 2: Feishu Task Scheduler (GroupBox)
+# Section 2: Daily init_time reset (GroupBox)
+# ============================================================
+$gbReset = New-Object System.Windows.Forms.GroupBox
+$gbReset.Text = "⏱ Daily init_time Reset"
+$gbReset.Location = New-Object System.Drawing.Point(15, 145)
+$gbReset.Size = New-Object System.Drawing.Size(675, 105)
+$gbReset.Font = $fontBold
+$gbReset.BackColor = $colorPanel
+
+$chkResetEnabled = New-Object System.Windows.Forms.CheckBox
+$chkResetEnabled.Location = New-Object System.Drawing.Point(15, 28)
+$chkResetEnabled.Size = New-Object System.Drawing.Size(150, 22)
+$chkResetEnabled.Text = "Enable daily reset"
+$chkResetEnabled.Checked = $false
+$chkResetEnabled.Font = $fontBase
+
+$lblResetTime = New-Object System.Windows.Forms.Label
+$lblResetTime.Location = New-Object System.Drawing.Point(180, 31)
+$lblResetTime.Size = New-Object System.Drawing.Size(70, 20)
+$lblResetTime.Text = "Run time:"
+$lblResetTime.Font = $fontBase
+
+$dtResetTime = New-Object System.Windows.Forms.DateTimePicker
+$dtResetTime.Location = New-Object System.Drawing.Point(250, 28)
+$dtResetTime.Size = New-Object System.Drawing.Size(90, 24)
+$dtResetTime.Format = [System.Windows.Forms.DateTimePickerFormat]::Time
+$dtResetTime.ShowUpDown = $true
+$dtResetTime.Value = [datetime]::Today.AddHours(1)
+$dtResetTime.Font = $fontBase
+
+$btnResetApply = New-Object System.Windows.Forms.Button
+$btnResetApply.Location = New-Object System.Drawing.Point(355, 26)
+$btnResetApply.Size = New-Object System.Drawing.Size(120, 30)
+$btnResetApply.Text = "Save / Enable"
+$btnResetApply.Font = $fontBold
+$btnResetApply.BackColor = [System.Drawing.Color]::FromArgb(210, 235, 255)
+
+$btnResetDisable = New-Object System.Windows.Forms.Button
+$btnResetDisable.Location = New-Object System.Drawing.Point(490, 26)
+$btnResetDisable.Size = New-Object System.Drawing.Size(90, 30)
+$btnResetDisable.Text = "Disable"
+$btnResetDisable.Font = $fontBold
+$btnResetDisable.BackColor = [System.Drawing.Color]::FromArgb(242, 242, 242)
+
+$btnResetRunNow = New-Object System.Windows.Forms.Button
+$btnResetRunNow.Location = New-Object System.Drawing.Point(590, 26)
+$btnResetRunNow.Size = New-Object System.Drawing.Size(60, 30)
+$btnResetRunNow.Text = "Run"
+$btnResetRunNow.Font = $fontBold
+$btnResetRunNow.BackColor = [System.Drawing.Color]::FromArgb(230, 242, 220)
+
+$lblResetStatus1 = New-Object System.Windows.Forms.Label
+$lblResetStatus1.Location = New-Object System.Drawing.Point(15, 65)
+$lblResetStatus1.Size = New-Object System.Drawing.Size(210, 20)
+$lblResetStatus1.Text = "● Disabled"
+$lblResetStatus1.Font = $fontStatus
+$lblResetStatus1.ForeColor = [System.Drawing.Color]::Gray
+
+$lblResetStatus2 = New-Object System.Windows.Forms.Label
+$lblResetStatus2.Location = New-Object System.Drawing.Point(230, 67)
+$lblResetStatus2.Size = New-Object System.Drawing.Size(420, 20)
+$lblResetStatus2.Text = "Last run: —    Next run: —"
+$lblResetStatus2.Font = $fontSmall
+$lblResetStatus2.ForeColor = $colorMuted
+
+$gbReset.Controls.AddRange(@(
+    $chkResetEnabled, $lblResetTime, $dtResetTime,
+    $btnResetApply, $btnResetDisable, $btnResetRunNow,
+    $lblResetStatus1, $lblResetStatus2
+))
+
+# ============================================================
+# Section 3: Feishu Task Scheduler (GroupBox)
 # ============================================================
 $gbFeishu = New-Object System.Windows.Forms.GroupBox
 $gbFeishu.Text = "📨 Feishu Task Scheduler"
-$gbFeishu.Location = New-Object System.Drawing.Point(15, 150)
-$gbFeishu.Size = New-Object System.Drawing.Size(590, 355)
-$gbFeishu.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 8, [System.Drawing.FontStyle]::Bold)
+$gbFeishu.Location = New-Object System.Drawing.Point(15, 260)
+$gbFeishu.Size = New-Object System.Drawing.Size(675, 385)
+$gbFeishu.Font = $fontBold
+$gbFeishu.BackColor = $colorPanel
 
 $lblInterval = New-Object System.Windows.Forms.Label
 $lblInterval.Location = New-Object System.Drawing.Point(15, 30)
@@ -122,7 +207,7 @@ $txtInterval.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 10)
 
 $lblHint = New-Object System.Windows.Forms.Label
 $lblHint.Location = New-Object System.Drawing.Point(215, 30)
-$lblHint.Size = New-Object System.Drawing.Size(220, 20)
+$lblHint.Size = New-Object System.Drawing.Size(360, 20)
 $lblHint.Text = "(must divide 60 evenly, e.g. 1,2,3,5,6,10,15,30,60)"
 $lblHint.ForeColor = [System.Drawing.Color]::Gray
 $lblHint.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 8)
@@ -143,28 +228,28 @@ $btnStop.BackColor = [System.Drawing.Color]::LightCoral
 
 $btnAdvanced = New-Object System.Windows.Forms.Button
 $btnAdvanced.Location = New-Object System.Drawing.Point(315, 65)
-$btnAdvanced.Size = New-Object System.Drawing.Size(130, 34)
+$btnAdvanced.Size = New-Object System.Drawing.Size(140, 34)
 $btnAdvanced.Text = "Advanced…"
 $btnAdvanced.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 8)
 
 $lblFeishuStatus = New-Object System.Windows.Forms.Label
 $lblFeishuStatus.Location = New-Object System.Drawing.Point(15, 110)
-$lblFeishuStatus.Size = New-Object System.Drawing.Size(560, 20)
+$lblFeishuStatus.Size = New-Object System.Drawing.Size(640, 20)
 $lblFeishuStatus.Text = "● Stopped"
 $lblFeishuStatus.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 10, [System.Drawing.FontStyle]::Bold)
 $lblFeishuStatus.ForeColor = [System.Drawing.Color]::Gray
 
 $txtLog = New-Object System.Windows.Forms.TextBox
 $txtLog.Location = New-Object System.Drawing.Point(15, 140)
-$txtLog.Size = New-Object System.Drawing.Size(560, 175)
+$txtLog.Size = New-Object System.Drawing.Size(640, 205)
 $txtLog.Multiline = $true
 $txtLog.ReadOnly = $true
 $txtLog.ScrollBars = "Vertical"
 $txtLog.Font = New-Object System.Drawing.Font("Consolas", 9)
 
 $lblStatus = New-Object System.Windows.Forms.Label
-$lblStatus.Location = New-Object System.Drawing.Point(15, 322)
-$lblStatus.Size = New-Object System.Drawing.Size(560, 20)
+$lblStatus.Location = New-Object System.Drawing.Point(15, 352)
+$lblStatus.Size = New-Object System.Drawing.Size(640, 20)
 $lblStatus.Text = "Ready"
 $lblStatus.ForeColor = [System.Drawing.Color]::DarkGreen
 $lblStatus.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 8)
@@ -176,7 +261,7 @@ $gbFeishu.Controls.AddRange(@(
 ))
 
 # Add GroupBoxes to form (children already added above)
-$frm.Controls.AddRange(@($gbStock, $gbFeishu))
+$frm.Controls.AddRange(@($gbStock, $gbReset, $gbFeishu))
 
 function Log {
     param([string]$Msg)
@@ -413,9 +498,49 @@ function Update-StockStatus {
     $lblStockStatus2.ForeColor = if ($s.LastRes -eq 0) { [System.Drawing.Color]::DimGray } else { [System.Drawing.Color]::DarkRed }
 }
 
+function Get-ResetJobStatus {
+    $task = Get-ScheduledTask -TaskName "mf_reset_init_time" -ErrorAction SilentlyContinue
+    if ($task) {
+        $info = $task | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue
+        if (-not $info) {
+            return @{ Exists = $true; State = "Unknown"; LastRun = $null; LastRes = $null; NextRun = $null }
+        }
+        return @{
+            Exists  = $true
+            State   = if ($task.State) { $task.State.ToString() } else { "Unknown" }
+            LastRun = $info.LastRunTime
+            LastRes = $info.LastTaskResult
+            NextRun = $info.NextRunTime
+        }
+    }
+    return @{ Exists = $false; State = "None"; LastRun = $null; LastRes = $null; NextRun = $null }
+}
+
+function Update-ResetStatus {
+    $s = Get-ResetJobStatus
+    if ($s.Exists) {
+        $chkResetEnabled.Checked = $true
+        $lblResetStatus1.Text = "● Enabled"
+        $lblResetStatus1.ForeColor = $colorOk
+        if ($s.NextRun) { $dtResetTime.Value = $s.NextRun }
+    } else {
+        $chkResetEnabled.Checked = $false
+        $lblResetStatus1.Text = "● Disabled"
+        $lblResetStatus1.ForeColor = [System.Drawing.Color]::Gray
+    }
+
+    $lastRun = if ($s.LastRun) { $s.LastRun.ToString("yyyy-MM-dd HH:mm:ss") } else { "—" }
+    $lastRes = if ($s.LastRes -ne $null) {
+        if ($s.LastRes -eq 0) { "OK" } else { "err=$($s.LastRes)" }
+    } else { "—" }
+    $nextRun = if ($s.NextRun) { $s.NextRun.ToString("yyyy-MM-dd HH:mm:ss") } else { "—" }
+    $lblResetStatus2.Text = "Last run: $lastRun ($lastRes)    Next run: $nextRun"
+    $lblResetStatus2.ForeColor = if ($s.LastRes -eq 0 -or $s.LastRes -eq $null) { $colorMuted } else { [System.Drawing.Color]::DarkRed }
+}
+
 function Update-FeishuStatus {
     $tasks = Get-CurrentTasks
-    $feishuTasks = @($tasks | Where-Object { $_.Name -ne "mf_stock" })
+    $feishuTasks = @($tasks | Where-Object { $_.Name -notin @("mf_stock", "mf_reset_init_time") })
     if ($feishuTasks.Count -eq 0) {
         $lblFeishuStatus.Text = "● Stopped"
         $lblFeishuStatus.ForeColor = [System.Drawing.Color]::Gray
@@ -460,6 +585,66 @@ $btnStockStop.Add_Click({
     Update-StockStatus
 })
 
+$btnResetApply.Add_Click({
+    if (-not (Test-Path $RESET_SCRIPT)) {
+        [System.Windows.Forms.MessageBox]::Show("reset_init_time.ps1 not found", "Missing Script", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        return
+    }
+
+    $runAt = Get-Date -Hour $dtResetTime.Value.Hour -Minute $dtResetTime.Value.Minute -Second 0
+    Log "Saving daily init_time reset schedule at $($runAt.ToString('HH:mm:ss'))..."
+
+    Get-ScheduledTask -TaskName "mf_reset_init_time" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
+
+    if (-not $chkResetEnabled.Checked) {
+        Log "Daily init_time reset is disabled"
+        Update-ResetStatus
+        return
+    }
+
+    $arg = "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$RESET_SCRIPT`""
+    $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $arg
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 3)
+    $trigger = New-ScheduledTaskTrigger -Daily -At $runAt
+
+    Register-ScheduledTask -TaskName "mf_reset_init_time" -Trigger $trigger -Action $action -Settings $settings -Force
+    Log "Daily init_time reset enabled: mf_reset_init_time"
+    Update-ResetStatus
+})
+
+$btnResetDisable.Add_Click({
+    Log "Disabling daily init_time reset..."
+    Get-ScheduledTask -TaskName "mf_reset_init_time" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
+    Update-ResetStatus
+    Log "Daily init_time reset disabled"
+})
+
+$btnResetRunNow.Add_Click({
+    if (-not (Test-Path $RESET_SCRIPT)) {
+        [System.Windows.Forms.MessageBox]::Show("reset_init_time.ps1 not found", "Missing Script", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        return
+    }
+    $answer = [System.Windows.Forms.MessageBox]::Show(
+        "Run reset_init_time now? This updates every task init_time to today's 00:00:00.",
+        "Run reset_init_time",
+        [System.Windows.Forms.MessageBoxButtons]::YesNo,
+        [System.Windows.Forms.MessageBoxIcon]::Question
+    )
+    if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+
+    Log "Running reset_init_time now..."
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = "powershell.exe"
+    $psi.Arguments = "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$RESET_SCRIPT`""
+    $psi.WorkingDirectory = $BASE_DIR
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $proc.WaitForExit()
+    Log "reset_init_time finished: exit=$($proc.ExitCode)"
+    Update-ResetStatus
+})
+
 # ============================================================
 # Main Timer
 # ============================================================
@@ -467,11 +652,12 @@ $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 30000
 $timer.Add_Tick({
     Update-StockStatus
+    Update-ResetStatus
     Update-FeishuStatus
 
     $tasks = Get-CurrentTasks
     $ts = Get-Date -Format "HH:mm:ss"
-    $feishuCount = @($tasks | Where-Object { $_.Name -ne "mf_stock" }).Count
+    $feishuCount = @($tasks | Where-Object { $_.Name -notin @("mf_stock", "mf_reset_init_time") }).Count
     $txtLog.AppendText("[$ts] Check: $feishuCount feishu task(s)`r`n")
 })
 $timer.Start()
@@ -486,7 +672,7 @@ $btnStart.Add_Click({
     Log "Installing tasks (interval=$($interval)s)..."
 
     Get-ScheduledTask -TaskName "mf_*" -ErrorAction SilentlyContinue |
-        Where-Object { $_.TaskName -ne "mf_stock" } |
+        Where-Object { $_.TaskName -notin @("mf_stock", "mf_reset_init_time") } |
         Unregister-ScheduledTask -Confirm:$false
     Log "Cleaned old tasks"
 
@@ -519,7 +705,7 @@ $btnStart.Add_Click({
 $btnStop.Add_Click({
     Log "Stopping all tasks..."
     Get-ScheduledTask -TaskName "mf_*" -ErrorAction SilentlyContinue |
-        Where-Object { $_.TaskName -ne "mf_stock" } |
+        Where-Object { $_.TaskName -notin @("mf_stock", "mf_reset_init_time") } |
         Unregister-ScheduledTask -Confirm:$false
     Log "All feishu tasks stopped"
     Refresh-TaskList
@@ -543,6 +729,7 @@ $frm.Add_Shown({
     } catch {}
 
     Update-StockStatus
+    Update-ResetStatus
     Update-FeishuStatus
     Refresh-TaskList
 })

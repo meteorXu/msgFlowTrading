@@ -13,6 +13,11 @@ import requests
 import concurrent.futures
 import traceback
 import datetime
+import zipfile
+import threading
+import socket
+import uuid
+from html import unescape
 from pathlib import Path
 from contextlib import contextmanager
 
@@ -53,35 +58,73 @@ _PROMO_PRP_RE = re.compile(r"\bprp\d{4,}\b", re.IGNORECASE)
 
 @contextmanager
 def _chat_file_lock(chat_id):
-    """Best-effort cross-process lock for per-chat cursor/url state."""
-    lock_path = STATE_DIR / f"{chat_id}.lock"
-    lock_file = open(lock_path, "a+", encoding="utf-8")
+    """Per-channel lease with heartbeat and TTL takeover."""
+    lease_path = STATE_DIR / f"{chat_id}.lease.json"
+    lease_ttl = int(os.environ.get("MSGFLOW_LEASE_TTL_SEC", "420"))
+    heartbeat_sec = max(5, min(60, lease_ttl // 4))
+    owner = f"{socket.gethostname()}:{os.getpid()}:{threading.get_ident()}:{uuid.uuid4().hex}"
+    stop_event = threading.Event()
+
+    def lease_payload():
+        now = time.time()
+        return {
+            "owner": owner,
+            "ownerPid": os.getpid(),
+            "startedAt": datetime.datetime.fromtimestamp(now).isoformat(),
+            "heartbeatAt": datetime.datetime.fromtimestamp(now).isoformat(),
+            "expiresAt": datetime.datetime.fromtimestamp(now + lease_ttl).isoformat(),
+            "expiresAtTs": now + lease_ttl,
+        }
+
+    def write_lease():
+        tmp = lease_path.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(lease_payload(), ensure_ascii=False), encoding="utf-8")
+        tmp.replace(lease_path)
+
+    def current_owner():
+        try:
+            data = json.loads(lease_path.read_text(encoding="utf-8-sig"))
+            return data.get("owner"), float(data.get("expiresAtTs") or 0)
+        except Exception:
+            return None, 0
+
+    def heartbeat():
+        while not stop_event.wait(heartbeat_sec):
+            try:
+                existing_owner, _ = current_owner()
+                if existing_owner != owner:
+                    return
+                write_lease()
+            except Exception as exc:
+                print(f"[LEASE] heartbeat failed chat={chat_id}: {exc}")
+
     acquired = False
+    heartbeat_thread = None
     try:
-        if os.name == "nt":
-            import msvcrt
-            lock_file.seek(0)
-            msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        existing_owner, expires_at = current_owner()
+        now = time.time()
+        if existing_owner and expires_at > now:
+            yield False
+            return
+        write_lease()
         acquired = True
+        heartbeat_thread = threading.Thread(target=heartbeat, name=f"lease-{chat_id[:8]}", daemon=True)
+        heartbeat_thread.start()
         yield True
-    except OSError:
+    except Exception as exc:
+        print(f"[LEASE] acquire failed chat={chat_id}: {exc}")
         yield False
     finally:
         if acquired:
+            stop_event.set()
+            if heartbeat_thread:
+                heartbeat_thread.join(timeout=2)
             try:
-                if os.name == "nt":
-                    import msvcrt
-                    lock_file.seek(0)
-                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                existing_owner, _ = current_owner()
+                if existing_owner == owner and lease_path.exists():
+                    lease_path.unlink()
             except Exception:
                 pass
-        lock_file.close()
 
 
 def _ingest_to_msgflowweb(channel_uuid, messages, cfg):
@@ -122,16 +165,217 @@ def _ingest_to_msgflowweb(channel_uuid, messages, cfg):
     return False
 
 
+def _ingest_outbox_path(channel_uuid):
+    safe = re.sub(r"[^a-zA-Z0-9_-]", "_", str(channel_uuid or "unknown"))
+    return STATE_DIR / f"ingest_outbox_{safe}.json"
+
+
+def _load_ingest_outbox(channel_uuid):
+    if not channel_uuid:
+        return []
+    path = _ingest_outbox_path(channel_uuid)
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if isinstance(data, list):
+            print(f"[INGEST] loaded {len(data)} pending message(s) from outbox")
+            return data
+    except Exception as e:
+        print(f"[INGEST] outbox load failed, keeping file for manual check: {e}")
+    return []
+
+
+def _save_ingest_outbox(channel_uuid, ingest_queue):
+    if not channel_uuid:
+        return
+    path = _ingest_outbox_path(channel_uuid)
+    if not ingest_queue:
+        try:
+            if path.exists():
+                path.unlink()
+        except Exception as e:
+            print(f"[INGEST] outbox cleanup failed: {e}")
+        return
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(ingest_queue, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except Exception as e:
+        print(f"[INGEST] outbox save failed: {e}")
+
+
 def _flush_ingest_queue(channel_uuid, ingest_queue, cfg):
     if not channel_uuid or not ingest_queue:
         return True
     pending = list(ingest_queue)
     ok = _ingest_to_msgflowweb(channel_uuid, pending, cfg)
     if ok:
+        for msg in pending:
+            _update_message_state(channel_uuid, msg.get("feishuMsgId"), ingested=True)
         del ingest_queue[:len(pending)]
     else:
         print(f"[INGEST] keeping {len(ingest_queue)} queued message(s) for final retry")
     return ok
+
+
+def _message_state_path(channel_uuid):
+    safe = re.sub(r"[^a-zA-Z0-9_-]", "_", str(channel_uuid or "unknown"))
+    return STATE_DIR / f"message_state_{safe}.json"
+
+
+def _update_message_state(channel_uuid, feishu_msg_id, **fields):
+    if not channel_uuid or not feishu_msg_id:
+        return
+    path = _message_state_path(channel_uuid)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+        if not isinstance(data, dict):
+            data = {}
+        current = data.get(feishu_msg_id) if isinstance(data.get(feishu_msg_id), dict) else {}
+        now = datetime.datetime.now().isoformat()
+        current.update(fields)
+        current["updatedAt"] = now
+        current.setdefault("createdAt", now)
+        data[feishu_msg_id] = current
+        if len(data) > 5000:
+            items = sorted(data.items(), key=lambda kv: kv[1].get("updatedAt", ""))[-5000:]
+            data = dict(items)
+        tmp = path.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except Exception as exc:
+        print(f"[STATE] update failed channel={channel_uuid} msg={str(feishu_msg_id)[:20]}: {exc}")
+
+
+def _ocr_retry_outbox_path(channel_uuid):
+    safe = re.sub(r"[^a-zA-Z0-9_-]", "_", str(channel_uuid or "unknown"))
+    return STATE_DIR / f"ocr_retry_outbox_{safe}.json"
+
+
+def _load_ocr_retry_outbox(channel_uuid):
+    if not channel_uuid:
+        return []
+    path = _ocr_retry_outbox_path(channel_uuid)
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, list) else []
+    except Exception as e:
+        print(f"[OCR][retry] outbox load failed, keeping file for manual check: {e}")
+        return []
+
+
+def _save_ocr_retry_outbox(channel_uuid, entries):
+    if not channel_uuid:
+        return
+    path = _ocr_retry_outbox_path(channel_uuid)
+    if not entries:
+        try:
+            if path.exists():
+                path.unlink()
+        except Exception as e:
+            print(f"[OCR][retry] outbox cleanup failed: {e}")
+        return
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except Exception as e:
+        print(f"[OCR][retry] outbox save failed: {e}")
+
+
+def _enqueue_ocr_retry_entries(channel_uuid, entries):
+    if not channel_uuid or not entries:
+        return
+    current = _load_ocr_retry_outbox(channel_uuid)
+    by_key = {
+        item.get("imageKey"): item
+        for item in current
+        if isinstance(item, dict) and item.get("imageKey")
+    }
+    added = 0
+    for entry in entries:
+        image_key = entry.get("imageKey")
+        if not image_key:
+            continue
+        if image_key not in by_key:
+            added += 1
+        by_key[image_key] = {**by_key.get(image_key, {}), **entry}
+    merged = list(by_key.values())
+    _save_ocr_retry_outbox(channel_uuid, merged)
+    if added:
+        print(f"[OCR][retry] queued {added} image(s), pending={len(merged)}")
+
+
+def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, limit=10):
+    queue = _load_ocr_retry_outbox(channel_uuid)
+    if not queue:
+        return
+    batch = queue[:limit]
+    rest = queue[limit:]
+    download_items = [
+        (entry.get("imageKey"), entry.get("messageId") or entry.get("feishuMsgId"))
+        for entry in batch
+        if entry.get("imageKey") and (entry.get("messageId") or entry.get("feishuMsgId"))
+    ]
+    if not download_items:
+        _save_ocr_retry_outbox(channel_uuid, rest)
+        return
+
+    print(f"[OCR][retry] processing {len(download_items)} image(s), backlog={len(queue)}")
+    key_to_b64 = _download_images_batch(download_items)
+    try:
+        retry_results = ocr_images_batch(key_to_b64, filters, task_tid=task_tid)
+    except Exception as e:
+        print(f"[OCR][retry] batch failed: {e}")
+        _save_ocr_retry_outbox(channel_uuid, queue)
+        return
+
+    successful_messages = {}
+    still_pending = []
+    entry_by_key = {entry.get("imageKey"): entry for entry in batch if entry.get("imageKey")}
+    for entry in batch:
+        image_key = entry.get("imageKey")
+        text = retry_results.get(image_key)
+        if text and text != "[图片]":
+            msg_id = entry.get("feishuMsgId")
+            payload = successful_messages.setdefault(msg_id, {
+                "feishuMsgId": msg_id,
+                "content": entry.get("content") or "[图片]",
+                "createdAt": entry.get("createdAt") or datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "images": [],
+            })
+            payload["images"].append(_image_ingest_entry(image_key, text))
+        else:
+            entry["attempts"] = int(entry.get("attempts") or 0) + 1
+            _update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_failed", ocrAttempts=entry["attempts"])
+            still_pending.append(entry)
+
+    ingest_messages = []
+    for payload in successful_messages.values():
+        payload["images"] = json.dumps(payload["images"], ensure_ascii=False)
+        ingest_messages.append(payload)
+
+    if ingest_messages:
+        ok = _ingest_to_msgflowweb(channel_uuid, ingest_messages, cfg)
+        if ok:
+            print(f"[OCR][retry] updated {len(ingest_messages)} message(s) in msgflowweb")
+            for msg in ingest_messages:
+                _update_message_state(channel_uuid, msg.get("feishuMsgId"), ocrStatus="ocr_success")
+        else:
+            for msg in ingest_messages:
+                try:
+                    images = json.loads(msg.get("images") or "[]")
+                except Exception:
+                    images = []
+                for image in images:
+                    original = entry_by_key.get(image.get("imageKey"))
+                    if original:
+                        still_pending.append(original)
+
+    _save_ocr_retry_outbox(channel_uuid, still_pending + rest)
 
 
 def send_notify(text, notify_ids=None):
@@ -251,6 +495,16 @@ def _check_auth_error(result):
     if "unauthorized" in msg.lower() or "permission denied" in msg.lower():
         return True
     return False
+
+
+def _is_transient_lark_network_error(result):
+    msg = str(result.get("msg", "")).lower()
+    return (
+        "lookup open.feishu.cn" in msg
+        or "no such host" in msg
+        or "connection timed out" in msg
+        or "timeout" in msg
+    )
 
 
 def _send_card(text, time_str, webhooks, tid, group_name, header_label=None, skip_time_head=False, _retry=2):
@@ -458,11 +712,15 @@ def fetch_docx(url):
         return [url]
 
     try:
-        from docx import Document
-        doc = Document(str(tmp.resolve()))
         paragraphs = []
-        for para in doc.paragraphs:
-            t = para.text.strip()
+        with zipfile.ZipFile(str(tmp.resolve())) as zf:
+            xml = zf.read("word/document.xml").decode("utf-8", errors="ignore")
+        for paragraph in re.split(r"</w:p>", xml):
+            texts = [
+                re.sub(r"^<w:t\b[^>]*>|</w:t>$", "", node)
+                for node in re.findall(r"<w:t\b[^>]*>[\s\S]*?</w:t>", paragraph)
+            ]
+            t = unescape("".join(texts)).strip()
             if t:
                 paragraphs.append(t)
         return paragraphs if paragraphs else [url]
@@ -493,7 +751,7 @@ def fetch_link_content(url):
 
 def extract_urls(text):
     """从文本中提取所有 https URL"""
-    return _EXTRACT_URL_RE.findall(text)
+    return list(dict.fromkeys(_EXTRACT_URL_RE.findall(text)))
 
 
 def _url_type(url):
@@ -923,12 +1181,23 @@ def process_task(tid, task, filters, notify_ids=None, cfg=None):
         except Exception:
             ts = None
 
-    total_count = 0
-    ingest_queue = []  # 收集成功推送的消息，用于同步到 msgflowweb
     channel_uuid = task.get("channelUuid", "")
+    total_count = 0
+    ingest_queue = _load_ingest_outbox(channel_uuid) if channel_uuid else []
 
-    def ingest_flush():
-        return _flush_ingest_queue(channel_uuid, ingest_queue, cfg)
+    try:
+        ingest_batch_size = max(1, int((cfg or {}).get("msgflowweb_ingest_batch_size") or 20))
+    except Exception:
+        ingest_batch_size = 20
+
+    def ingest_flush(force=False):
+        if not force and len(ingest_queue) < ingest_batch_size:
+            _save_ingest_outbox(channel_uuid, ingest_queue)
+            return True
+        ok = _flush_ingest_queue(channel_uuid, ingest_queue, cfg)
+        _save_ingest_outbox(channel_uuid, ingest_queue)
+        return ok
+
     for entry in normalized:
         chat_id = entry.get("chat_id")
         chat_group_name = entry.get("chat_group_name", group_name)  # 无 per-chat 名则用 task group_name
@@ -939,7 +1208,13 @@ def process_task(tid, task, filters, notify_ids=None, cfg=None):
 
     # 同步完成后推送到 msgflowweb
     if channel_uuid and ingest_queue:
-        ingest_flush()
+        ingest_flush(force=True)
+    if channel_uuid:
+        with _chat_file_lock("__ocr_global_minimax__") as ocr_acquired:
+            if ocr_acquired:
+                _process_ocr_retry_outbox(channel_uuid, cfg, filters, tid)
+            else:
+                print(f"[OCR][retry] global OCR lease busy, skip task={tid}")
 
 
 def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name=None, notify_ids=None, ingest_queue=None, ingest_flush=None):
@@ -1040,7 +1315,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
     page = ""
     count = 0
     header_label = chat_group_name if len(_normalize_chat_ids(task.get("chat_ids", []))) > 1 else None
-    ingest_only = bool(task.get("channelUuid")) and not webhooks and task.get("ocr_for_ingest_only") is not True
+    ingest_only = bool(task.get("channelUuid")) and not webhooks
     url_patterns = filters.get("url_patterns", [])
     url_pattern_res = [
         re.compile(r"https?://" + re.escape(pat) + r"[^\s]*")
@@ -1081,6 +1356,9 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
         if r.get("code") != 0:
             err_msg = f"API err {r.get('code')}: {r.get('msg', '')}"
             print(f"[{tid}] Chat {chat_id} {err_msg}")
+            if _is_transient_lark_network_error(r):
+                print(f"[{tid}] Chat {chat_id} transient Lark network error, skip notify this cycle")
+                break
             if _check_auth_error(r):
                 send_notify(f"🔑 Task {tid} Auth Expired\n\n{group_name}\n需要重新登录 lark-cli auth login", notify_ids=notify_ids)
                 break
@@ -1096,6 +1374,9 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             msg_id = item.get("message_id", "")
             ct = item.get("create_time", "") or ""
             ymd_hms = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(ct[:10]))) if ct.isdigit() and len(ct) >= 13 else "??:??"
+            channel_uuid = task.get("channelUuid")
+            _update_message_state(channel_uuid, msg_id, fetched=True, fetchedAt=ymd_hms)
+            print(f"[{tid}] __FETCHED__ msg={msg_id[:20]}")
 
             body_content = item.get("body", {}).get("content", "")
             text_parts, image_keys, raw_links = extract_text_and_images(body_content)
@@ -1115,23 +1396,16 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
 
             # 图片处理：OCR 或 pre_ocr 跳过
             img_ocr_results = {}  # {img_key: ocr_text}
-            skip_ocr = ingest_only or bool(pre_ocr and not raw_text_for_check.startswith(pre_ocr))
+            skip_ocr = bool(pre_ocr and not raw_text_for_check.startswith(pre_ocr))
+            ocr_retry_enabled = bool(image_keys and not skip_ocr)
 
             if image_keys:
                 if skip_ocr:
-                    # 跳过 OCR，图片直接标记为 [图片] 占位
-                    reason = "ingest_only" if ingest_only else "pre_ocr"
-                    print(f"[{tid}] Chat {chat_id} {reason} skip OCR for msg: {msg_id[:20]}...")
-                    for ik in image_keys:
-                        img_ocr_results[ik] = "[图片]"
+                    print(f"[{tid}] Chat {chat_id} pre_ocr skip OCR for msg: {msg_id[:20]}...")
                 else:
-                    # 正常 OCR：并发下载 + 并发 OCR
-                    download_items = [(ik, msg_id) for ik in image_keys]
-                    key_to_b64 = _download_images_batch(download_items)
-                    img_ocr_results = ocr_images_batch(key_to_b64, filters, task_tid=tid)
-                    # 兜底：下载/Ocr 失败的图片标记为 [图片]
-                    for ik in image_keys:
-                        img_ocr_results.setdefault(ik, "[图片]")
+                    print(f"[{tid}] Chat {chat_id} queued OCR async for msg: {msg_id[:20]} images={len(image_keys)}")
+                for ik in image_keys:
+                    img_ocr_results[ik] = None if ocr_retry_enabled else "[图片]"
 
             # 组装最终文本：文字段落 + 各图片 OCR 结果，按消息内顺序排列
             final_content_parts = []
@@ -1139,7 +1413,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             # 先加文字
             if raw_text_for_check:
                 final_content_parts.append(raw_text_for_check)
-            elif image_keys and ingest_only:
+            elif image_keys:
                 final_content_parts.append("[图片]")
 
             # 再按图片 key 顺序追加 OCR 结果（只在有内容时追加，避免全 [图片] 时重复）
@@ -1193,7 +1467,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     _write_cursor(cur, msg_id, ct)
                 continue
 
-            # 追踪文本中的 URL（用于去重记录，文本本身仍按原文展示）
+            # Track URLs from clean text for dedupe and ingest links.
             urls_in_clean = extract_urls(clean)
             for url in urls_in_clean:
                 if url not in seen_urls:
@@ -1213,49 +1487,75 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     f"raw={len(raw_links)} clean={len(urls_in_clean)} total={len(ingest_links)}"
                 )
 
+            # DB ingest and webhook are independent; store each Feishu message once.
+            if ingest_queue is not None and task.get("channelUuid"):
+                ts_sec = int(ct) // 1000 if ct and ct.isdigit() else int(time.time())
+                created_at_iso = datetime.datetime.utcfromtimestamp(ts_sec).strftime("%Y-%m-%dT%H:%M:%SZ")
+                images_payload = None
+                if image_keys:
+                    images_payload = json.dumps([
+                        (
+                            {"imageKey": ik, "ocrText": "", "ocrStatus": "pending"}
+                            if ocr_retry_enabled
+                            else _image_ingest_entry(ik, img_ocr_results.get(ik))
+                        )
+                        for ik in image_keys
+                    ], ensure_ascii=False)
+                links_payload = None
+                if ingest_links:
+                    links_payload = json.dumps(ingest_links, ensure_ascii=False)
+                ingest_queue.append({
+                    "feishuMsgId": msg_id,
+                    "content": clean,
+                    "createdAt": created_at_iso,
+                    **({"images": images_payload} if images_payload else {}),
+                    **({"links": links_payload} if links_payload else {}),
+                })
+                _update_message_state(
+                    task.get("channelUuid"),
+                    msg_id,
+                    ingestQueued=True,
+                    **({"ocrStatus": "ocr_pending"} if ocr_retry_enabled else {}),
+                )
+                failed_ocr_entries = []
+                for ik in (image_keys if ocr_retry_enabled else []):
+                    ocr_text = img_ocr_results.get(ik)
+                    if not ocr_text or ocr_text == "[图片]":
+                        failed_ocr_entries.append({
+                            "feishuMsgId": msg_id,
+                            "messageId": msg_id,
+                            "imageKey": ik,
+                            "content": clean,
+                            "createdAt": created_at_iso,
+                            "attempts": 0,
+                        })
+                _enqueue_ocr_retry_entries(task.get("channelUuid"), failed_ocr_entries)
+                if ingest_flush is not None:
+                    ingest_flush()
+
             # 拆分段落，逐段发卡
             paragraphs = split_paragraphs(clean)
             for para_idx, para in enumerate(paragraphs):
                 # 判断文本是否已含时间格式（避免重复加时间 head）
                 # 匹配纯时间格式如 2026-05-29 15:24:42 或 2026-05-29 15:24
                 skip_time_head = bool(_TIME_HEAD_RE.search(para))
-                ok = _send_card(para, ymd_hms, webhooks, tid, group_name, header_label=header_label, skip_time_head=skip_time_head)
-                if not ok:
-                    print(f"[{tid}] __PUSH_FAIL__")
-                    send_notify(f"❌ Task {tid} Webhook Fail\n\n{group_name}\nmsg_id={msg_id[:30]}...", notify_ids=notify_ids)
+                if webhooks:
+                    ok = _send_card(para, ymd_hms, webhooks, tid, group_name, header_label=header_label, skip_time_head=skip_time_head)
+                    if not ok:
+                        print(f"[{tid}] __PUSH_FAIL__")
+                        _update_message_state(task.get("channelUuid"), msg_id, pushed=False)
+                        send_notify(f"❌ Task {tid} Webhook Fail\n\n{group_name}\nmsg_id={msg_id[:30]}...", notify_ids=notify_ids)
+                    else:
+                        print(f"[{tid}] __PUSH_OK__")
+                        _update_message_state(task.get("channelUuid"), msg_id, pushed=True)
                 else:
-                    print(f"[{tid}] __PUSH_OK__")
-                    if ingest_queue is not None:
-                        ts_sec = int(ct) // 1000 if ct and ct.isdigit() else int(time.time())
-                        # images 只挂在第一条 ingest 消息上：msgflowweb 按 feishuMsgId 唯一，
-                        # 后续段落若带 images 会被 P2002 拒收，等于浪费带宽。
-                        # 每张图带上 OCR 文本与状态，msgflowweb 直接写 MessageImage 表。
-                        first_para = (para_idx == 0)
-                        images_payload = None
-                        if first_para and image_keys:
-                            images_payload = json.dumps([
-                                _image_ingest_entry(ik, img_ocr_results.get(ik))
-                                for ik in image_keys
-                            ], ensure_ascii=False)
-                        links_payload = None
-                        if first_para and ingest_links:
-                            links_payload = json.dumps(ingest_links, ensure_ascii=False)
-                        ingest_queue.append({
-                            "feishuMsgId": msg_id,
-                            "content": para,
-                            "createdAt": datetime.datetime.utcfromtimestamp(ts_sec).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                            **({"images": images_payload} if images_payload else {}),
-                            **({"links": links_payload} if links_payload else {}),
-                        })
-                        if ingest_flush is not None:
-                            ingest_flush()
+                    print(f"[{tid}] __PUSH_SKIP__ no webhook configured")
                 count += 1
                 print(f"[{tid}] Chat {chat_id} sent card: {msg_id[:20]}...")
 
             # 每条消息处理完成后写入 cursor
             if msg_id:
                 _write_cursor(cur, msg_id, ct)
-
         page = r.get("data", {}).get("page_token", "")
         has_more = r.get("data", {}).get("has_more", False)
         if not has_more:
