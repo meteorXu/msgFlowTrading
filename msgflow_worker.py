@@ -156,7 +156,12 @@ def _ingest_to_msgflowweb(channel_uuid, messages, cfg):
         }, timeout=15)
         if resp.status_code == 200:
             data = resp.json()
-            print(f"[INGEST] -> msgflowweb {data.get('newCount', 0)} new, {data.get('skipCount', 0)} skip")
+            print(
+                f"[INGEST] -> msgflowweb {data.get('newCount', 0)} new, "
+                f"{data.get('skipCount', 0)} skip, "
+                f"{data.get('updatedImageCount', 0)} ocr_image_update, "
+                f"{data.get('updatedMessageCount', 0)} message_update"
+            )
             return True
         else:
             print(f"[INGEST] msgflowweb error {resp.status_code}: {resp.text[:100]}")
