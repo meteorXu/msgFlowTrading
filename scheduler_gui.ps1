@@ -111,10 +111,10 @@ $gbStock.Controls.AddRange(@(
 ))
 
 # ============================================================
-# Section 2: Daily init_time reset (GroupBox)
+# Section 2: Daily init_time reset + Web channel refresh (GroupBox)
 # ============================================================
 $gbReset = New-Object System.Windows.Forms.GroupBox
-$gbReset.Text = "⏱ Daily init_time Reset"
+$gbReset.Text = "⏱ Daily Reset + Channel Sync"
 $gbReset.Location = New-Object System.Drawing.Point(15, 145)
 $gbReset.Size = New-Object System.Drawing.Size(675, 105)
 $gbReset.Font = $fontBold
@@ -123,7 +123,7 @@ $gbReset.BackColor = $colorPanel
 $chkResetEnabled = New-Object System.Windows.Forms.CheckBox
 $chkResetEnabled.Location = New-Object System.Drawing.Point(15, 28)
 $chkResetEnabled.Size = New-Object System.Drawing.Size(150, 22)
-$chkResetEnabled.Text = "Enable daily reset"
+$chkResetEnabled.Text = "Enable daily sync"
 $chkResetEnabled.Checked = $false
 $chkResetEnabled.Font = $fontBase
 
@@ -592,12 +592,12 @@ $btnResetApply.Add_Click({
     }
 
     $runAt = Get-Date -Hour $dtResetTime.Value.Hour -Minute $dtResetTime.Value.Minute -Second 0
-    Log "Saving daily init_time reset schedule at $($runAt.ToString('HH:mm:ss'))..."
+    Log "Saving daily reset + channel sync schedule at $($runAt.ToString('HH:mm:ss'))..."
 
     Get-ScheduledTask -TaskName "mf_reset_init_time" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
 
     if (-not $chkResetEnabled.Checked) {
-        Log "Daily init_time reset is disabled"
+        Log "Daily reset + channel sync is disabled"
         Update-ResetStatus
         return
     }
@@ -608,15 +608,15 @@ $btnResetApply.Add_Click({
     $trigger = New-ScheduledTaskTrigger -Daily -At $runAt
 
     Register-ScheduledTask -TaskName "mf_reset_init_time" -Trigger $trigger -Action $action -Settings $settings -Force
-    Log "Daily init_time reset enabled: mf_reset_init_time"
+    Log "Daily reset + channel sync enabled: mf_reset_init_time"
     Update-ResetStatus
 })
 
 $btnResetDisable.Add_Click({
-    Log "Disabling daily init_time reset..."
+    Log "Disabling daily reset + channel sync..."
     Get-ScheduledTask -TaskName "mf_reset_init_time" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
     Update-ResetStatus
-    Log "Daily init_time reset disabled"
+    Log "Daily reset + channel sync disabled"
 })
 
 $btnResetRunNow.Add_Click({
@@ -625,14 +625,14 @@ $btnResetRunNow.Add_Click({
         return
     }
     $answer = [System.Windows.Forms.MessageBox]::Show(
-        "Run reset_init_time now? This updates every task init_time to today's 00:00:00.",
-        "Run reset_init_time",
+        "Run daily reset now? This first pulls active channels from Web, then updates every task init_time to today's 00:00:00.",
+        "Run reset + channel sync",
         [System.Windows.Forms.MessageBoxButtons]::YesNo,
         [System.Windows.Forms.MessageBoxIcon]::Question
     )
     if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
 
-    Log "Running reset_init_time now..."
+    Log "Running reset + channel sync now..."
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = "powershell.exe"
     $psi.Arguments = "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$RESET_SCRIPT`""
@@ -641,7 +641,7 @@ $btnResetRunNow.Add_Click({
     $psi.CreateNoWindow = $true
     $proc = [System.Diagnostics.Process]::Start($psi)
     $proc.WaitForExit()
-    Log "reset_init_time finished: exit=$($proc.ExitCode)"
+    Log "reset + channel sync finished: exit=$($proc.ExitCode)"
     Update-ResetStatus
 })
 

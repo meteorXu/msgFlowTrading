@@ -141,6 +141,17 @@ def _task_chat_ids(task):
 def _same_json(a, b):
     return json.dumps(a, ensure_ascii=False, sort_keys=True) == json.dumps(b, ensure_ascii=False, sort_keys=True)
 
+def _normalize_init_time(value):
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    text = text.replace("T", " ")
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", text):
+        return f"{text}:00"
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return f"{text} 00:00:00"
+    return text
+
 def _refresh_tasks_from_msgflowweb(cfg):
     """Merge active Web DB channels into local sync_config tasks.
 
@@ -186,7 +197,7 @@ def _refresh_tasks_from_msgflowweb(cfg):
             task = {
                 "group_name": name,
                 "channelUuid": channel_id,
-                "init_time": channel.get("initTime") or "",
+                "init_time": _normalize_init_time(channel.get("initTime")),
                 "chat_ids": chat_ids,
                 "webhooks": [],
                 "interval_windows": [],
@@ -209,9 +220,6 @@ def _refresh_tasks_from_msgflowweb(cfg):
             task_changed = True
         if not _same_json(_task_chat_ids(task), chat_ids):
             task["chat_ids"] = chat_ids
-            task_changed = True
-        if channel.get("initTime") and task.get("init_time") != channel.get("initTime"):
-            task["init_time"] = channel.get("initTime")
             task_changed = True
         if "webhooks" not in task:
             task["webhooks"] = []
@@ -281,7 +289,6 @@ def run_batch(interval):
     """并行跑完全部 task，失败计数达到 10 则禁用该 task"""
     with open(CONFIG_FILE, encoding="utf-8-sig") as f:
         cfg = json.load(f)
-    _refresh_tasks_from_msgflowweb(cfg)
     tasks = cfg["tasks"]
 
     reachable, reason = _lark_api_reachable()
@@ -391,6 +398,12 @@ def run_batch(interval):
     return results
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--refresh-channels":
+        with open(CONFIG_FILE, encoding="utf-8-sig") as f:
+            cfg = json.load(f)
+        _refresh_tasks_from_msgflowweb(cfg)
+        return
+
     interval = None
     if len(sys.argv) > 1:
         try:
