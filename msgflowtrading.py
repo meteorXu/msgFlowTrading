@@ -20,7 +20,9 @@ import concurrent.futures
 import threading
 import socket
 import re
+import requests
 from pathlib import Path
+from urllib.parse import urlparse
 
 BASE_DIR = Path(__file__).parent.resolve()
 CONFIG_FILE = BASE_DIR / "sync_config.json"
@@ -91,6 +93,149 @@ def _lark_api_reachable():
     except OSError as exc:
         return False, str(exc)
 
+def _msgflowweb_base_url(cfg):
+    ingest_url = str(cfg.get("msgflowweb_ingest_url") or "").strip()
+    if "/api/" in ingest_url:
+        return ingest_url.split("/api/", 1)[0].rstrip("/")
+    parsed = urlparse(ingest_url)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+    return ""
+
+def _normalize_chat_entries(value):
+    if not value:
+        return []
+    raw = value
+    if isinstance(value, str):
+        try:
+            raw = json.loads(value)
+        except Exception:
+            raw = [item.strip() for item in value.split(",") if item.strip()]
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+
+    entries = []
+    seen = set()
+    for item in raw:
+        if isinstance(item, str):
+            chat_id = item.strip()
+            entry = chat_id
+        elif isinstance(item, dict):
+            chat_id = str(item.get("chat_id") or "").strip()
+            entry = {k: v for k, v in item.items() if v is not None}
+            if chat_id:
+                entry["chat_id"] = chat_id
+        else:
+            continue
+        if not chat_id or chat_id in seen:
+            continue
+        seen.add(chat_id)
+        entries.append(entry)
+    return entries
+
+def _task_chat_ids(task):
+    return _normalize_chat_entries(task.get("chat_ids", []))
+
+def _same_json(a, b):
+    return json.dumps(a, ensure_ascii=False, sort_keys=True) == json.dumps(b, ensure_ascii=False, sort_keys=True)
+
+def _refresh_tasks_from_msgflowweb(cfg):
+    """Merge active Web DB channels into local sync_config tasks.
+
+    Admin-created channels live in msgFlowWeb DB. The local mf* scheduler reads
+    sync_config.json, so without this refresh new channels never get fetched.
+    """
+    base_url = _msgflowweb_base_url(cfg)
+    token = str(cfg.get("msgflowweb_ingest_token") or os.environ.get("INGEST_SECRET") or "").strip()
+    if not base_url or not token:
+        print("[msgflowtrading] skip web channel refresh: msgflowweb base/token missing")
+        return False
+
+    try:
+        resp = requests.get(
+            f"{base_url}/api/internal/channels",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=(8, 20),
+        )
+        if resp.status_code != 200:
+            print(f"[msgflowtrading] web channel refresh failed: HTTP {resp.status_code} {resp.text[:120]}")
+            return False
+        channels = resp.json().get("channels", [])
+    except Exception as exc:
+        print(f"[msgflowtrading] web channel refresh failed: {exc}")
+        return False
+
+    tasks = cfg.setdefault("tasks", [])
+    by_uuid = {task.get("channelUuid"): task for task in tasks if task.get("channelUuid")}
+    by_name = {task.get("group_name"): task for task in tasks if task.get("group_name")}
+    changed = False
+    added = 0
+    updated = 0
+
+    for channel in channels:
+        channel_id = channel.get("id")
+        name = channel.get("name")
+        chat_ids = _normalize_chat_entries(channel.get("feishuChatIds"))
+        if not channel_id or not name or not chat_ids:
+            continue
+
+        task = by_uuid.get(channel_id) or by_name.get(name)
+        if task is None:
+            task = {
+                "group_name": name,
+                "channelUuid": channel_id,
+                "init_time": channel.get("initTime") or "",
+                "chat_ids": chat_ids,
+                "webhooks": [],
+                "interval_windows": [],
+                "enable": True,
+                "fail_count": 0,
+            }
+            tasks.append(task)
+            by_uuid[channel_id] = task
+            by_name[name] = task
+            changed = True
+            added += 1
+            continue
+
+        task_changed = False
+        if task.get("channelUuid") != channel_id:
+            task["channelUuid"] = channel_id
+            task_changed = True
+        if task.get("group_name") != name:
+            task["group_name"] = name
+            task_changed = True
+        if not _same_json(_task_chat_ids(task), chat_ids):
+            task["chat_ids"] = chat_ids
+            task_changed = True
+        if channel.get("initTime") and task.get("init_time") != channel.get("initTime"):
+            task["init_time"] = channel.get("initTime")
+            task_changed = True
+        if "webhooks" not in task:
+            task["webhooks"] = []
+            task_changed = True
+        if "interval_windows" not in task:
+            task["interval_windows"] = []
+            task_changed = True
+        if "enable" not in task:
+            task["enable"] = True
+            task_changed = True
+        if "fail_count" not in task:
+            task["fail_count"] = 0
+            task_changed = True
+        if task_changed:
+            changed = True
+            updated += 1
+
+    if changed:
+        _save_config(cfg)
+        print(f"[msgflowtrading] refreshed channels from web: added={added}, updated={updated}")
+    else:
+        print("[msgflowtrading] web channel refresh: no changes")
+    return changed
+
 def run_worker(tid, group_name, task):
     """单 worker：调用原生 msgflow_worker 模块处理，输出写入 per-task 独立日志"""
     python_exe = sys.executable
@@ -136,6 +281,7 @@ def run_batch(interval):
     """并行跑完全部 task，失败计数达到 10 则禁用该 task"""
     with open(CONFIG_FILE, encoding="utf-8-sig") as f:
         cfg = json.load(f)
+    _refresh_tasks_from_msgflowweb(cfg)
     tasks = cfg["tasks"]
 
     reachable, reason = _lark_api_reachable()
