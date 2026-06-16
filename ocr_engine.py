@@ -53,6 +53,48 @@ OCR_MINIMAX_MAX_WORKERS = int(os.environ.get("OCR_MINIMAX_MAX_WORKERS", "4"))
 _paddle_semaphore = threading.Semaphore(OCR_PADDLE_MAX_WORKERS)
 _minimax_semaphore = threading.Semaphore(OCR_MINIMAX_MAX_WORKERS)
 
+# SiliconFlow 客户端限流(RPM + TPM)。官方上限:RPM≤1000、TPM≤80000。
+# 因为 worker 的全局 OCR 租约(__ocr_global_minimax__)保证任意时刻只有一个进程在跑 OCR,
+# 所以"进程内"滑动窗口即可约束"全局"速率。留 10%+ 余量,撞限前主动等待,把 429 熔断降为兜底。
+OCR_SF_RPM_LIMIT = int(os.environ.get("OCR_SF_RPM_LIMIT", "900"))
+OCR_SF_TPM_LIMIT = int(os.environ.get("OCR_SF_TPM_LIMIT", "72000"))
+OCR_SF_TOKEN_RESERVE = int(os.environ.get("OCR_SF_TOKEN_RESERVE", "2500"))  # 调用前预占,响应后按实际 usage 校正
+OCR_SF_RATE_MAX_WAIT = int(os.environ.get("OCR_SF_RATE_MAX_WAIT", "20"))    # 等待上限,超过则放行(交给 429 熔断兜底)
+
+
+class _SlidingRateLimiter:
+    """60s 滑动窗口,同时约束请求数(RPM)与 token 数(TPM)。"""
+
+    def __init__(self):
+        self._events = []  # 每项 [ts, tokens];tokens 可被 reconcile 改写为实际值
+        self._lock = threading.Lock()
+
+    def _trim(self, now):
+        cutoff = now - 60
+        self._events = [e for e in self._events if e[0] >= cutoff]
+
+    def acquire(self, reserve):
+        start = _time.time()
+        while True:
+            with self._lock:
+                now = _time.time()
+                self._trim(now)
+                reqs = len(self._events)
+                toks = sum(e[1] for e in self._events)
+                if (reqs < OCR_SF_RPM_LIMIT and toks + reserve <= OCR_SF_TPM_LIMIT) \
+                        or (now - start) >= OCR_SF_RATE_MAX_WAIT:
+                    handle = [now, reserve]
+                    self._events.append(handle)
+                    return handle, now - start
+            _time.sleep(0.2)
+
+    def reconcile(self, handle, actual_tokens):
+        with self._lock:
+            handle[1] = max(0, int(actual_tokens or 0))
+
+
+_sf_rate_limiter = _SlidingRateLimiter()
+
 # 预判跳过 Paddle 直接走 MiniMax 的阈值。
 # 注意:worker 在下载阶段已把 >500KB 的图压到 ≤2048px,所以引擎拿到的图很少是绝对大图;
 # "长图"按长宽比界定才有效(细长截图压缩后仍保留比例)。5s 超时是最终安全网。
@@ -131,6 +173,10 @@ _ENV_KEYS_TO_IMPORT = {
     "OCR_PADDLE_SKIP_CHANNELS",
     "OCR_MINIMAX_QUOTA_PROBE_SEC",
     "OCR_MINIMAX_QUOTA_MAX_SEC",
+    "OCR_SF_RPM_LIMIT",
+    "OCR_SF_TPM_LIMIT",
+    "OCR_SF_TOKEN_RESERVE",
+    "OCR_SF_RATE_MAX_WAIT",
 }
 
 # 这些路由调参在 import 时用默认值;真正生效前(首次 OCR)再用 .env.local 覆盖一次。
@@ -146,6 +192,7 @@ def _load_runtime_tunables():
     global OCR_PRIMARY_SKIP_ASPECT, OCR_PRIMARY_SKIP_ASPECT_MIN_LONG
     global OCR_PADDLE_SKIP_CHANNELS, SILICONFLOW_OCR_PROMPT
     global OCR_MINIMAX_QUOTA_PROBE_SEC, OCR_MINIMAX_QUOTA_MAX_SEC
+    global OCR_SF_RPM_LIMIT, OCR_SF_TPM_LIMIT, OCR_SF_TOKEN_RESERVE, OCR_SF_RATE_MAX_WAIT
     if _tunables_loaded:
         return
     _load_env_files_once()
@@ -170,6 +217,10 @@ def _load_runtime_tunables():
     OCR_PRIMARY_SKIP_ASPECT_MIN_LONG = _i("OCR_PRIMARY_SKIP_ASPECT_MIN_LONG", OCR_PRIMARY_SKIP_ASPECT_MIN_LONG)
     OCR_MINIMAX_QUOTA_PROBE_SEC = _i("OCR_MINIMAX_QUOTA_PROBE_SEC", OCR_MINIMAX_QUOTA_PROBE_SEC)
     OCR_MINIMAX_QUOTA_MAX_SEC = _i("OCR_MINIMAX_QUOTA_MAX_SEC", OCR_MINIMAX_QUOTA_MAX_SEC)
+    OCR_SF_RPM_LIMIT = _i("OCR_SF_RPM_LIMIT", OCR_SF_RPM_LIMIT)
+    OCR_SF_TPM_LIMIT = _i("OCR_SF_TPM_LIMIT", OCR_SF_TPM_LIMIT)
+    OCR_SF_TOKEN_RESERVE = _i("OCR_SF_TOKEN_RESERVE", OCR_SF_TOKEN_RESERVE)
+    OCR_SF_RATE_MAX_WAIT = _i("OCR_SF_RATE_MAX_WAIT", OCR_SF_RATE_MAX_WAIT)
     SILICONFLOW_OCR_PROMPT = os.environ.get("SILICONFLOW_OCR_PROMPT", SILICONFLOW_OCR_PROMPT) or SILICONFLOW_OCR_PROMPT
     OCR_PRIMARY_EMPTY_FALLBACK = os.environ.get("OCR_PRIMARY_EMPTY_FALLBACK",
                                                "1" if OCR_PRIMARY_EMPTY_FALLBACK else "0") not in ("0", "false", "False", "")
@@ -817,7 +868,8 @@ def _call_siliconflow_ocr(b64_data, model, timeout_sec):
     choice = (j.get("choices") or [{}])[0]
     text = (choice.get("message", {}).get("content") or "").strip()
     finish_reason = choice.get("finish_reason")
-    return text, finish_reason
+    total_tokens = (j.get("usage") or {}).get("total_tokens") or 0
+    return text, finish_reason, total_tokens
 
 
 def _should_skip_primary(size_bytes, w, h, ctx):
@@ -897,10 +949,18 @@ def _ocr_one(args, task_tid=None, ctx=None):
             fallback_reason = f"siliconflow_paused:{sf_pause}s"
         else:
             model = _get_siliconflow_ocr_model()
+            # 客户端限流:撞 RPM/TPM 前主动等待
+            rl_handle, rl_waited = _sf_rate_limiter.acquire(OCR_SF_TOKEN_RESERVE)
+            if rl_waited > 0.5:
+                _ocr_log(f"{msg_tag} siliconflow rate-limit waited {rl_waited:.1f}s", task_tid=task_tid)
+            sf_tokens = OCR_SF_TOKEN_RESERVE
             t0 = _time.perf_counter()
             try:
-                with _paddle_semaphore:
-                    text, finish_reason = _call_siliconflow_ocr(b64_data, model, OCR_PRIMARY_TIMEOUT_SEC)
+                try:
+                    with _paddle_semaphore:
+                        text, finish_reason, sf_tokens = _call_siliconflow_ocr(b64_data, model, OCR_PRIMARY_TIMEOUT_SEC)
+                finally:
+                    _sf_rate_limiter.reconcile(rl_handle, sf_tokens)
                 latency_ms = int((_time.perf_counter() - t0) * 1000)
                 cleaned = _clean_ocr_text(text)
                 verdict = _classify_ocr_text(cleaned)
