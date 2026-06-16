@@ -266,10 +266,61 @@ def _load_ocr_retry_outbox(channel_uuid):
         return []
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list):
+            return []
+        # Auto-discard zombie images that have already failed too many times.
+        # attempts>=100 typically means the source image is broken
+        # (Feishu expired it, content is QR code / decorative, or OCR API
+        # is fundamentally unable to read it).  Keep the load path lean.
+        keep, dropped = [], 0
+        for item in data:
+            if isinstance(item, dict) and int(item.get("attempts") or 0) >= 100:
+                dropped += 1
+            else:
+                keep.append(item)
+        if dropped:
+            print(f"[OCR][retry] dropped {dropped} zombie image(s) (attempts>=100)")
+            _save_ocr_retry_outbox(channel_uuid, keep)
+        return keep
     except Exception as e:
         print(f"[OCR][retry] outbox load failed, keeping file for manual check: {e}")
         return []
+
+
+def _cleanup_zombie_ocr_outboxes():
+    """Drop attempts>=100 entries from EVERY channel's outbox, not just the
+    one currently being processed.
+
+    Why: a channel whose task never wins the global OCR lease would otherwise
+    keep its zombie entries forever, because _load_ocr_retry_outbox is only
+    called when that channel's task is the lock holder.  Running this on
+    every task start keeps the global pool clean regardless of lock state.
+    """
+    cleaned_total = 0
+    for path in STATE_DIR.glob("ocr_retry_outbox_*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            continue
+        if not isinstance(data, list):
+            continue
+        keep, dropped = [], 0
+        for item in data:
+            if isinstance(item, dict) and int(item.get("attempts") or 0) >= 100:
+                dropped += 1
+            else:
+                keep.append(item)
+        if dropped:
+            cleaned_total += dropped
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            try:
+                tmp.write_text(json.dumps(keep, ensure_ascii=False), encoding="utf-8")
+                tmp.replace(path)
+                print(f"[OCR] cleanup {dropped} zombie(s) from {path.name}")
+            except Exception as exc:
+                print(f"[OCR] cleanup write failed for {path.name}: {exc}")
+    if cleaned_total:
+        print(f"[OCR] cleanup total: {cleaned_total} zombie(s) discarded across all channels")
 
 
 def _save_ocr_retry_outbox(channel_uuid, entries):
@@ -289,6 +340,31 @@ def _save_ocr_retry_outbox(channel_uuid, entries):
         tmp.replace(path)
     except Exception as e:
         print(f"[OCR][retry] outbox save failed: {e}")
+
+
+_TEXT_SUFFICIENT_PATTERNS = (
+    r"https?://",
+    r"网盘",
+    r"提取码",
+    r"密码\s*[:：]",
+    r"二维码",
+)
+
+
+def _text_self_sufficient(content):
+    """Heuristic for messages where the text body already contains the
+    substantive information, so the attached image is just a QR code /
+    decorative attachment and OCR would never recover anything useful.
+
+    Conservative: requires both a minimum text length (>= 15 chars) AND
+    at least one info-bearing pattern.  Short text + image remains OCR'd
+    so we don't lose cases where the image IS the main payload.
+    """
+    if not content or content == _PLACEHOLDER:
+        return False
+    if len(content) < 15:
+        return False
+    return any(re.search(p, content) for p in _TEXT_SUFFICIENT_PATTERNS)
 
 
 def _enqueue_ocr_retry_entries(channel_uuid, entries):
@@ -327,7 +403,7 @@ def _format_ocr_backfill_time(created_at):
         return str(created_at)
 
 
-def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=None, group_name=None, limit=10):
+def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=None, group_name=None, limit=10, chat_id=None):
     queue = _load_ocr_retry_outbox(channel_uuid)
     if not queue:
         return
@@ -342,23 +418,61 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
         _save_ocr_retry_outbox(channel_uuid, rest)
         return
 
+    # 透传上下文给引擎:首次(attempts==0)走 Paddle 主路,补 OCR(attempts>=1)走 MiniMax。
+    ctx_by_key = {
+        entry.get("imageKey"): {
+            "channel_name": group_name,
+            "channel_uuid": channel_uuid,
+            "chat_id": chat_id,
+            "message_id": entry.get("messageId") or entry.get("feishuMsgId"),
+            "attempts": int(entry.get("attempts") or 0),
+        }
+        for entry in batch if entry.get("imageKey")
+    }
+
     print(f"[OCR][retry] processing {len(download_items)} image(s), backlog={len(queue)}")
     key_to_b64 = _download_images_batch(download_items)
     try:
-        retry_results = ocr_images_batch(key_to_b64, filters, task_tid=task_tid)
+        retry_results = ocr_images_batch(key_to_b64, filters, task_tid=task_tid, ctx_by_key=ctx_by_key)
     except Exception as e:
         print(f"[OCR][retry] batch failed: {e}")
         _save_ocr_retry_outbox(channel_uuid, queue)
         return
 
+    # 整批 OCR 全失败（常见于上游 MiniMax 1033/2056/网络瞬断）→ 立即释放锁，
+    # 把整个 queue 原样回写，attempts 不增，让其他 task 优先抢锁。
+    # 配合 ocr_engine.py 的 quota-pause 名单：第一次 1033/2056 会写一个 10 分钟全局 cooldown，
+    # 后续 task 进来看到 pause_remaining > 0 也会直接 skip，不再白费 API 调用。
+    if retry_results and not any(
+        (text and text != "[图片]") for text in retry_results.values()
+    ):
+        print(
+            f"[OCR][retry] batch all failed "
+            f"({len(retry_results)}/{len(download_items)} attempted), "
+            f"releasing lock; queue will retry next cycle"
+        )
+        _save_ocr_retry_outbox(channel_uuid, queue)
+        return
+
+    import ocr_engine as _ocr_eng
+    _NO_TEXT = getattr(_ocr_eng, "NO_TEXT", None)
+
     successful_messages = {}
     successful_ocr_texts = {}
     still_pending = []
+    no_text_count = 0
     entry_by_key = {entry.get("imageKey"): entry for entry in batch if entry.get("imageKey")}
     for entry in batch:
         image_key = entry.get("imageKey")
         text = retry_results.get(image_key)
-        if text and text != "[图片]":
+        if _NO_TEXT is not None and text == _NO_TEXT:
+            # 终态"无文字":确认图中无字,移出队列、不重试、不入正文
+            no_text_count += 1
+            _update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
+            print(f"[OCR][retry] DROP no_text channel={group_name} channel_uuid={channel_uuid} "
+                  f"msg={str(entry.get('feishuMsgId'))[:24]} image_key={image_key} "
+                  f"attempts={entry.get('attempts')}")
+        elif text and text != "[图片]":
             msg_id = entry.get("feishuMsgId")
             payload = successful_messages.setdefault(msg_id, {
                 "feishuMsgId": msg_id,
@@ -372,6 +486,8 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
             entry["attempts"] = int(entry.get("attempts") or 0) + 1
             _update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_failed", ocrAttempts=entry["attempts"])
             still_pending.append(entry)
+    if no_text_count:
+        print(f"[OCR][retry] {no_text_count} image(s) confirmed no-text, dropped from queue")
 
     ingest_messages = []
     for payload in successful_messages.values():
@@ -459,10 +575,30 @@ def _send_notify_one(text, uid):
             capture_output=True, env=env, cwd=str(tmp_dir), timeout=15
         )
         r = result.stdout.decode("utf-8", errors="replace").strip()
-        if r and json.loads(r).get("code") == 0:
-            print(f"[Notify] Sent to {uid[:20]}...: {text[:60]}")
-        else:
-            print(f"[Notify] Failed to {uid[:20]}...: {r[:200]}")
+        err = result.stderr.decode("utf-8", errors="replace").strip()
+        if r:
+            try:
+                payload = json.loads(r)
+                if payload.get("code") == 0:
+                    print(f"[Notify] Sent to {uid[:20]}...: {text[:60]}")
+                    return
+                # API returned an error code (e.g. 99991663 token expired)
+                print(f"[Notify] Failed to {uid[:20]}...: code={payload.get('code')} msg={payload.get('msg', '')[:200]}")
+                return
+            except (ValueError, TypeError):
+                # stdout wasn't JSON — fall through to stderr/log
+                pass
+        # stdout was empty or non-JSON; surface stderr / returncode for debugging
+        hint = []
+        if err:
+            hint.append(f"stderr={err[:200]}")
+        if result.returncode != 0:
+            hint.append(f"returncode={result.returncode}")
+        if not hint:
+            hint.append("(no stdout, no stderr, returncode=0 -- lark-cli may be silent)")
+        print(f"[Notify] Failed to {uid[:20]}...: {' | '.join(hint)}")
+    except subprocess.TimeoutExpired:
+        print(f"[Notify] Failed to {uid[:20]}...: TIMEOUT > 15s (lark-cli hung)")
     except Exception as e:
         print(f"[Notify] Exception to {uid[:20]}...: {e}")
     finally:
@@ -1037,20 +1173,25 @@ def _download_images_batch(items):
 # ============================================================
 # OCR 引擎(调用 ocr_engine.py 批量接口)
 # ============================================================
-def ocr_images_batch(image_key_to_b64, filters, task_tid=None):
+def ocr_images_batch(image_key_to_b64, filters, task_tid=None, ctx_by_key=None):
     """
     对已下载好的图片批量 OCR,严格保序。
     image_key_to_b64: dict {image_key: b64_string}
     task_tid: 若传入则同时写 logs/llm_task_N_YYYY-MM-DD.log
+    ctx_by_key: 可选 dict {image_key: ctx} — 透传 channel/chat/attempts 给引擎路由+日志。
     返回: dict {image_key: ocr_text_or_None}
     """
     if not image_key_to_b64:
         return {}
-    items = [(b64, ik) for ik, b64 in image_key_to_b64.items()]
+    keys = list(image_key_to_b64.keys())
+    items = [(image_key_to_b64[ik], ik) for ik in keys]
+    contexts = None
+    if ctx_by_key:
+        contexts = [dict(ctx_by_key.get(ik) or {}, image_key=ik) for ik in keys]
     from importlib import import_module
     ocr_mod = import_module("ocr_engine")
-    ocr_results = ocr_mod.ocr_batch(items, task_tid=task_tid)
-    return {ik: text for ik, text in zip(image_key_to_b64.keys(), ocr_results)}
+    ocr_results = ocr_mod.ocr_batch(items, task_tid=task_tid, contexts=contexts)
+    return {ik: text for ik, text in zip(keys, ocr_results)}
 
 
 def _extract_text_and_images_legacy(body_content):
@@ -1261,7 +1402,9 @@ def process_task(tid, task, filters, notify_ids=None, cfg=None):
     if channel_uuid:
         with _chat_file_lock("__ocr_global_minimax__") as ocr_acquired:
             if ocr_acquired:
-                _process_ocr_retry_outbox(channel_uuid, cfg, filters, tid, webhooks=webhooks, group_name=group_name)
+                _ocr_chat_id = normalized[0].get("chat_id") if normalized else None
+                _process_ocr_retry_outbox(channel_uuid, cfg, filters, tid, webhooks=webhooks,
+                                          group_name=group_name, chat_id=_ocr_chat_id)
             else:
                 print(f"[OCR][retry] global OCR lease busy, skip task={tid}")
 
@@ -1442,15 +1585,17 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             # 全部组装好后，再统一过 filter_content
             # ============================================================
             pre_ocr = task.get("pre_ocr")
+            ocr_enabled = task.get("ocr_enabled", True)
 
-            # 图片处理：OCR 或 pre_ocr 跳过
+            # 图片处理：OCR 或 跳过（频道级 ocr_enabled=False，或 pre_ocr 前缀不匹配）→ 直接存 [图片]
             img_ocr_results = {}  # {img_key: ocr_text}
-            skip_ocr = bool(pre_ocr and not raw_text_for_check.startswith(pre_ocr))
+            skip_ocr = (not ocr_enabled) or bool(pre_ocr and not raw_text_for_check.startswith(pre_ocr))
             ocr_retry_enabled = bool(image_keys and not skip_ocr)
 
             if image_keys:
                 if skip_ocr:
-                    print(f"[{tid}] Chat {chat_id} pre_ocr skip OCR for msg: {msg_id[:20]}...")
+                    reason = "ocr disabled for channel" if not ocr_enabled else "pre_ocr"
+                    print(f"[{tid}] Chat {chat_id} skip OCR ({reason}) for msg: {msg_id[:20]}...")
                 else:
                     print(f"[{tid}] Chat {chat_id} queued OCR async for msg: {msg_id[:20]} images={len(image_keys)}")
                 for ik in image_keys:
@@ -1567,9 +1712,17 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     **({"ocrStatus": "ocr_pending"} if ocr_retry_enabled else {}),
                 )
                 failed_ocr_entries = []
+                skipped_self_sufficient = 0
                 for ik in (image_keys if ocr_retry_enabled else []):
                     ocr_text = img_ocr_results.get(ik)
                     if not ocr_text or ocr_text == "[图片]":
+                        # Skip queueing when the text body already carries the
+                        # substantive info (URL/网盘/提取码/二维码).  OCR on
+                        # these "QR code" images never recovers anything, so
+                        # don't burn queue slots on them.
+                        if _text_self_sufficient(clean):
+                            skipped_self_sufficient += 1
+                            continue
                         failed_ocr_entries.append({
                             "feishuMsgId": msg_id,
                             "messageId": msg_id,
@@ -1578,6 +1731,8 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                             "createdAt": created_at_iso,
                             "attempts": 0,
                         })
+                if skipped_self_sufficient:
+                    print(f"[{tid}] Chat {chat_id} skipped {skipped_self_sufficient} image(s) (text self-sufficient): {msg_id[:20]}...")
                 _enqueue_ocr_retry_entries(task.get("channelUuid"), failed_ocr_entries)
                 if ingest_flush is not None:
                     ingest_flush()
