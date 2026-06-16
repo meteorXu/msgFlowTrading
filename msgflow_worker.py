@@ -54,6 +54,9 @@ _PROMO_ACCOUNT_RE = re.compile(
     re.IGNORECASE,
 )
 _PROMO_PRP_RE = re.compile(r"\bprp\d{4,}\b", re.IGNORECASE)
+# VX(微信)引流标记:只删 "VX："/"v信：" 这个标记本身(含全/半角冒号),
+# 保留前面的内容(前缀可能是有效信息,不做整行删除)。
+_PROMO_VX_RE = re.compile(r"(?i)(?:vx|v信)\s*[：:]")
 
 
 @contextmanager
@@ -798,6 +801,7 @@ def clean_text(content, kws=None, url_patterns=None, url_pattern_res=None):
     content = _OCR_NOISE_RE.sub("", content)
     content = _PROMO_ACCOUNT_RE.sub("", content)
     content = _PROMO_PRP_RE.sub("", content)
+    content = _PROMO_VX_RE.sub("", content)
 
     # 关键词过滤(支持正则,检测开头特征)
     # 按长度降序处理:长词优先,避免短词(如"小植物")先把长词
