@@ -457,37 +457,64 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
     import ocr_engine as _ocr_eng
     _NO_TEXT = getattr(_ocr_eng, "NO_TEXT", None)
 
+    # 补 OCR 的文本同样要过 clean_text(关键词/水印/URL/手机号过滤),与正常消息流一致。
+    # 否则 OCR 出来的引流水印(如 global_filters 里配置的词)不会被过滤就推卡/入库。
+    _kws = filters.get("keywords")
+    _url_patterns = filters.get("url_patterns", [])
+    _url_pattern_res = [
+        re.compile(r"https?://" + re.escape(pat) + r"[^\s]*")
+        for pat in _url_patterns
+    ] if _url_patterns else []
+
     successful_messages = {}
     successful_ocr_texts = {}
     still_pending = []
     no_text_count = 0
+    filtered_count = 0
     entry_by_key = {entry.get("imageKey"): entry for entry in batch if entry.get("imageKey")}
     for entry in batch:
         image_key = entry.get("imageKey")
-        text = retry_results.get(image_key)
-        if _NO_TEXT is not None and text == _NO_TEXT:
-            # 终态"无文字":确认图中无字,移出队列、不重试、不入正文
+        raw = retry_results.get(image_key)
+
+        # 终态"无文字":确认图中无字,移出队列、不重试、不入正文
+        if _NO_TEXT is not None and raw == _NO_TEXT:
             no_text_count += 1
             _update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
             print(f"[OCR][retry] DROP no_text channel={group_name} channel_uuid={channel_uuid} "
                   f"msg={str(entry.get('feishuMsgId'))[:24]} image_key={image_key} "
                   f"attempts={entry.get('attempts')}")
-        elif text and text != "[图片]":
-            msg_id = entry.get("feishuMsgId")
-            payload = successful_messages.setdefault(msg_id, {
-                "feishuMsgId": msg_id,
-                "content": entry.get("content") or "[图片]",
-                "createdAt": entry.get("createdAt") or datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "images": [],
-            })
-            payload["images"].append(_image_ingest_entry(image_key, text))
-            successful_ocr_texts.setdefault(msg_id, []).append(text)
-        else:
+            continue
+
+        # OCR 失败(None)或占位 → 重试
+        if not raw or raw == "[图片]":
             entry["attempts"] = int(entry.get("attempts") or 0) + 1
             _update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_failed", ocrAttempts=entry["attempts"])
             still_pending.append(entry)
-    if no_text_count:
-        print(f"[OCR][retry] {no_text_count} image(s) confirmed no-text, dropped from queue")
+            continue
+
+        # 有 OCR 原文 → 过 clean_text(关键词/水印/URL/手机号),与正常消息流一致
+        cleaned = clean_text(raw, kws=_kws, url_patterns=_url_patterns,
+                             url_pattern_res=_url_pattern_res)
+        if not cleaned:
+            # 清洗后全空(纯引流水印)→ 终态丢弃,不重试不入库
+            filtered_count += 1
+            _update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
+            print(f"[OCR][retry] DROP filtered_empty channel={group_name} "
+                  f"msg={str(entry.get('feishuMsgId'))[:24]} image_key={image_key} "
+                  f"(OCR 原文清洗后全为噪声)")
+            continue
+
+        msg_id = entry.get("feishuMsgId")
+        payload = successful_messages.setdefault(msg_id, {
+            "feishuMsgId": msg_id,
+            "content": entry.get("content") or "[图片]",
+            "createdAt": entry.get("createdAt") or datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "images": [],
+        })
+        payload["images"].append(_image_ingest_entry(image_key, cleaned))
+        successful_ocr_texts.setdefault(msg_id, []).append(cleaned)
+    if no_text_count or filtered_count:
+        print(f"[OCR][retry] dropped no_text={no_text_count} filtered_empty={filtered_count} from queue")
 
     ingest_messages = []
     for payload in successful_messages.values():
@@ -773,11 +800,11 @@ def clean_text(content, kws=None, url_patterns=None, url_pattern_res=None):
     content = _PROMO_PRP_RE.sub("", content)
 
     # 关键词过滤(支持正则,检测开头特征)
+    # 按长度降序处理:长词优先,避免短词(如"小植物")先把长词
+    # (如"非小植物群随机出坑票跌停")中间挖空,导致长词再也匹配不上而漏过滤。
     if kws:
-        for k in kws:
-            if not isinstance(k, str):
-                continue
-            if isinstance(k, str) and k.startswith("regex:"):
+        for k in sorted((k for k in kws if isinstance(k, str)), key=len, reverse=True):
+            if k.startswith("regex:"):
                 try:
                     content = re.sub(k[len("regex:"):], "", content)
                 except re.error:
