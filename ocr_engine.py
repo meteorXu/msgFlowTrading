@@ -62,35 +62,99 @@ OCR_SF_TOKEN_RESERVE = int(os.environ.get("OCR_SF_TOKEN_RESERVE", "2500"))  # �
 OCR_SF_RATE_MAX_WAIT = int(os.environ.get("OCR_SF_RATE_MAX_WAIT", "20"))    # 等待上限,超过则放行(交给 429 熔断兜底)
 
 
+_SF_RATE_FILE = STATE_DIR / "sf_rate_window.json"
+_SF_RATE_LOCK_FILE = STATE_DIR / "sf_rate_window.lock"
+_SF_LOCK_STALE_SEC = 5
+
+
 class _SlidingRateLimiter:
-    """60s 滑动窗口,同时约束请求数(RPM)与 token 数(TPM)。"""
+    """跨进程 60s 滑动窗口,同时约束请求数(RPM)与 token 数(TPM)。
+
+    放开全局 OCR 租约后,多个 worker 子进程会并行 OCR,所以限流状态必须持久化到文件
+    (而非进程内),才能"统一控速"。用一个 lock 文件做读改写互斥;fail-open:抢不到锁
+    或文件异常时直接放行,绝不卡住流水线(过冲由 429 熔断兜底)。
+    """
 
     def __init__(self):
-        self._events = []  # 每项 [ts, tokens];tokens 可被 reconcile 改写为实际值
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()   # 进程内线程间的轻量互斥(减少文件锁争用)
+        self._counter = 0
 
-    def _trim(self, now):
-        cutoff = now - 60
-        self._events = [e for e in self._events if e[0] >= cutoff]
+    def _next_rid(self):
+        with self._lock:
+            self._counter += 1
+            return f"{os.getpid()}-{threading.get_ident()}-{self._counter}"
+
+    def _flock(self):
+        start = _time.time()
+        while _time.time() - start < 3:
+            try:
+                fd = os.open(str(_SF_RATE_LOCK_FILE), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.close(fd)
+                return True
+            except FileExistsError:
+                try:
+                    if _time.time() - os.path.getmtime(_SF_RATE_LOCK_FILE) > _SF_LOCK_STALE_SEC:
+                        os.unlink(_SF_RATE_LOCK_FILE)
+                        continue
+                except OSError:
+                    pass
+                _time.sleep(0.01)
+        return False
+
+    def _funlock(self):
+        try:
+            os.unlink(_SF_RATE_LOCK_FILE)
+        except OSError:
+            pass
+
+    def _read(self, now):
+        try:
+            return [e for e in json.loads(_SF_RATE_FILE.read_text(encoding="utf-8")) if now - e[0] <= 60]
+        except Exception:
+            return []
+
+    def _write(self, window):
+        tmp = _SF_RATE_FILE.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp.write_text(json.dumps(window), encoding="utf-8")
+            tmp.replace(_SF_RATE_FILE)
+        except Exception:
+            pass
 
     def acquire(self, reserve):
+        rid = self._next_rid()
         start = _time.time()
         while True:
-            with self._lock:
-                now = _time.time()
-                self._trim(now)
-                reqs = len(self._events)
-                toks = sum(e[1] for e in self._events)
-                if (reqs < OCR_SF_RPM_LIMIT and toks + reserve <= OCR_SF_TPM_LIMIT) \
-                        or (now - start) >= OCR_SF_RATE_MAX_WAIT:
-                    handle = [now, reserve]
-                    self._events.append(handle)
-                    return handle, now - start
-            _time.sleep(0.2)
+            if self._flock():
+                try:
+                    now = _time.time()
+                    window = self._read(now)
+                    reqs = len(window)
+                    toks = sum(e[1] for e in window)
+                    if (reqs < OCR_SF_RPM_LIMIT and toks + reserve <= OCR_SF_TPM_LIMIT) \
+                            or (now - start) >= OCR_SF_RATE_MAX_WAIT:
+                        window.append([now, reserve, rid])
+                        self._write(window)
+                        return rid, now - start
+                finally:
+                    self._funlock()
+            elif (_time.time() - start) >= OCR_SF_RATE_MAX_WAIT:
+                return rid, _time.time() - start  # fail-open
+            _time.sleep(0.15)
 
-    def reconcile(self, handle, actual_tokens):
-        with self._lock:
-            handle[1] = max(0, int(actual_tokens or 0))
+    def reconcile(self, rid, actual_tokens):
+        if not self._flock():
+            return
+        try:
+            now = _time.time()
+            window = self._read(now)
+            for e in window:
+                if len(e) > 2 and e[2] == rid:
+                    e[1] = max(0, int(actual_tokens or 0))
+                    break
+            self._write(window)
+        finally:
+            self._funlock()
 
 
 _sf_rate_limiter = _SlidingRateLimiter()

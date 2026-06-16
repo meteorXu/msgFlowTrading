@@ -1431,13 +1431,15 @@ def process_task(tid, task, filters, notify_ids=None, cfg=None):
     if channel_uuid and ingest_queue:
         ingest_flush(force=True)
     if channel_uuid:
-        with _chat_file_lock("__ocr_global_minimax__") as ocr_acquired:
+        # 改为 per-channel 锁(不再全局串行):不同频道可并行 OCR,同一频道仍互斥避免重复处理。
+        # 全局速率由 ocr_engine 的跨进程限流器(RPM/TPM)统一控制,不再靠全局租约卡并发。
+        with _chat_file_lock(f"ocr_{channel_uuid}") as ocr_acquired:
             if ocr_acquired:
                 _ocr_chat_id = normalized[0].get("chat_id") if normalized else None
                 _process_ocr_retry_outbox(channel_uuid, cfg, filters, tid, webhooks=webhooks,
                                           group_name=group_name, chat_id=_ocr_chat_id)
             else:
-                print(f"[OCR][retry] global OCR lease busy, skip task={tid}")
+                print(f"[OCR][retry] channel OCR busy, skip channel={channel_uuid}")
 
 
 def _process_one_chat(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name=None, notify_ids=None, ingest_queue=None, ingest_flush=None):
