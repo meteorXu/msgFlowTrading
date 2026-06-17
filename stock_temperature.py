@@ -20,6 +20,63 @@ _HTTP.mount("http://", requests.adapters.HTTPAdapter(pool_connections=8, pool_ma
 _HTTP.mount("https://", requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=16))
 
 
+def score01(value, min_value, max_value):
+    if max_value <= min_value:
+        return 0
+    return max(0, min(1, (value - min_value) / (max_value - min_value)))
+
+
+def average(values):
+    return sum(values) / len(values) if values else None
+
+
+def median(values):
+    if not values:
+        return None
+    sorted_values = sorted(values)
+    mid = len(sorted_values) // 2
+    if len(sorted_values) % 2 == 0:
+        return (sorted_values[mid - 1] + sorted_values[mid]) / 2
+    return sorted_values[mid]
+
+
+def compute_market_temperature(*, up_count, down_count, flat_count, changes, limit_up_non_st,
+                               limit_down_non_st, strong_up_count, strong_down_count,
+                               seal_rate=None, fail_rate=None):
+    total = up_count + down_count + flat_count
+    up_ratio = up_count / total if total > 0 else 0.5
+    market_median = median(changes)
+    average_change = average(changes)
+    strong_balance = ((strong_up_count - strong_down_count) / total) if total > 0 else 0
+    breadth_score = score01(up_ratio, 0.25, 0.65)
+    median_score = 0.5 if market_median is None else score01(market_median, -2.5, 2.5)
+    average_score = 0.5 if average_change is None else score01(average_change, -2, 2)
+    strong_spread_score = score01(strong_balance, -0.08, 0.08)
+    downside_pressure_score = 1 - score01(limit_down_non_st, 0, 60)
+    short_term_score = round((
+        score01(limit_up_non_st, 5, 100) * 0.35 +
+        (0.5 if seal_rate is None else score01(seal_rate, 40, 85)) * 0.35 +
+        (0.5 if fail_rate is None else (1 - score01(fail_rate, 15, 55))) * 0.2 +
+        (1 - score01(limit_down_non_st, 0, 60)) * 0.1
+    ) * 100, 1)
+    components = [
+        (breadth_score, 34),
+        (median_score, 30),
+        (average_score, 12),
+        (strong_spread_score, 12),
+        (downside_pressure_score, 8),
+        (short_term_score / 100, 4),
+    ]
+    total_weight = sum(weight for _, weight in components)
+    temperature = round(sum(score * weight for score, weight in components) / total_weight * 100, 1)
+    return {
+        "temperature": temperature,
+        "marketMedian": round(market_median, 1) if market_median is not None else None,
+        "averageChangePercent": round(average_change, 1) if average_change is not None else None,
+        "shortTermScore": short_term_score,
+    }
+
+
 def load_config():
     """加载配置文件"""
     try:
@@ -68,9 +125,10 @@ def get_stock_temperature_sina():
             print("[WARN] No data from Sina API")
             return None
 
-        up_count = sum(1 for s in all_stocks if float(s.get("changepercent", 0)) > 0)
-        down_count = sum(1 for s in all_stocks if float(s.get("changepercent", 0)) < 0)
-        flat_count = sum(1 for s in all_stocks if float(s.get("changepercent", 0)) == 0)
+        changes = [float(s.get("changepercent", 0)) for s in all_stocks]
+        up_count = sum(1 for pct_value in changes if pct_value > 0)
+        down_count = sum(1 for pct_value in changes if pct_value < 0)
+        flat_count = sum(1 for pct_value in changes if pct_value == 0)
 
         # 各区间统计
         pct = lambda s: float(s.get("changepercent", 0))
@@ -112,12 +170,26 @@ def get_stock_temperature_sina():
         limit_up_non_st = sum(1 for s in all_stocks if pct(s) >= 9.5 and not is_st(s.get("name", "")))
         limit_down = sum(1 for s in all_stocks if pct(s) <= -9.5)
         limit_down_non_st = sum(1 for s in all_stocks if pct(s) <= -9.5 and not is_st(s.get("name", "")))
+        touched_limit_up = limit_up
+        failed_limit_up = 0
+        board_attempts = limit_up_non_st + failed_limit_up
+        seal_rate = round(limit_up_non_st / board_attempts * 100, 1) if board_attempts > 0 else None
+        fail_rate = round(failed_limit_up / board_attempts * 100, 1) if board_attempts > 0 else None
 
         total = len(all_stocks)
-
-        # temperature = up% (0-100), 50=neutral
-        temperature = (up_count / total * 100) if total > 0 else 50
-        temperature = round(temperature, 1)
+        computed = compute_market_temperature(
+            up_count=up_count,
+            down_count=down_count,
+            flat_count=flat_count,
+            changes=changes,
+            limit_up_non_st=limit_up_non_st,
+            limit_down_non_st=limit_down_non_st,
+            strong_up_count=bucket_ge5,
+            strong_down_count=bucket_le_neg5,
+            seal_rate=seal_rate,
+            fail_rate=fail_rate,
+        )
+        temperature = computed["temperature"]
         change_pct = 0  # Sina doesn't give index pct, use 0
 
         print(f"[INFO] Market data (Sina): up={up_count}, down={down_count}, flat={flat_count}, limit_up={limit_up}, limit_up_non_st={limit_up_non_st}, limit_down={limit_down}, limit_down_non_st={limit_down_non_st}, temp={temperature}")
@@ -128,6 +200,11 @@ def get_stock_temperature_sina():
             "flatCount": flat_count,
             "temperature": temperature,
             "changePercent": change_pct,
+            "marketMedian": computed["marketMedian"],
+            "averageChangePercent": computed["averageChangePercent"],
+            "strongUpCount": bucket_ge5,
+            "strongDownCount": bucket_le_neg5,
+            "shortTermScore": computed["shortTermScore"],
             "source": "sina",
             "buckets": {
                 "ge10": bucket_ge10,
@@ -163,6 +240,10 @@ def get_stock_temperature_sina():
             "limitUpNonST": limit_up_non_st,
             "limitDown": limit_down,
             "limitDownNonST": limit_down_non_st,
+            "touchedLimitUp": touched_limit_up,
+            "failedLimitUp": failed_limit_up,
+            "sealRate": seal_rate,
+            "failRate": fail_rate,
             "timestamp": datetime.now().astimezone().isoformat(),
         }
 
