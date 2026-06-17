@@ -596,6 +596,12 @@ def _is_minimax_quota_error(exc):
     )
 
 
+def _is_minimax_sensitive_error(exc):
+    """1026 input image sensitive:内容被判敏感、永久拒绝,重试无用 → 应终态丢弃。"""
+    msg = str(exc).lower()
+    return "business status 1026" in msg or "sensitive" in msg
+
+
 # MiniMax 额度按 5h 滚动窗口 + 日切恢复。我们不盲目暂停满 5h,而是按 reset 时间或
 # 周期性探测;并把暂停时长夹到"下一个日切"以内,保证日切后立即重试。
 OCR_MINIMAX_QUOTA_PROBE_SEC = int(os.environ.get("OCR_MINIMAX_QUOTA_PROBE_SEC", "900"))   # 默认 15min 探测
@@ -1172,6 +1178,15 @@ def _ocr_one(args, task_tid=None, ctx=None):
             text = _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid)
     except Exception as exc:
         latency_ms = int((_time.perf_counter() - t0) * 1000)
+        # 敏感图(1026):永久拒绝,重试无用 → 终态丢弃,避免无限循环
+        if _is_minimax_sensitive_error(exc):
+            _ocr_event(base_event(stage="fallback", provider="minimax", model=model,
+                                  prompt_version=PROMPT_VERSION_MINIMAX, latency_ms=latency_ms,
+                                  status="no_text", error_code=str(exc)[:200],
+                                  fallback_reason=fallback_reason, drop_reason="minimax_sensitive"))
+            _ocr_log(f"{msg_tag} DROP no_text reason=minimax_sensitive channel={channel_name} "
+                     f"image_key={image_key}: {exc}", "WARN", task_tid)
+            return (message_id, NO_TEXT)
         status = "error"
         if _is_invalid_minimax_key_error(exc):
             _disable_minimax(str(exc)); status = "key_invalid"
