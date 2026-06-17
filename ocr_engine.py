@@ -31,6 +31,11 @@ from pathlib import Path
 
 import requests
 
+try:
+    import wm_remove as _wm  # OpenCV 去红水印(仅小聊天图;缺 cv2 时下方自动降级)
+except Exception:
+    _wm = None
+
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
@@ -1055,6 +1060,19 @@ def _ocr_one(args, task_tid=None, ctx=None):
             fallback_reason = f"siliconflow_paused:{sf_pause}s"
         else:
             model = _get_siliconflow_ocr_model()
+            # 去红水印:仅"小聊天图"(红=水印盖文字);大图/无红/缺 cv2 自动跳过,返回原图。
+            b64_for_paddle = b64_data
+            wm = {}
+            if _wm is not None:
+                try:
+                    _cleaned_img, wm = _wm.remove_red_watermark(
+                        base64.b64decode(b64_data, validate=False), image_key=image_key)
+                    if wm.get("applied"):
+                        b64_for_paddle = base64.b64encode(_cleaned_img).decode("ascii")
+                except Exception as _wexc:
+                    wm = {"applied": False, "reason": f"wm_error:{type(_wexc).__name__}"}
+            wm_fields = {"wm_applied": wm.get("applied"), "wm_red_ratio": wm.get("red_ratio"),
+                         "wm_ms": wm.get("elapsed_ms"), "wm_reason": wm.get("reason")} if wm else {}
             # 客户端限流:撞 RPM/TPM 前主动等待
             rl_handle, rl_waited = _sf_rate_limiter.acquire(OCR_SF_TOKEN_RESERVE)
             if rl_waited > 0.5:
@@ -1064,7 +1082,7 @@ def _ocr_one(args, task_tid=None, ctx=None):
             try:
                 try:
                     with _paddle_semaphore:
-                        text, finish_reason, sf_tokens = _call_siliconflow_ocr(b64_data, model, OCR_PRIMARY_TIMEOUT_SEC)
+                        text, finish_reason, sf_tokens = _call_siliconflow_ocr(b64_for_paddle, model, OCR_PRIMARY_TIMEOUT_SEC)
                 finally:
                     _sf_rate_limiter.reconcile(rl_handle, sf_tokens)
                 latency_ms = int((_time.perf_counter() - t0) * 1000)
@@ -1077,7 +1095,7 @@ def _ocr_one(args, task_tid=None, ctx=None):
                                           prompt_version=PROMPT_VERSION_SILICONFLOW,
                                           latency_ms=latency_ms, status="success", verdict=verdict,
                                           finish_reason=finish_reason, output_len=len(cleaned),
-                                          text_preview=cleaned[:200]))
+                                          text_preview=cleaned[:200], **wm_fields))
                     _ocr_log(f"{msg_tag} success provider=siliconflow model={model} "
                              f"len={len(cleaned)} time={latency_ms}ms", task_tid=task_tid)
                     return (message_id, cleaned)
@@ -1089,7 +1107,7 @@ def _ocr_one(args, task_tid=None, ctx=None):
                         stage="primary", provider="siliconflow", model=model,
                         prompt_version=PROMPT_VERSION_SILICONFLOW, latency_ms=latency_ms,
                         status="no_text", verdict=verdict, finish_reason=finish_reason,
-                        output_len=0, drop_reason="paddle_empty_no_fallback"))
+                        output_len=0, drop_reason="paddle_empty_no_fallback", **wm_fields))
                     _ocr_log(
                         f"{msg_tag} DROP no_text reason=paddle_empty_no_fallback "
                         f"channel={channel_name} channel_uuid={ctx.get('channel_uuid')} "
@@ -1101,7 +1119,7 @@ def _ocr_one(args, task_tid=None, ctx=None):
                                       prompt_version=PROMPT_VERSION_SILICONFLOW,
                                       latency_ms=latency_ms, status="reject", verdict=verdict,
                                       finish_reason=finish_reason, fallback_reason=fallback_reason,
-                                      output_len=len(cleaned), text_preview=cleaned[:200]))
+                                      output_len=len(cleaned), text_preview=cleaned[:200], **wm_fields))
                 _ocr_log(f"{msg_tag} primary reject ({fallback_reason}) provider=siliconflow "
                          f"time={latency_ms}ms -> fallback", "WARN", task_tid)
             except requests.exceptions.Timeout:
@@ -1109,7 +1127,7 @@ def _ocr_one(args, task_tid=None, ctx=None):
                 fallback_reason = f"timeout>{OCR_PRIMARY_TIMEOUT_SEC}s"
                 _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
                                       prompt_version=PROMPT_VERSION_SILICONFLOW, latency_ms=latency_ms,
-                                      status="timeout", fallback_reason=fallback_reason))
+                                      status="timeout", fallback_reason=fallback_reason, **wm_fields))
                 _ocr_log(f"{msg_tag} primary TIMEOUT>{OCR_PRIMARY_TIMEOUT_SEC}s -> fallback",
                          "WARN", task_tid)
             except Exception as exc:
@@ -1120,7 +1138,7 @@ def _ocr_one(args, task_tid=None, ctx=None):
                 _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
                                       prompt_version=PROMPT_VERSION_SILICONFLOW, latency_ms=latency_ms,
                                       status="error", error_code=str(exc)[:200],
-                                      fallback_reason=fallback_reason))
+                                      fallback_reason=fallback_reason, **wm_fields))
                 _ocr_log(f"{msg_tag} primary error {type(exc).__name__}: {exc} -> fallback",
                          "ERROR", task_tid)
     elif not sf_available and attempts == 0:

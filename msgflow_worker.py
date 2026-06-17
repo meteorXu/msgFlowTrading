@@ -53,7 +53,14 @@ _PROMO_ACCOUNT_RE = re.compile(
     r"(?:加|添加|联系)\s*(?:微信|vx|v信|VX|V信)\s*[：:]?\s*[A-Za-z0-9_-]{4,}",
     re.IGNORECASE,
 )
-_PROMO_PRP_RE = re.compile(r"\bprp\d{4,}\b", re.IGNORECASE)
+# prp 引流号:prp / prp78 / prp787 / prp7878 全杀(含光秃秃的 prp)。prp 在本场景不会是正文。
+_PROMO_PRP_RE = re.compile(r"prp\d*", re.IGNORECASE)
+# "X物微信"水印:OCR 把"小植物"识花成 植物/物/宠物/木条… 但"物微信"核心稳定;锚定该核心,
+# 不吃前面的重要内容(如"买入002345"),连带可选冒号一起删。
+_PROMO_PLANT_RE = re.compile(r"[小植]{0,2}物微信\s*[：:]?")
+# 通用"微信：号"引流标记:删"微信+冒号"及冒号后【紧邻无空格】的号(微信号各种组合)。
+# 不吃冒号前内容(保住"赛道杰"/"买入002345"),也不吃冒号后【有空格】的合法内容(如"微信: VC")。
+_PROMO_WX_RE = re.compile(r"微信\s*[：:][A-Za-z0-9]*")
 # VX(微信)引流标记:只删 "VX："/"v信：" 这个标记本身(含全/半角冒号),
 # 保留前面的内容(前缀可能是有效信息,不做整行删除)。
 _PROMO_VX_RE = re.compile(r"(?i)(?:vx|v信)\s*[：:]")
@@ -530,7 +537,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
             print(f"[OCR][retry] updated {len(ingest_messages)} message(s) in msgflowweb")
             for msg in ingest_messages:
                 _update_message_state(channel_uuid, msg.get("feishuMsgId"), ocrStatus="ocr_success")
-            if webhooks:
+            if webhooks and _webhook_allowed(group_name):
                 for msg in ingest_messages:
                     msg_id = msg.get("feishuMsgId")
                     texts = [
@@ -722,6 +729,16 @@ def _is_transient_lark_network_error(result):
     )
 
 
+# webhook 推送白名单:仅这些频道继续推 webhook;其余群已迁移到 www.msgflow.vip,发完告别语即停推。
+# 用代码白名单(而非改 sync_config,后者会被 web 自动同步覆盖)。
+WEBHOOK_WHITELIST = ("复盘哥", "私募机构圈")
+
+
+def _webhook_allowed(group_name):
+    gn = group_name or ""
+    return any(w in gn for w in WEBHOOK_WHITELIST)
+
+
 def _send_card(text, time_str, webhooks, tid, group_name, header_label=None, skip_time_head=False, _retry=2):
     """Send card to webhook, returns True if all succeeded.
     header_label: source group name for multi-chat_id scenarios.
@@ -802,6 +819,8 @@ def clean_text(content, kws=None, url_patterns=None, url_pattern_res=None):
     content = _PROMO_ACCOUNT_RE.sub("", content)
     content = _PROMO_PRP_RE.sub("", content)
     content = _PROMO_VX_RE.sub("", content)
+    content = _PROMO_PLANT_RE.sub("", content)
+    content = _PROMO_WX_RE.sub("", content)
 
     # 关键词过滤(支持正则,检测开头特征)
     # 按长度降序处理:长词优先,避免短词(如"小植物")先把长词
@@ -1776,7 +1795,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                 # 判断文本是否已含时间格式（避免重复加时间 head）
                 # 匹配纯时间格式如 2026-05-29 15:24:42 或 2026-05-29 15:24
                 skip_time_head = bool(_TIME_HEAD_RE.search(para))
-                if webhooks:
+                if webhooks and _webhook_allowed(group_name):
                     ok = _send_card(para, ymd_hms, webhooks, tid, group_name, header_label=header_label, skip_time_head=skip_time_head)
                     if not ok:
                         print(f"[{tid}] __PUSH_FAIL__")
