@@ -164,10 +164,14 @@ def _refresh_tasks_from_msgflowweb(cfg):
         print("[msgflowtrading] skip web channel refresh: msgflowweb base/token missing")
         return False
 
+    disable_zero_subscriber_ocr = bool(cfg.pop("_disable_zero_subscriber_ocr_sync", False))
+
     try:
+        params = {"disableZeroSubscriberOcr": "1"} if disable_zero_subscriber_ocr else None
         resp = requests.get(
             f"{base_url}/api/internal/channels",
             headers={"Authorization": f"Bearer {token}"},
+            params=params,
             timeout=(8, 20),
         )
         if resp.status_code != 200:
@@ -184,6 +188,7 @@ def _refresh_tasks_from_msgflowweb(cfg):
     changed = False
     added = 0
     updated = 0
+    auto_disabled = 0
 
     for channel in channels:
         channel_id = channel.get("id")
@@ -203,6 +208,7 @@ def _refresh_tasks_from_msgflowweb(cfg):
                 "interval_windows": [],
                 "enable": True,
                 "fail_count": 0,
+                "ocr_enabled": bool(channel.get("ocrEnabled", True)),
             }
             tasks.append(task)
             by_uuid[channel_id] = task
@@ -233,15 +239,28 @@ def _refresh_tasks_from_msgflowweb(cfg):
         if "fail_count" not in task:
             task["fail_count"] = 0
             task_changed = True
+        # Server is the source of truth for the OCR toggle; always reconcile.
+        ocr_enabled = bool(channel.get("ocrEnabled", True))
+        if task.get("ocr_enabled") != ocr_enabled:
+            task["ocr_enabled"] = ocr_enabled
+            task_changed = True
+        if not ocr_enabled and int(channel.get("subscriberCount") or 0) <= 0:
+            auto_disabled += 1
         if task_changed:
             changed = True
             updated += 1
 
     if changed:
         _save_config(cfg)
-        print(f"[msgflowtrading] refreshed channels from web: added={added}, updated={updated}")
+        print(
+            "[msgflowtrading] refreshed channels from web: "
+            f"added={added}, updated={updated}, zero_subscriber_ocr_disabled={auto_disabled}"
+        )
     else:
-        print("[msgflowtrading] web channel refresh: no changes")
+        print(
+            "[msgflowtrading] web channel refresh: no changes"
+            f" (zero_subscriber_ocr_disabled={auto_disabled})"
+        )
     return changed
 
 def run_worker(tid, group_name, task):
@@ -401,7 +420,15 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--refresh-channels":
         with open(CONFIG_FILE, encoding="utf-8-sig") as f:
             cfg = json.load(f)
+        cfg["_disable_zero_subscriber_ocr_sync"] = True
         _refresh_tasks_from_msgflowweb(cfg)
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "--cleanup-zombies":
+        # Drop attempts>=100 OCR entries from all channel outboxes.
+        # Intended for the daily reset program; cheap to run elsewhere too.
+        from msgflow_worker import _cleanup_zombie_ocr_outboxes
+        _cleanup_zombie_ocr_outboxes()
         return
 
     interval = None

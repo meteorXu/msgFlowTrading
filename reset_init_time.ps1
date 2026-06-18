@@ -12,6 +12,14 @@ if (Test-Path -LiteralPath $tradingScript) {
     if ($LASTEXITCODE -ne 0) {
         throw "refresh channels failed: exit=$LASTEXITCODE"
     }
+
+    # Drop attempts>=100 OCR zombies from all outbox files.  Zombies
+    # accumulate when a task never wins the global OCR lease; daily cleanup
+    # here is sufficient (each zombie costs ~2 days to reach attempts=100).
+    & $pythonExe $tradingScript --cleanup-zombies
+    if ($LASTEXITCODE -ne 0) {
+        throw "ocr zombie cleanup failed: exit=$LASTEXITCODE"
+    }
 }
 
 $json = Get-Content $configPath -Raw -Encoding UTF8
