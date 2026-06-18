@@ -260,7 +260,7 @@ def _update_message_state(channel_uuid, feishu_msg_id, **fields):
         tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         tmp.replace(path)
     except Exception as exc:
-        print(f"[STATE] update failed channel={channel_uuid} msg={str(feishu_msg_id)[:20]}: {exc}")
+        print(f"[STATE] update failed channel={channel_uuid} msg={feishu_msg_id}: {exc}")
 
 
 def _ocr_retry_outbox_path(channel_uuid):
@@ -563,9 +563,9 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
                         ocrWebhookBackfillPushed=bool(sent),
                     )
                     if sent:
-                        print(f"[OCR][retry] webhook backfill pushed msg={str(msg_id)[:20]}...")
+                        print(f"[OCR][retry] webhook backfill pushed msg={msg_id}...")
                     else:
-                        print(f"[OCR][retry] webhook backfill failed msg={str(msg_id)[:20]}...")
+                        print(f"[OCR][retry] webhook backfill failed msg={msg_id}...")
         else:
             for msg in ingest_messages:
                 try:
@@ -1343,7 +1343,7 @@ def extract_text_and_images(body_content):
     if not body_content:
         return [], [], []
     try:
-        obj = json.loads(body_content)
+        obj = body_content if isinstance(body_content, (dict, list)) else json.loads(body_content)
     except Exception:
         links = []
         seen_link_urls = set()
@@ -1355,6 +1355,10 @@ def extract_text_and_images(body_content):
     image_keys = []
     links = []
     seen_link_urls = set()
+    if isinstance(obj, dict):
+        plain_text = obj.get("text")
+        if isinstance(plain_text, str) and plain_text:
+            text_parts.append(plain_text)
     _extract_rich_parts(obj.get("content", obj), text_parts, image_keys, set(), links, seen_link_urls)
     for part in text_parts:
         for url in extract_urls(part):
@@ -1620,12 +1624,13 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             ymd_hms = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(ct[:10]))) if ct.isdigit() and len(ct) >= 13 else "??:??"
             channel_uuid = task.get("channelUuid")
             _update_message_state(channel_uuid, msg_id, fetched=True, fetchedAt=ymd_hms)
-            print(f"[{tid}] __FETCHED__ msg={msg_id[:20]}")
+            print(f"[{tid}] __FETCHED__ msg={msg_id}")
 
             body_content = item.get("body", {}).get("content", "")
+            msg_type = item.get("msg_type", "")
             text_parts, image_keys, raw_links = extract_text_and_images(body_content)
             if raw_links:
-                print(f"[{tid}] Chat {chat_id} raw links detected msg={msg_id[:20]} count={len(raw_links)}")
+                print(f"[{tid}] Chat {chat_id} raw links detected msg={msg_id} count={len(raw_links)}")
 
             # 多 chat_id 时用 chat_group_name 作为卡片头部标签,单一 chat_id 不显示
             # ============================================================
@@ -1645,9 +1650,9 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
 
             if image_keys:
                 if skip_ocr:
-                    print(f"[{tid}] Chat {chat_id} skip OCR (ocr disabled for channel) for msg: {msg_id[:20]}...")
+                    print(f"[{tid}] Chat {chat_id} skip OCR (ocr disabled for channel) for msg: {msg_id}...")
                 else:
-                    print(f"[{tid}] Chat {chat_id} queued OCR async for msg: {msg_id[:20]} images={len(image_keys)}")
+                    print(f"[{tid}] Chat {chat_id} queued OCR async for msg: {msg_id} images={len(image_keys)}")
                 for ik in image_keys:
                     img_ocr_results[ik] = None if ocr_retry_enabled else "[图片]"
 
@@ -1675,7 +1680,8 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
 
             # 没有文字也没有有效 OCR 结果 → 跳过（不可能正常消息）
             if not final_text:
-                print(f"[{tid}] Chat {chat_id} empty message, skipping: {msg_id[:20]}...")
+                body_preview = body_content.replace("\n", "\\n")[:240] if isinstance(body_content, str) else repr(body_content)[:240]
+                print(f"[{tid}] Chat {chat_id} empty message, skipping: msg={msg_id} type={msg_type} body={body_preview!r}")
                 if msg_id:
                     _write_cursor(cur, msg_id, ct)
                 continue
@@ -1691,7 +1697,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                 else:
                     matched = final_text.startswith(filter_content)
                 if not matched:
-                    print(f"[{tid}] Chat {chat_id} filter_content not matched, discarding: {msg_id[:20]} raw={final_text[:60]!r}")
+                    print(f"[{tid}] Chat {chat_id} filter_content not matched, discarding: msg={msg_id} raw={final_text[:60]!r}")
                     if msg_id:
                         _write_cursor(cur, msg_id, ct)
                     continue
@@ -1706,7 +1712,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
 
             # 清理后文本变空（只剩被过滤的 URL 等）→ 丢弃整条消息
             if not clean:
-                print(f"[{tid}] Chat {chat_id} cleaned text empty (filtered URL only), discarding: {msg_id[:20]}...")
+                print(f"[{tid}] Chat {chat_id} cleaned text empty (filtered URL only), discarding: msg={msg_id}...")
                 if msg_id:
                     _write_cursor(cur, msg_id, ct)
                 continue
@@ -1727,7 +1733,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                 _append_link(url, ingest_links, ingest_link_seen, source="clean_text")
             if ingest_links:
                 print(
-                    f"[{tid}] Chat {chat_id} ingest links msg={msg_id[:20]} "
+                    f"[{tid}] Chat {chat_id} ingest links msg={msg_id} "
                     f"raw={len(raw_links)} clean={len(urls_in_clean)} total={len(ingest_links)}"
                 )
 
@@ -1782,7 +1788,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                             "attempts": 0,
                         })
                 if skipped_self_sufficient:
-                    print(f"[{tid}] Chat {chat_id} skipped {skipped_self_sufficient} image(s) (text self-sufficient): {msg_id[:20]}...")
+                    print(f"[{tid}] Chat {chat_id} skipped {skipped_self_sufficient} image(s) (text self-sufficient): {msg_id}...")
                 _enqueue_ocr_retry_entries(task.get("channelUuid"), failed_ocr_entries)
                 if ingest_flush is not None:
                     ingest_flush()
@@ -1798,14 +1804,14 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     if not ok:
                         print(f"[{tid}] __PUSH_FAIL__")
                         _update_message_state(task.get("channelUuid"), msg_id, pushed=False)
-                        send_notify(f"❌ Task {tid} Webhook Fail\n\n{group_name}\nmsg_id={msg_id[:30]}...", notify_ids=notify_ids)
+                        send_notify(f"❌ Task {tid} Webhook Fail\n\n{group_name}\nmsg_id={msg_id}", notify_ids=notify_ids)
                     else:
                         print(f"[{tid}] __PUSH_OK__")
                         _update_message_state(task.get("channelUuid"), msg_id, pushed=True)
                 else:
                     print(f"[{tid}] __PUSH_SKIP__ no webhook configured")
                 count += 1
-                print(f"[{tid}] Chat {chat_id} sent card: {msg_id[:20]}...")
+                print(f"[{tid}] Chat {chat_id} sent card: {msg_id}...")
 
             # 每条消息处理完成后写入 cursor
             if msg_id:
