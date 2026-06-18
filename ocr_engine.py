@@ -30,6 +30,13 @@ import traceback
 from pathlib import Path
 
 import requests
+from ocr_logging import (
+    get_llm_count_today as _get_llm_count_today,
+    increment_llm_count as _increment_llm_count,
+    llm_log as _llm_log,
+    ocr_event as _ocr_event,
+    ocr_log as _ocr_log,
+)
 
 try:
     import wm_remove as _wm  # OpenCV 去红水印(仅小聊天图;缺 cv2 时下方自动降级)
@@ -40,7 +47,6 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 BASE_DIR = Path(__file__).parent.resolve()
-LOG_DIR = BASE_DIR / "logs"
 STATE_DIR = BASE_DIR / "tmp_state"
 STATE_DIR.mkdir(exist_ok=True)
 OCR_MAX_WORKERS = int(os.environ.get("OCR_MAX_WORKERS", "6"))
@@ -198,7 +204,6 @@ NO_TEXT = "\x00__OCR_NO_TEXT__\x00"
 # Paddle 返回空时是否再让 MiniMax 给二次意见(默认 是:防 Paddle 误判,且只调一次后即终态)
 OCR_PRIMARY_EMPTY_FALLBACK = os.environ.get("OCR_PRIMARY_EMPTY_FALLBACK", "1") not in ("0", "false", "False", "")
 
-_llm_count_lock = threading.Lock()
 _minimax_api_key = None
 _siliconflow_api_key = None
 _env_files_loaded = False
@@ -478,69 +483,6 @@ def _get_siliconflow_api_key():
 def _get_siliconflow_ocr_model():
     _load_env_files_once()
     return os.environ.get("SILICONFLOW_OCR_MODEL", DEFAULT_SILICONFLOW_OCR_MODEL).strip() or DEFAULT_SILICONFLOW_OCR_MODEL
-
-
-def _get_llm_count_file():
-    today = datetime.date.today().isoformat()
-    return LOG_DIR / f"llm_call_count_{today}.txt"
-
-
-def _get_llm_count_today():
-    fpath = _get_llm_count_file()
-    try:
-        with _llm_count_lock:
-            return int(fpath.read_text().strip()) if fpath.exists() else 0
-    except Exception:
-        return 0
-
-
-def _increment_llm_count():
-    fpath = _get_llm_count_file()
-    with _llm_count_lock:
-        try:
-            count = int(fpath.read_text().strip()) if fpath.exists() else 0
-        except Exception:
-            count = 0
-        count += 1
-        fpath.write_text(str(count), encoding="utf-8")
-    return count
-
-
-def _get_llm_log_file(task_tid=None):
-    today = datetime.date.today().isoformat()
-    if task_tid:
-        return LOG_DIR / f"llm_task_{task_tid}_{today}.log"
-    return LOG_DIR / f"llm_{today}.log"
-
-
-def _llm_log(msg, level="INFO", task_tid=None):
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    total = _get_llm_count_today()
-    line = f"[{now}][{level}][TID={task_tid}] {msg} (today_llm_calls={total})"
-    print(line, file=sys.stderr)
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
-    with _llm_count_lock:
-        with open(_get_llm_log_file(), "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-        if task_tid:
-            with open(_get_llm_log_file(task_tid), "a", encoding="utf-8") as f:
-                f.write(line + "\n")
-
-
-def _get_ocr_log_file(task_tid=None):
-    today = datetime.date.today().isoformat()
-    if task_tid:
-        return LOG_DIR / f"ocr_task_{task_tid}_{today}.log"
-    return LOG_DIR / f"ocr_{today}.log"
-
-
-def _ocr_log(msg, level="INFO", task_tid=None):
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    line = f"[{now}][{level}][TID={task_tid}] {msg}"
-    print(line, file=sys.stderr)
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
-    with open(_get_ocr_log_file(task_tid), "a", encoding="utf-8") as f:
-        f.write(line + "\n")
 
 
 def _clean_ocr_text(text):
@@ -866,25 +808,6 @@ def _classify_ocr_text(text):
             if t.count(t[:L]) > 12:
                 return "loop"
     return "good"
-
-
-# ============================================================
-# 结构化事件日志:每次 OCR 尝试一行 JSONL,便于排查/回放
-# ============================================================
-def _ocr_events_file():
-    today = datetime.date.today().isoformat()
-    return LOG_DIR / f"ocr_events_{today}.jsonl"
-
-
-def _ocr_event(ev: dict):
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
-    ev = {"ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), **ev}
-    try:
-        with _llm_count_lock:
-            with open(_ocr_events_file(), "a", encoding="utf-8") as f:
-                f.write(json.dumps(ev, ensure_ascii=False) + "\n")
-    except Exception as exc:
-        print(f"[OCR] event log failed: {exc}", file=sys.stderr)
 
 
 def _image_dims_from_bytes(raw):
