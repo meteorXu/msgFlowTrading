@@ -42,6 +42,11 @@ from state_store import (
     save_ocr_retry_outbox,
     update_message_state,
 )
+from webhook_sender import (
+    send_card,
+    send_card_with_context as _send_card,
+    webhook_allowed as _webhook_allowed,
+)
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 sys.stderr.reconfigure(encoding='utf-8', errors='replace')
@@ -49,7 +54,6 @@ sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 BASE_DIR = Path(__file__).parent.resolve()
 CONFIG_FILE = BASE_DIR / "sync_config.json"
 
-MAX_MSG_LENGTH = 30000
 USER_NOTIFY_ID = None  # 启动时从配置文件加载
 
 STATE_DIR.mkdir(exist_ok=True)
@@ -478,72 +482,6 @@ def _send_notify_one(text, uid):
         if data_file.exists(): data_file.unlink()
         if params_file.exists(): params_file.unlink()
 
-
-
-# webhook 推送白名单:仅这些频道继续推 webhook;其余群已迁移到 www.msgflow.vip,发完告别语即停推。
-# 用代码白名单(而非改 sync_config,后者会被 web 自动同步覆盖)。
-WEBHOOK_WHITELIST = ("复盘哥", "私募机构圈")
-
-
-def _webhook_allowed(group_name):
-    gn = group_name or ""
-    return any(w in gn for w in WEBHOOK_WHITELIST)
-
-
-def _send_card(text, time_str, webhooks, tid, group_name, header_label=None, skip_time_head=False, _retry=2):
-    """Send card to webhook, returns True if all succeeded.
-    header_label: source group name for multi-chat_id scenarios.
-    skip_time_head: if True, do not prepend the time head (message already has it)."""
-    n = max(1, (len(text) + MAX_MSG_LENGTH - 1) // MAX_MSG_LENGTH)
-    all_ok = True
-    for i in range(n):
-        seg = text[i*MAX_MSG_LENGTH:(i+1)*MAX_MSG_LENGTH]
-        header = None if skip_time_head else ("\u23f0 " + time_str)
-        if header_label:
-            header = ("\u3010" + header_label + "\u3011\n" + ("\u23f0 " if not skip_time_head else "") + time_str) if not skip_time_head else ("\u3010" + header_label + "\u3011")
-        card_content = (header + "\n" + seg) if header else seg
-        card = {
-            "config": {"wide_screen_mode": True},
-            "elements": [
-                {"tag": "div", "text": {"content": card_content, "tag": "lark_md"}}
-            ]
-        }
-        payload = json.dumps({"msg_type": "interactive", "card": card})
-        for wh in webhooks:
-            last_err = None
-            for attempt in range(_retry + 1):
-                try:
-                    r = _HTTP.post(
-                        wh,
-                        data=payload.encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
-                        timeout=10,
-                    )
-                    resp = r.json()
-                    if resp.get("code") == 0 or resp.get("statusCode") == 0:
-                        last_err = None
-                        break
-                    last_err = resp
-                except Exception as e:
-                    last_err = {"code": -1, "msg": str(e)}
-                # Feishu rate limit (code=43001) or 5xx: retry after backoff
-                if last_err and attempt < _retry:
-                    time.sleep(2)
-                    continue
-                if attempt < _retry:
-                    time.sleep(1)
-            if last_err is not None:
-                all_ok = False
-                print(f"[{tid}] Webhook err -> {wh[:60]}... after {_retry+1} attempts: {str(last_err)[:120]}")
-        if n > 1:
-            time.sleep(1)
-    return all_ok
-
-
-
-def send_card(text, time_str, webhooks):
-    """兼容旧接口的 wrapper"""
-    return _send_card(text, time_str, webhooks, "?", "?")
 
 
 # ============================================================
