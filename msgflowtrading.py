@@ -21,6 +21,7 @@ import threading
 import socket
 import re
 import requests
+from ocr_orphan_reconcile import reconcile_ocr_orphans as _reconcile_ocr_orphans
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -264,122 +265,7 @@ def _refresh_tasks_from_msgflowweb(cfg):
     return changed
 
 def reconcile_ocr_orphans():
-    """日切对账:修复 OCR 孤儿图(DB=pending+空 但不在任何本地 outbox → worker 永不重试)。
-
-    成因:DB 的 ocrStatus 与本地 outbox 是两套非原子账本,会脱钩——僵尸丢弃
-    (attempts>=100 踢出 outbox 但不回写 DB)或进程中途被杀(DB 已 pending、outbox 条目
-    落空)都会造孤儿。worker 只扫 outbox、不扫 DB,孤儿就永久挂 pending。
-
-    本对账:向 web 取 pending+空 清单 → 近 OCR_ORPHAN_RECOVER_DAYS 天内且不在 outbox 的,按
-    channel name 映射 channelUuid 重新入队(attempts=0,给它一次"用修复后路由重试"的机会);
-    超窗口仍卡着的(多半飞书图已过期、下不动)回调 web 标 failed,避免每天重复扫。
-
-    窗口取较大值(14 天):能救的图首次入队即恢复,与图龄无关;窗口只决定"还没救回的图到
-    多老才放弃",所以宁可大些,别让老图没拿到一次重试机会就被判死。
-
-    刻意只放日切子任务,不进每轮启动(每 N 秒一次,补救类应低频)。
-    """
-    from msgflow_worker import _enqueue_ocr_retry_entries
-    from state_store import load_ocr_retry_outbox
-
-    recover_days = int(os.environ.get("OCR_ORPHAN_RECOVER_DAYS") or 14)
-    with open(CONFIG_FILE, encoding="utf-8-sig") as f:
-        cfg = json.load(f)
-    base_url = _msgflowweb_base_url(cfg)
-    token = str(cfg.get("msgflowweb_ingest_token") or os.environ.get("INGEST_SECRET") or "").strip()
-    if not base_url or not token:
-        print("[reconcile] skip: msgflowweb base/token missing")
-        return
-
-    try:
-        resp = requests.get(
-            f"{base_url}/api/internal/ocr-orphans",
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=(8, 30),
-        )
-        if resp.status_code != 200:
-            print(f"[reconcile] fetch orphans failed: HTTP {resp.status_code} {resp.text[:120]}")
-            return
-        orphans = resp.json().get("orphans", [])
-    except Exception as exc:
-        print(f"[reconcile] fetch orphans failed: {exc}")
-        return
-
-    if not orphans:
-        print("[reconcile] no pending orphans")
-        return
-
-    # name -> channelUuid:本地 sync_config 决定 outbox 文件名。注意老任务的
-    # channelUuid 与 web Channel.id 不一定相等,所以必须按 name 映射(不是 channelId)。
-    name2uuid = {
-        t.get("group_name"): t.get("channelUuid")
-        for t in cfg.get("tasks", []) if t.get("group_name") and t.get("channelUuid")
-    }
-
-    # UTC 日期串比较,避免引入 datetime 依赖(web 返回的 createdAt 也是 UTC)。
-    cutoff_date = time.strftime("%Y-%m-%d", time.gmtime(time.time() - recover_days * 86400))
-
-    by_uuid = {}          # channelUuid -> [入队条目]
-    outbox_seen = {}      # channelUuid -> 已在 outbox 的 imageKey 集合(避免重置在途 attempts)
-    expired_keys = []     # 超窗口 → 标 failed
-    no_uuid = 0
-
-    for o in orphans:
-        ik = o.get("imageKey")
-        mid = o.get("feishuMsgId")
-        name = o.get("channelName")
-        created = str(o.get("createdAt") or "")
-        if not ik or not mid:
-            continue
-        created_date = created[:10]  # "YYYY-MM-DD";解析不出时为空串 → 视为旧图保守标 failed
-        if not created_date or created_date < cutoff_date:
-            expired_keys.append(ik)
-            continue
-        uuid = name2uuid.get(name)
-        if not uuid:
-            no_uuid += 1
-            continue
-        if uuid not in outbox_seen:
-            outbox_seen[uuid] = {
-                e.get("imageKey") for e in load_ocr_retry_outbox(uuid) if isinstance(e, dict)
-            }
-        if ik in outbox_seen[uuid]:
-            continue  # 已在队列(可能正在重试),不动它
-        by_uuid.setdefault(uuid, []).append({
-            "feishuMsgId": mid,
-            "messageId": mid,
-            "imageKey": ik,
-            "content": str(o.get("content") or "[图片]")[:200],
-            "createdAt": created,
-            "attempts": 0,
-        })
-        outbox_seen[uuid].add(ik)
-
-    enq_total = 0
-    for uuid, entries in by_uuid.items():
-        _enqueue_ocr_retry_entries(uuid, entries)
-        enq_total += len(entries)
-
-    failed_total = 0
-    if expired_keys:
-        try:
-            r = requests.post(
-                f"{base_url}/api/internal/ocr-orphans",
-                headers={"Authorization": f"Bearer {token}"},
-                json={"imageKeys": expired_keys},
-                timeout=(8, 30),
-            )
-            if r.status_code == 200:
-                failed_total = r.json().get("updated", 0)
-            else:
-                print(f"[reconcile] mark-failed failed: HTTP {r.status_code} {r.text[:120]}")
-        except Exception as exc:
-            print(f"[reconcile] mark-failed failed: {exc}")
-
-    print(
-        f"[reconcile] orphans={len(orphans)} re-enqueued={enq_total} "
-        f"marked_failed={failed_total} no_uuid_skip={no_uuid} recover_days={recover_days}"
-    )
+    _reconcile_ocr_orphans(CONFIG_FILE, _msgflowweb_base_url)
 
 def run_worker(tid, group_name, task):
     """单 worker：调用原生 msgflow_worker 模块处理，输出写入 per-task 独立日志"""
