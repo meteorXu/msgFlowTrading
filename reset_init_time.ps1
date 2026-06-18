@@ -20,6 +20,14 @@ if (Test-Path -LiteralPath $tradingScript) {
     if ($LASTEXITCODE -ne 0) {
         throw "ocr zombie cleanup failed: exit=$LASTEXITCODE"
     }
+
+    # OCR 孤儿对账:DB=pending 但不在任何 outbox 的图(进程被杀/僵尸丢弃造成,worker
+    # 永不重试)→ 重新入队拿一次重试机会;超 OCR_ORPHAN_RECOVER_DAYS(默认14天)仍卡的标
+    # failed。补救类任务刻意只放日切,不进每轮启动。
+    & $pythonExe $tradingScript --reconcile-orphans
+    if ($LASTEXITCODE -ne 0) {
+        throw "ocr orphan reconcile failed: exit=$LASTEXITCODE"
+    }
 }
 
 $json = Get-Content $configPath -Raw -Encoding UTF8
