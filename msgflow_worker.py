@@ -32,6 +32,7 @@ from message_parser import (
     extract_urls,
     is_filtered_link as _is_filtered_link,
 )
+from notifier import send_notify as _send_notify
 from ocr_image_pipeline import (
     PLACEHOLDER as _PLACEHOLDER,
     download_images_batch,
@@ -367,66 +368,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
 
 
 def send_notify(text, notify_ids=None):
-    """发送错误/失败通知到个人飞书账号(支持多 ID)"""
-    ids = notify_ids or []
-    if not ids:
-        return
-    for uid in ids:
-        _send_notify_one(text, uid)
-
-def _send_notify_one(text, uid):
-    """发送给单个 user_id"""
-    import uuid
-    data = json.dumps({
-        "receive_id": uid,
-        "msg_type": "text",
-        "content": json.dumps({"text": text}, ensure_ascii=False)
-    }, ensure_ascii=False)
-    tmp_dir = BASE_DIR
-    uid_hex = uuid.uuid4().hex
-    data_file = tmp_dir / f"_notify_data_{uid_hex}.json"
-    params_file = tmp_dir / f"_notify_params_{uid_hex}.json"
-    try:
-        with open(data_file, "w", encoding="utf-8") as f:
-            json.dump(json.loads(data), f, ensure_ascii=False)
-        with open(params_file, "w", encoding="utf-8") as f:
-            json.dump({"receive_id_type": "chat_id"}, f)
-        env = build_env()
-        result = subprocess.run(
-            ["powershell", "-ExecutionPolicy", "Bypass", "-Command",
-             f"& lark-cli api post /open-apis/im/v1/messages --params '@{params_file}' --data '@{data_file}'"],
-            capture_output=True, env=env, cwd=str(tmp_dir), timeout=15
-        )
-        r = result.stdout.decode("utf-8", errors="replace").strip()
-        err = result.stderr.decode("utf-8", errors="replace").strip()
-        if r:
-            try:
-                payload = json.loads(r)
-                if payload.get("code") == 0:
-                    print(f"[Notify] Sent to {uid[:20]}...: {text[:60]}")
-                    return
-                # API returned an error code (e.g. 99991663 token expired)
-                print(f"[Notify] Failed to {uid[:20]}...: code={payload.get('code')} msg={payload.get('msg', '')[:200]}")
-                return
-            except (ValueError, TypeError):
-                # stdout wasn't JSON — fall through to stderr/log
-                pass
-        # stdout was empty or non-JSON; surface stderr / returncode for debugging
-        hint = []
-        if err:
-            hint.append(f"stderr={err[:200]}")
-        if result.returncode != 0:
-            hint.append(f"returncode={result.returncode}")
-        if not hint:
-            hint.append("(no stdout, no stderr, returncode=0 -- lark-cli may be silent)")
-        print(f"[Notify] Failed to {uid[:20]}...: {' | '.join(hint)}")
-    except subprocess.TimeoutExpired:
-        print(f"[Notify] Failed to {uid[:20]}...: TIMEOUT > 15s (lark-cli hung)")
-    except Exception as e:
-        print(f"[Notify] Exception to {uid[:20]}...: {e}")
-    finally:
-        if data_file.exists(): data_file.unlink()
-        if params_file.exists(): params_file.unlink()
+    _send_notify(BASE_DIR, text, notify_ids=notify_ids)
 
 
 
