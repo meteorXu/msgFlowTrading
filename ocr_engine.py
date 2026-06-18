@@ -171,10 +171,13 @@ OCR_PRIMARY_SKIP_BYTES = int(os.environ.get("OCR_PRIMARY_SKIP_BYTES", str(1024 *
 OCR_PRIMARY_SKIP_DIM = int(os.environ.get("OCR_PRIMARY_SKIP_DIM", "2400"))                  # 长边 >2400px(抓未压缩大图)
 OCR_PRIMARY_SKIP_ASPECT = float(os.environ.get("OCR_PRIMARY_SKIP_ASPECT", "3.5"))           # 长宽比 ≥3.5 = 长图
 OCR_PRIMARY_SKIP_ASPECT_MIN_LONG = int(os.environ.get("OCR_PRIMARY_SKIP_ASPECT_MIN_LONG", "1800"))  # 且长边 ≥1800px
-# 慢 channel 名单(channel_uuid 或 channel_name,逗号分隔)→ 直接 MiniMax
+# 慢 channel 名单(channel_uuid 或 channel_name,逗号分隔):这些频道**只跳过长图**走 MiniMax,
+# 小图仍走 Paddle(避免把整频道的小图也推给 MiniMax)。
 OCR_PADDLE_SKIP_CHANNELS = {
     s.strip() for s in os.environ.get("OCR_PADDLE_SKIP_CHANNELS", "").split(",") if s.strip()
 }
+# 慢 channel 的"长图"判据:长边 > 此值即跳过 Paddle(默认 900,抓住 ~453x1024 这类卡 Paddle 的长图)
+OCR_SLOW_CHANNEL_MAX_LONG = int(os.environ.get("OCR_SLOW_CHANNEL_MAX_LONG", "900"))
 
 # SiliconFlow(Paddle)主路提示词:专用 OCR 模型对 verbose 中文提示会陷入"指令回声/重复循环",
 # 必须用原生短指令。实测 "Free OCR." 可消除循环并显著提速。
@@ -238,8 +241,11 @@ _ENV_KEYS_TO_IMPORT = {
     "OCR_PRIMARY_SKIP_ASPECT",
     "OCR_PRIMARY_SKIP_ASPECT_MIN_LONG",
     "OCR_PADDLE_SKIP_CHANNELS",
+    "OCR_SLOW_CHANNEL_MAX_LONG",
     "OCR_MINIMAX_QUOTA_PROBE_SEC",
     "OCR_MINIMAX_QUOTA_MAX_SEC",
+    "OCR_MINIMAX_NET_PAUSE_SEC",
+    "OCR_MINIMAX_CONNECT_TIMEOUT",
     "OCR_SF_RPM_LIMIT",
     "OCR_SF_TPM_LIMIT",
     "OCR_SF_TOKEN_RESERVE",
@@ -257,8 +263,9 @@ def _load_runtime_tunables():
     global OCR_PRIMARY_TIMEOUT_SEC, OCR_PRIMARY_EMPTY_FALLBACK
     global OCR_PRIMARY_SKIP_BYTES, OCR_PRIMARY_SKIP_DIM
     global OCR_PRIMARY_SKIP_ASPECT, OCR_PRIMARY_SKIP_ASPECT_MIN_LONG
-    global OCR_PADDLE_SKIP_CHANNELS, SILICONFLOW_OCR_PROMPT
+    global OCR_PADDLE_SKIP_CHANNELS, SILICONFLOW_OCR_PROMPT, OCR_SLOW_CHANNEL_MAX_LONG
     global OCR_MINIMAX_QUOTA_PROBE_SEC, OCR_MINIMAX_QUOTA_MAX_SEC
+    global OCR_MINIMAX_NET_PAUSE_SEC, OCR_MINIMAX_CONNECT_TIMEOUT
     global OCR_SF_RPM_LIMIT, OCR_SF_TPM_LIMIT, OCR_SF_TOKEN_RESERVE, OCR_SF_RATE_MAX_WAIT
     if _tunables_loaded:
         return
@@ -284,6 +291,9 @@ def _load_runtime_tunables():
     OCR_PRIMARY_SKIP_ASPECT_MIN_LONG = _i("OCR_PRIMARY_SKIP_ASPECT_MIN_LONG", OCR_PRIMARY_SKIP_ASPECT_MIN_LONG)
     OCR_MINIMAX_QUOTA_PROBE_SEC = _i("OCR_MINIMAX_QUOTA_PROBE_SEC", OCR_MINIMAX_QUOTA_PROBE_SEC)
     OCR_MINIMAX_QUOTA_MAX_SEC = _i("OCR_MINIMAX_QUOTA_MAX_SEC", OCR_MINIMAX_QUOTA_MAX_SEC)
+    OCR_SLOW_CHANNEL_MAX_LONG = _i("OCR_SLOW_CHANNEL_MAX_LONG", OCR_SLOW_CHANNEL_MAX_LONG)
+    OCR_MINIMAX_NET_PAUSE_SEC = _i("OCR_MINIMAX_NET_PAUSE_SEC", OCR_MINIMAX_NET_PAUSE_SEC)
+    OCR_MINIMAX_CONNECT_TIMEOUT = _i("OCR_MINIMAX_CONNECT_TIMEOUT", OCR_MINIMAX_CONNECT_TIMEOUT)
     OCR_SF_RPM_LIMIT = _i("OCR_SF_RPM_LIMIT", OCR_SF_RPM_LIMIT)
     OCR_SF_TPM_LIMIT = _i("OCR_SF_TPM_LIMIT", OCR_SF_TPM_LIMIT)
     OCR_SF_TOKEN_RESERVE = _i("OCR_SF_TOKEN_RESERVE", OCR_SF_TOKEN_RESERVE)
@@ -604,6 +614,19 @@ def _is_minimax_sensitive_error(exc):
 # 周期性探测;并把暂停时长夹到"下一个日切"以内,保证日切后立即重试。
 OCR_MINIMAX_QUOTA_PROBE_SEC = int(os.environ.get("OCR_MINIMAX_QUOTA_PROBE_SEC", "900"))   # 默认 15min 探测
 OCR_MINIMAX_QUOTA_MAX_SEC = int(os.environ.get("OCR_MINIMAX_QUOTA_MAX_SEC", str(5 * 3600)))  # 5h 封顶
+# MiniMax 网络错误(连不上/超时)也触发熔断:短暂暂停,避免反复 90s 硬刚把 worker 槽位占死。
+OCR_MINIMAX_NET_PAUSE_SEC = int(os.environ.get("OCR_MINIMAX_NET_PAUSE_SEC", "60"))
+# 连接超时单独设短(读超时仍用 OCR_TIMEOUT_SEC),网络不通时快速失败、快点触发熔断。
+OCR_MINIMAX_CONNECT_TIMEOUT = int(os.environ.get("OCR_MINIMAX_CONNECT_TIMEOUT", "8"))
+
+
+def _is_minimax_network_error(exc):
+    """MiniMax 连接/超时类错误(网络抽风),应触发短暂熔断、别 90s 硬刚。"""
+    msg = str(exc).lower()
+    return any(k in msg for k in (
+        "timeout", "timed out", "connection", "connectionpool", "max retries",
+        "temporarily", "name resolution", "reset by peer", "read timed out",
+    ))
 
 
 def _seconds_to_next_local_midnight():
@@ -723,9 +746,10 @@ def _write_minimax_quota_state(until_ts, reason):
         _llm_log(f"MiniMax quota state save failed: {exc}", "WARN")
 
 
-def _pause_minimax_for_quota(reason):
+def _pause_minimax_for_quota(reason, pause_sec=None):
     global _minimax_pause_until_ts, _minimax_pause_reason
-    pause_sec = _quota_pause_seconds(reason)
+    if pause_sec is None:
+        pause_sec = _quota_pause_seconds(reason)
     with _provider_state_lock:
         until = _time.time() + pause_sec
         if until > _minimax_pause_until_ts:
@@ -941,7 +965,9 @@ def _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid):
     }
     _llm_log(f"{msg_tag} [CALL #{call_num}] POST {url} model={model}", "LLM_CALL", task_tid)
     req_start = _time.perf_counter()
-    response = requests.post(url, headers=headers, json=payload, timeout=OCR_TIMEOUT_SEC)
+    # (连接超时, 读超时):连不上时快速失败、快点触发网络熔断;读仍给足时间
+    response = requests.post(url, headers=headers, json=payload,
+                             timeout=(OCR_MINIMAX_CONNECT_TIMEOUT, OCR_TIMEOUT_SEC))
     elapsed_ms = int((_time.perf_counter() - req_start) * 1000)
     _llm_log(
         f"{msg_tag} [CALL #{call_num}] RESP status={response.status_code} "
@@ -1001,7 +1027,9 @@ def _should_skip_primary(size_bytes, w, h, ctx):
     if OCR_PADDLE_SKIP_CHANNELS:
         if (ctx.get("channel_uuid") in OCR_PADDLE_SKIP_CHANNELS
                 or ctx.get("channel_name") in OCR_PADDLE_SKIP_CHANNELS):
-            return "slow_channel"
+            # 慢 channel:只跳过长图(长边 > 阈值),小图仍走 Paddle
+            if long_side > OCR_SLOW_CHANNEL_MAX_LONG:
+                return f"slow_channel_long:{w}x{h}>{OCR_SLOW_CHANNEL_MAX_LONG}"
     return None
 
 
@@ -1190,6 +1218,10 @@ def _ocr_one(args, task_tid=None, ctx=None):
             _disable_minimax(str(exc)); status = "key_invalid"
         elif _is_minimax_quota_error(exc):
             _pause_minimax_for_quota(str(exc)); status = "quota_error"
+        elif _is_minimax_network_error(exc):
+            # 网络抽风:短暂熔断,避免反复 90s 硬刚把 worker 槽位占死(拖停 Paddle)
+            _pause_minimax_for_quota("minimax network error", pause_sec=OCR_MINIMAX_NET_PAUSE_SEC)
+            status = "net_pause"
         _ocr_event(base_event(stage="fallback", provider="minimax", model=model,
                               prompt_version=PROMPT_VERSION_MINIMAX, latency_ms=latency_ms,
                               status=status, error_code=str(exc)[:200], fallback_reason=fallback_reason))
