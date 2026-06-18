@@ -7,10 +7,8 @@ import json
 import os
 import sys
 import time
-import base64
 import re
 import requests
-import concurrent.futures
 import traceback
 import datetime
 import zipfile
@@ -34,6 +32,11 @@ from message_parser import (
     extract_text_and_images,
     extract_urls,
     is_filtered_link as _is_filtered_link,
+)
+from ocr_image_pipeline import (
+    PLACEHOLDER as _PLACEHOLDER,
+    download_images_batch,
+    image_ingest_entry,
 )
 from state_store import (
     STATE_DIR,
@@ -225,7 +228,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
     }
 
     print(f"[OCR][retry] processing {len(download_items)} image(s), backlog={len(queue)}")
-    key_to_b64 = _download_images_batch(download_items)
+    key_to_b64 = download_images_batch(BASE_DIR, download_items)
     try:
         retry_results = ocr_images_batch(key_to_b64, filters, task_tid=task_tid, ctx_by_key=ctx_by_key)
     except Exception as e:
@@ -305,7 +308,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
             "createdAt": entry.get("createdAt") or datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
             "images": [],
         })
-        payload["images"].append(_image_ingest_entry(image_key, cleaned))
+        payload["images"].append(image_ingest_entry(image_key, cleaned))
         successful_ocr_texts.setdefault(msg_id, []).append(cleaned)
     if no_text_count or filtered_count:
         print(f"[OCR][retry] dropped no_text={no_text_count} filtered_empty={filtered_count} from queue")
@@ -543,201 +546,6 @@ def fetch_link_content(url):
     else:
         # 非 youdao/docx 的链接,返回原文链接(保留链接文本,不丢失)
         return [url]
-
-
-# ============================================================
-# 图片压缩(PowerShell + System.Drawing,无临时脚本文件)
-# 图片类型自适应策略
-# ============================================================
-# 压缩阈值定义(单位:字节)
-_COMPRESS_THRESHOLD_KB = 500        # > 500KB 才压缩
-_RESIZE_MAX_DIM = 2048              # 最大尺寸 2048px
-_JPEG_QUALITY_TEXT = 80             # 文字截图质量 80%(偏高保真)
-_JPEG_QUALITY_OTHER = 65            # 其他图片质量 65%
-
-def _classify_image(img_path):
-    """返回图片类型:'text' | 'chart' | 'photo' | 'other'"""
-    size = img_path.stat().st_size
-    if size < 200 * 1024:
-        return "text"          # 小图默认文字截图
-    elif size > 2 * 1024 * 1024:
-        return "photo"         # > 2MB 照片/复杂图
-    else:
-        return "chart"         # 中等大小,可能是 K 线等
-
-def _compress_image(img_path, image_key):
-    """用 PowerShell + System.Drawing 压缩图片,覆盖原文件。失败时静默使用原文件。"""
-    import shutil
-    from pathlib import Path as _P
-    input_path = _P(img_path).resolve()
-    output_path = _P(img_path).with_suffix(".compress.jpg").resolve()
-
-    img_type = _classify_image(input_path)
-    if img_type == "text":
-        max_dim, quality = 2048, _JPEG_QUALITY_TEXT
-    elif img_type == "chart":
-        max_dim, quality = 2048, _JPEG_QUALITY_OTHER
-    else:
-        max_dim, quality = 1920, _JPEG_QUALITY_OTHER
-
-    script = (
-        f"Add-Type -AssemblyName System.Drawing; "
-        f"$img = [System.Drawing.Image]::FromFile('{input_path}'); "
-        f"$w = $img.Width; $h = $img.Height; "
-        f"$ratio = 1.0; "
-        f"if ($w -gt {max_dim} -or $h -gt {max_dim}) {{ "
-        f"  if ($w -gt $h) {{ $ratio = [double]{max_dim} / $w }} "
-        f"  else {{ $ratio = [double]{max_dim} / $h }} "
-        f"}}; "
-        f"$newW = [int]($w * $ratio); $newH = [int]($h * $ratio); "
-        f"$bmp = New-Object System.Drawing.Bitmap($newW, $newH); "
-        f"$g = [System.Drawing.Graphics]::FromImage($bmp); "
-        f"$g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; "
-        f"$g.DrawImage($img, 0, 0, $newW, $newH); "
-        f"$jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object {{ $_.MimeType -eq 'image/jpeg' }}; "
-        f"$ep = New-Object System.Drawing.Imaging.EncoderParameters(1); "
-        f"$ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, {quality}); "
-        f"$bmp.Save('{output_path}', $jpegCodec, $ep); "
-        f"$g.Dispose(); $bmp.Dispose(); $img.Dispose(); "
-        f"Start-Sleep -Milliseconds 200; "  # Give OS time to release file handle
-        f"if (Test-Path '{output_path}') {{ Write-Output 'OK' }}"
-    )
-    try:
-        result = subprocess.run(
-            ["powershell", "-ExecutionPolicy", "Bypass", "-Command", script],
-            capture_output=True, timeout=30,
-            creationflags=subprocess.CREATE_NO_WINDOW
-        )
-        if result.returncode == 0 and output_path.exists() and output_path.stat().st_size > 0:
-            try:
-                sz_before = input_path.stat().st_size
-                # Use shutil.move with error handling instead of replace
-                shutil.move(str(output_path), str(input_path))
-                sz_after = input_path.stat().st_size
-                print(f"[OCR] Compressed {image_key}: {sz_before/1024:.0f}KB -> {sz_after/1024:.0f}KB type={img_type}")
-            except OSError as e:
-                # Windows file handle not released yet - retry once after brief delay
-                if e.errno == 22:  # EINVAL
-                    import time
-                    time.sleep(0.5)
-                    try:
-                        sz_before = input_path.stat().st_size
-                        shutil.move(str(output_path), str(input_path))
-                        sz_after = input_path.stat().st_size
-                        print(f"[OCR] Compressed (retry) {image_key}: {sz_before/1024:.0f}KB -> {sz_after/1024:.0f}KB type={img_type}")
-                    except Exception as e2:
-                        print(f"[OCR] Compression move retry failed for {image_key}: {e2}, using original")
-                else:
-                    print(f"[OCR] Compression move failed for {image_key}: {e}, using original")
-    except Exception as e:
-        print(f"[OCR] Compression failed for {image_key}: {e}")
-    finally:
-        if output_path.exists():
-            try:
-                output_path.unlink()
-            except Exception:
-                pass
-    return img_path
-
-
-# ============================================================
-# 图片下载(并发)
-# ============================================================
-_DOWNLOAD_WORKERS = 6  # 下载并发线程数
-
-# OCR 阶段产物: 真实文字 = "success"；"[图片]" 占位（OCR 关闭或兜底）= "failed"。
-# msgflowweb 的 MessageImage.ocrStatus 仅支持 pending/success/failed，所以用这两种之一。
-_PLACEHOLDER = "[图片]"
-
-def _image_ingest_entry(image_key: str, ocr_text):
-    """序列化单张图片到 msgflowweb ingest payload。
-    真实 OCR 文字 → success；占位/缺省 → failed。
-    text 始终带上（即使是占位），让前端知道发生了什么。
-    """
-    if ocr_text and ocr_text != _PLACEHOLDER:
-        return {"imageKey": image_key, "ocrText": ocr_text, "ocrStatus": "success"}
-    return {"imageKey": image_key, "ocrText": ocr_text or "", "ocrStatus": "failed"}
-
-def _download_image_single(args):
-    """单张图片下载,供线程池调用。返回 (image_key, local_b64_or_None)"""
-    image_key, message_id = args
-    # Validate image_key: only allow alphanumeric, dash, underscore; prevent path traversal
-    safe_key = re.sub(r'[^a-zA-Z0-9_-]', '', image_key)
-    if not safe_key or safe_key != image_key:
-        print(f"[OCR][download] Invalid image_key rejected: {image_key[:40]}...")
-        return (image_key, None)
-    img_path = BASE_DIR / f"tmp_ocr_{safe_key}.png"
-    img_filename = img_path.name  # 相对文件名给 lark-cli 用
-    if img_path.exists():
-        try:
-            img_path.unlink()
-        except Exception:
-            pass
-
-    cmd = (
-        f"& lark-cli im +messages-resources-download "
-        f"--message-id '{message_id}' --file-key '{image_key}' "
-        f"--type image --output '{img_filename}' 2>&1"
-    )
-    proc = subprocess.Popen(
-        ["powershell", "-ExecutionPolicy", "Bypass", "-Command", cmd],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        env=build_env(), cwd=str(BASE_DIR),
-        creationflags=subprocess.CREATE_NO_WINDOW
-    )
-    try:
-        stdout, stderr = proc.communicate(timeout=30)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        print(f"[OCR][download] TIMEOUT >30s msg_id={message_id} image_key={image_key}")
-        return (image_key, None)
-
-    if not img_path.exists() or img_path.stat().st_size == 0:
-        out = stdout.decode("utf-8", errors="replace").strip()
-        try:
-            err_json = json.loads(out)
-            reason = err_json.get("error", {}).get("message", out[:200])
-        except Exception:
-            reason = out[:200]
-        print(f"[OCR][download] FAILED image_key={image_key} reason={reason}")
-        return (image_key, None)
-
-    # 自适应压缩
-    img_size = img_path.stat().st_size
-    if img_size > _COMPRESS_THRESHOLD_KB * 1024:
-        img_type = _classify_image(img_path)
-        print(f"[OCR][compress] {image_key} size={img_size/1024:.1f}KB type={img_type}, compressing...")
-        _compress_image(img_path, image_key)
-
-    try:
-        b64 = base64.b64encode(img_path.read_bytes()).decode("utf-8")
-        img_path.unlink()
-        return (image_key, b64)
-    except Exception as e:
-        print(f"[OCR] Read/delete image failed for {image_key}: {e}")
-        return (image_key, None)
-
-
-def _download_images_batch(items):
-    """
-    并发下载多张图片。
-    items: list of (image_key, message_id)
-    返回: dict {image_key: b64_string},未成功下载的 key 不存在于 dict 中
-    """
-    if not items:
-        return {}
-    results = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=_DOWNLOAD_WORKERS) as executor:
-        futures = {executor.submit(_download_image_single, (ik, mid)): ik for ik, mid in items}
-        for future in concurrent.futures.as_completed(futures):
-            try:
-                image_key, b64 = future.result()
-                if b64:
-                    results[image_key] = b64
-            except Exception as e:
-                ik = futures[future]
-                print(f"[OCR][download] thread exception {ik}: {e}")
-    return results
 
 
 # ============================================================
@@ -1139,7 +947,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                         (
                             {"imageKey": ik, "ocrText": "", "ocrStatus": "pending"}
                             if ocr_retry_enabled
-                            else _image_ingest_entry(ik, img_ocr_results.get(ik))
+                            else image_ingest_entry(ik, img_ocr_results.get(ik))
                         )
                         for ik in image_keys
                     ], ensure_ascii=False)

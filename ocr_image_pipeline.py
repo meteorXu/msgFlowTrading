@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Image download, compression, and ingest payload helpers for OCR."""
+
+import base64
+import concurrent.futures
+import json
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+from lark_client import build_env
+
+
+COMPRESS_THRESHOLD_KB = 500
+JPEG_QUALITY_TEXT = 80
+JPEG_QUALITY_OTHER = 65
+DOWNLOAD_WORKERS = 6
+PLACEHOLDER = "[图片]"
+
+
+def image_ingest_entry(image_key: str, ocr_text):
+    if ocr_text and ocr_text != PLACEHOLDER:
+        return {"imageKey": image_key, "ocrText": ocr_text, "ocrStatus": "success"}
+    return {"imageKey": image_key, "ocrText": ocr_text or "", "ocrStatus": "failed"}
+
+
+def _classify_image(img_path):
+    size = img_path.stat().st_size
+    if size < 200 * 1024:
+        return "text"
+    if size > 2 * 1024 * 1024:
+        return "photo"
+    return "chart"
+
+
+def _compress_image(img_path, image_key):
+    input_path = Path(img_path).resolve()
+    output_path = Path(img_path).with_suffix(".compress.jpg").resolve()
+
+    img_type = _classify_image(input_path)
+    if img_type == "text":
+        max_dim, quality = 2048, JPEG_QUALITY_TEXT
+    elif img_type == "chart":
+        max_dim, quality = 2048, JPEG_QUALITY_OTHER
+    else:
+        max_dim, quality = 1920, JPEG_QUALITY_OTHER
+
+    script = (
+        f"Add-Type -AssemblyName System.Drawing; "
+        f"$img = [System.Drawing.Image]::FromFile('{input_path}'); "
+        f"$w = $img.Width; $h = $img.Height; "
+        f"$ratio = 1.0; "
+        f"if ($w -gt {max_dim} -or $h -gt {max_dim}) {{ "
+        f"  if ($w -gt $h) {{ $ratio = [double]{max_dim} / $w }} "
+        f"  else {{ $ratio = [double]{max_dim} / $h }} "
+        f"}}; "
+        f"$newW = [int]($w * $ratio); $newH = [int]($h * $ratio); "
+        f"$bmp = New-Object System.Drawing.Bitmap($newW, $newH); "
+        f"$g = [System.Drawing.Graphics]::FromImage($bmp); "
+        f"$g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; "
+        f"$g.DrawImage($img, 0, 0, $newW, $newH); "
+        f"$jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object {{ $_.MimeType -eq 'image/jpeg' }}; "
+        f"$ep = New-Object System.Drawing.Imaging.EncoderParameters(1); "
+        f"$ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, {quality}); "
+        f"$bmp.Save('{output_path}', $jpegCodec, $ep); "
+        f"$g.Dispose(); $bmp.Dispose(); $img.Dispose(); "
+        f"Start-Sleep -Milliseconds 200; "
+        f"if (Test-Path '{output_path}') {{ Write-Output 'OK' }}"
+    )
+    try:
+        result = subprocess.run(
+            ["powershell", "-ExecutionPolicy", "Bypass", "-Command", script],
+            capture_output=True, timeout=30,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        if result.returncode == 0 and output_path.exists() and output_path.stat().st_size > 0:
+            try:
+                sz_before = input_path.stat().st_size
+                shutil.move(str(output_path), str(input_path))
+                sz_after = input_path.stat().st_size
+                print(f"[OCR] Compressed {image_key}: {sz_before/1024:.0f}KB -> {sz_after/1024:.0f}KB type={img_type}")
+            except OSError as e:
+                if e.errno == 22:
+                    time.sleep(0.5)
+                    try:
+                        sz_before = input_path.stat().st_size
+                        shutil.move(str(output_path), str(input_path))
+                        sz_after = input_path.stat().st_size
+                        print(f"[OCR] Compressed (retry) {image_key}: {sz_before/1024:.0f}KB -> {sz_after/1024:.0f}KB type={img_type}")
+                    except Exception as e2:
+                        print(f"[OCR] Compression move retry failed for {image_key}: {e2}, using original")
+                else:
+                    print(f"[OCR] Compression move failed for {image_key}: {e}, using original")
+    except Exception as e:
+        print(f"[OCR] Compression failed for {image_key}: {e}")
+    finally:
+        if output_path.exists():
+            try:
+                output_path.unlink()
+            except Exception:
+                pass
+    return img_path
+
+
+def _download_image_single(base_dir, args):
+    image_key, message_id = args
+    safe_key = re.sub(r"[^a-zA-Z0-9_-]", "", image_key)
+    if not safe_key or safe_key != image_key:
+        print(f"[OCR][download] Invalid image_key rejected: {image_key[:40]}...")
+        return (image_key, None)
+    img_path = base_dir / f"tmp_ocr_{safe_key}.png"
+    img_filename = img_path.name
+    if img_path.exists():
+        try:
+            img_path.unlink()
+        except Exception:
+            pass
+
+    cmd = (
+        f"& lark-cli im +messages-resources-download "
+        f"--message-id '{message_id}' --file-key '{image_key}' "
+        f"--type image --output '{img_filename}' 2>&1"
+    )
+    proc = subprocess.Popen(
+        ["powershell", "-ExecutionPolicy", "Bypass", "-Command", cmd],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=build_env(),
+        cwd=str(base_dir),
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        print(f"[OCR][download] TIMEOUT >30s msg_id={message_id} image_key={image_key}")
+        return (image_key, None)
+
+    if not img_path.exists() or img_path.stat().st_size == 0:
+        out = stdout.decode("utf-8", errors="replace").strip()
+        try:
+            err_json = json.loads(out)
+            reason = err_json.get("error", {}).get("message", out[:200])
+        except Exception:
+            reason = out[:200]
+        print(f"[OCR][download] FAILED image_key={image_key} reason={reason}")
+        return (image_key, None)
+
+    img_size = img_path.stat().st_size
+    if img_size > COMPRESS_THRESHOLD_KB * 1024:
+        img_type = _classify_image(img_path)
+        print(f"[OCR][compress] {image_key} size={img_size/1024:.1f}KB type={img_type}, compressing...")
+        _compress_image(img_path, image_key)
+
+    try:
+        b64 = base64.b64encode(img_path.read_bytes()).decode("utf-8")
+        img_path.unlink()
+        return (image_key, b64)
+    except Exception as e:
+        print(f"[OCR] Read/delete image failed for {image_key}: {e}")
+        return (image_key, None)
+
+
+def download_images_batch(base_dir, items):
+    if not items:
+        return {}
+    results = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as executor:
+        futures = {executor.submit(_download_image_single, base_dir, (ik, mid)): ik for ik, mid in items}
+        for future in concurrent.futures.as_completed(futures):
+            try:
+                image_key, b64 = future.result()
+                if b64:
+                    results[image_key] = b64
+            except Exception as e:
+                ik = futures[future]
+                print(f"[OCR][download] thread exception {ik}: {e}")
+    return results
