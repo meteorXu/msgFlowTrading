@@ -1125,7 +1125,7 @@ def _compress_image(img_path, image_key):
 # ============================================================
 _DOWNLOAD_WORKERS = 6  # 下载并发线程数
 
-# OCR 阶段产物: 真实文字 = "success"；"[图片]" 占位（pre_ocr 跳过 或 兜底）= "failed"。
+# OCR 阶段产物: 真实文字 = "success"；"[图片]" 占位（OCR 关闭或兜底）= "failed"。
 # msgflowweb 的 MessageImage.ocrStatus 仅支持 pending/success/failed，所以用这两种之一。
 _PLACEHOLDER = "[图片]"
 
@@ -1636,18 +1636,16 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             # 组装消息内容：文字 + 图片 OCR 结果（或 [图片]）
             # 全部组装好后，再统一过 filter_content
             # ============================================================
-            pre_ocr = task.get("pre_ocr")
             ocr_enabled = task.get("ocr_enabled", True)
 
-            # 图片处理：OCR 或 跳过（频道级 ocr_enabled=False，或 pre_ocr 前缀不匹配）→ 直接存 [图片]
+            # 图片处理：OCR 或跳过（频道级 ocr_enabled=False）→ 直接存 [图片]
             img_ocr_results = {}  # {img_key: ocr_text}
-            skip_ocr = (not ocr_enabled) or bool(pre_ocr and not raw_text_for_check.startswith(pre_ocr))
+            skip_ocr = not ocr_enabled
             ocr_retry_enabled = bool(image_keys and not skip_ocr)
 
             if image_keys:
                 if skip_ocr:
-                    reason = "ocr disabled for channel" if not ocr_enabled else "pre_ocr"
-                    print(f"[{tid}] Chat {chat_id} skip OCR ({reason}) for msg: {msg_id[:20]}...")
+                    print(f"[{tid}] Chat {chat_id} skip OCR (ocr disabled for channel) for msg: {msg_id[:20]}...")
                 else:
                     print(f"[{tid}] Chat {chat_id} queued OCR async for msg: {msg_id[:20]} images={len(image_keys)}")
                 for ik in image_keys:

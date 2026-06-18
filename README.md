@@ -60,11 +60,6 @@ msgFlowTrading 从指定的飞书群拉取消息，解析富文本（含图片 O
 - 支持 Task 级配置，可以是字符串或字符串列表
 - 消息文本必须以指定前缀开头才发送，否则丢弃
 
-#### 5.4 pre_ocr 跳过（`pre_ocr`）
-
-- 配置文本前缀，当消息文本以此前缀开头时，跳过 OCR 直接标记为 `[图片]`
-- 适合某些群只需要文字不需要图片 OCR 的场景
-
 ### 6. 时间戳处理（skip_time_head）
 
 - 自动检测消息文本是否已包含时间格式（如 `2026-05-29 15:24:42`）
@@ -160,7 +155,6 @@ msgflowtrading/
       "chat_ids": ["oc_xxx"],
       "init_time": "2026-05-30 00:00:00",
       "webhooks": ["https://..."],
-      "pre_ocr": "前缀",
       "filter_content": "前缀",
       "skip_time_head": true,
       "url_patterns": [],
