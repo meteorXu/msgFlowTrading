@@ -27,6 +27,13 @@ from lark_client import (
     is_transient_lark_network_error,
     run_lark,
 )
+from message_parser import (
+    append_link as _append_link,
+    extract_text,
+    extract_text_and_images,
+    extract_urls,
+    is_filtered_link as _is_filtered_link,
+)
 from state_store import (
     STATE_DIR,
     cleanup_zombie_ocr_outboxes,
@@ -57,7 +64,6 @@ _SHORT_LINK_RE = re.compile(
     r"https?://(?:curl\.so|t\.co|bit\.ly|tinyurl\.com|goo\.gl)/[^\s]*"
 )
 _PHONE_RE = re.compile(r"\b1[3-9]\d{9}\b")
-_EXTRACT_URL_RE = re.compile(r"https?://[^\s\)\]\"'>]+")
 _PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n+")
 _QUOTE_SEPARATOR_RE = re.compile(r"(\n|\r\n|\r)\s*-{3,}\s*(\n|\r\n|\r)")
 _TIME_HEAD_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[^\d]\d{2}:\d{2}(?::\d{2})?\b")
@@ -815,47 +821,6 @@ def fetch_link_content(url):
         return [url]
 
 
-def extract_urls(text):
-    """从文本中提取所有 https URL"""
-    return list(dict.fromkeys(_EXTRACT_URL_RE.findall(text)))
-
-
-def _url_type(url):
-    lower = (url or "").lower()
-    if "share.note.youdao.com" in lower:
-        return "youdao"
-    if ".docx" in lower or lower.endswith(".docx"):
-        return "docx"
-    return "other"
-
-
-def _link_ingest_entry(url, source="raw"):
-    return {
-        "url": url,
-        "urlType": _url_type(url),
-        "fetchStatus": "skipped",
-        "source": source,
-    }
-
-
-def _append_link(url, link_entries, seen_link_urls, source="raw"):
-    if not url:
-        return
-    cleaned = url.strip()
-    if not cleaned.startswith(("http://", "https://")):
-        return
-    if cleaned in seen_link_urls:
-        return
-    seen_link_urls.add(cleaned)
-    link_entries.append(_link_ingest_entry(cleaned, source=source))
-
-
-def _is_filtered_link(url, url_pattern_res):
-    if not url:
-        return False
-    return any(url_re.search(url) for url_re in (url_pattern_res or []))
-
-
 # ============================================================
 # 图片压缩(PowerShell + System.Drawing,无临时脚本文件)
 # 图片类型自适应策略
@@ -1128,79 +1093,6 @@ def _extract_text_and_images_legacy(body_content):
                     elif tag == "hr":
                         text_parts.append("-----")
     return text_parts, image_keys
-
-
-def _append_image_key(node, image_keys, seen_image_keys):
-    attrs = node.get("attrs") if isinstance(node.get("attrs"), dict) else {}
-    image_key = node.get("image_key") or attrs.get("image_key")
-    if image_key and image_key not in seen_image_keys:
-        seen_image_keys.add(image_key)
-        image_keys.append(image_key)
-
-
-def _extract_rich_parts(node, text_parts, image_keys, seen_image_keys, link_entries=None, seen_link_urls=None):
-    if isinstance(node, list):
-        for item in node:
-            _extract_rich_parts(item, text_parts, image_keys, seen_image_keys, link_entries, seen_link_urls)
-        return
-
-    if not isinstance(node, dict):
-        return
-
-    tag = node.get("tag")
-    if tag == "text":
-        text_parts.append(node.get("text", ""))
-    elif tag == "img":
-        _append_image_key(node, image_keys, seen_image_keys)
-    elif tag == "a":
-        attrs = node.get("attrs") if isinstance(node.get("attrs"), dict) else {}
-        href = attrs.get("href") or attrs.get("url") or node.get("href") or node.get("url") or ""
-        label = node.get("text", "")
-        if link_entries is not None and seen_link_urls is not None:
-            _append_link(href, link_entries, seen_link_urls, source="rich_a")
-        text_parts.append(f"{label} {href}".strip() if href else label)
-    elif tag == "hr":
-        text_parts.append("-----")
-    elif node.get("image_key"):
-        _append_image_key(node, image_keys, seen_image_keys)
-
-    for value in node.values():
-        if isinstance(value, (dict, list)):
-            _extract_rich_parts(value, text_parts, image_keys, seen_image_keys, link_entries, seen_link_urls)
-
-
-def extract_text_and_images(body_content):
-    """Parse Feishu rich text and collect plain text plus image keys."""
-    if not body_content:
-        return [], [], []
-    try:
-        obj = body_content if isinstance(body_content, (dict, list)) else json.loads(body_content)
-    except Exception:
-        links = []
-        seen_link_urls = set()
-        for url in extract_urls(body_content):
-            _append_link(url, links, seen_link_urls, source="raw_text")
-        return [body_content], [], links
-
-    text_parts = []
-    image_keys = []
-    links = []
-    seen_link_urls = set()
-    if isinstance(obj, dict):
-        plain_text = obj.get("text")
-        if isinstance(plain_text, str) and plain_text:
-            text_parts.append(plain_text)
-    _extract_rich_parts(obj.get("content", obj), text_parts, image_keys, set(), links, seen_link_urls)
-    for part in text_parts:
-        for url in extract_urls(part):
-            _append_link(url, links, seen_link_urls, source="raw_text")
-    return text_parts, image_keys, links
-
-
-def extract_text(body_content):
-    """兼容旧接口:只返回纯文本"""
-    parts, _, _ = extract_text_and_images(body_content)
-    return "\n".join(parts)
 
 
 def _parse_cursor(cur_path):

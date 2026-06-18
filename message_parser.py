@@ -1,0 +1,118 @@
+import json
+import re
+
+
+_EXTRACT_URL_RE = re.compile(r"https?://[^\s\)\]\"'>]+")
+
+
+def extract_urls(text):
+    if not text:
+        return []
+    return list(dict.fromkeys(_EXTRACT_URL_RE.findall(text)))
+
+
+def url_type(url):
+    lower = (url or "").lower()
+    if "share.note.youdao.com" in lower:
+        return "youdao"
+    if ".docx" in lower or lower.endswith(".docx"):
+        return "docx"
+    return "other"
+
+
+def link_ingest_entry(url, source="raw"):
+    return {
+        "url": url,
+        "urlType": url_type(url),
+        "fetchStatus": "skipped",
+        "source": source,
+    }
+
+
+def append_link(url, link_entries, seen_link_urls, source="raw"):
+    if not url:
+        return
+    cleaned = url.strip()
+    if not cleaned.startswith(("http://", "https://")):
+        return
+    if cleaned in seen_link_urls:
+        return
+    seen_link_urls.add(cleaned)
+    link_entries.append(link_ingest_entry(cleaned, source=source))
+
+
+def is_filtered_link(url, url_pattern_res):
+    if not url:
+        return False
+    return any(url_re.search(url) for url_re in (url_pattern_res or []))
+
+
+def _append_image_key(node, image_keys, seen_image_keys):
+    attrs = node.get("attrs") if isinstance(node.get("attrs"), dict) else {}
+    image_key = node.get("image_key") or attrs.get("image_key")
+    if image_key and image_key not in seen_image_keys:
+        seen_image_keys.add(image_key)
+        image_keys.append(image_key)
+
+
+def _extract_rich_parts(node, text_parts, image_keys, seen_image_keys, link_entries=None, seen_link_urls=None):
+    if isinstance(node, list):
+        for item in node:
+            _extract_rich_parts(item, text_parts, image_keys, seen_image_keys, link_entries, seen_link_urls)
+        return
+
+    if not isinstance(node, dict):
+        return
+
+    tag = node.get("tag")
+    if tag == "text":
+        text_parts.append(node.get("text", ""))
+    elif tag == "img":
+        _append_image_key(node, image_keys, seen_image_keys)
+    elif tag == "a":
+        attrs = node.get("attrs") if isinstance(node.get("attrs"), dict) else {}
+        href = attrs.get("href") or attrs.get("url") or node.get("href") or node.get("url") or ""
+        label = node.get("text", "")
+        if link_entries is not None and seen_link_urls is not None:
+            append_link(href, link_entries, seen_link_urls, source="rich_a")
+        text_parts.append(f"{label} {href}".strip() if href else label)
+    elif tag == "hr":
+        text_parts.append("-----")
+    elif node.get("image_key"):
+        _append_image_key(node, image_keys, seen_image_keys)
+
+    for value in node.values():
+        if isinstance(value, (dict, list)):
+            _extract_rich_parts(value, text_parts, image_keys, seen_image_keys, link_entries, seen_link_urls)
+
+
+def extract_text_and_images(body_content):
+    if not body_content:
+        return [], [], []
+    try:
+        obj = body_content if isinstance(body_content, (dict, list)) else json.loads(body_content)
+    except Exception:
+        links = []
+        seen_link_urls = set()
+        for url in extract_urls(body_content):
+            append_link(url, links, seen_link_urls, source="raw_text")
+        return [body_content], [], links
+
+    text_parts = []
+    image_keys = []
+    links = []
+    seen_link_urls = set()
+    if isinstance(obj, dict):
+        plain_text = obj.get("text")
+        if isinstance(plain_text, str) and plain_text:
+            text_parts.append(plain_text)
+    _extract_rich_parts(obj.get("content", obj), text_parts, image_keys, set(), links, seen_link_urls)
+    for part in text_parts:
+        for url in extract_urls(part):
+            append_link(url, links, seen_link_urls, source="raw_text")
+    return text_parts, image_keys, links
+
+
+def extract_text(body_content):
+    parts, _, _ = extract_text_and_images(body_content)
+    return "\n".join(parts)
