@@ -219,8 +219,6 @@ _SILICONFLOW_KEY_ENV_NAMES = (
 _ENV_FILE_NAMES = (
     ".env.local",
     ".env.production",
-    ".env.vercel.runtime",
-    ".env.vercel.runtime2",
     ".env",
 )
 

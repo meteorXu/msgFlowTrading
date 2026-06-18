@@ -17,5 +17,3 @@ Thumbs.db
 .env.local
 _params_msg.json
 head_version.txt
-
-.vercel

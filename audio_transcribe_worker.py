@@ -10,7 +10,7 @@ Background worker for MsgFlow audio links:
 5. Transcribe each chunk with OpenAI audio transcription.
 6. POST the merged transcript and chunk records back to msgFlowWeb.
 
-This intentionally runs outside Vercel because downloads, ffmpeg and ASR can take minutes.
+This intentionally runs as an external worker because downloads, ffmpeg and ASR can take minutes.
 """
 
 from __future__ import annotations
