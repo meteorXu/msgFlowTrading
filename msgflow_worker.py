@@ -29,14 +29,12 @@ from lark_client import (
 )
 from message_parser import (
     append_link as _append_link,
-    extract_text,
     extract_text_and_images,
     extract_urls,
     is_filtered_link as _is_filtered_link,
 )
 from state_store import (
     STATE_DIR,
-    cleanup_zombie_ocr_outboxes,
     load_ingest_outbox,
     load_ocr_retry_outbox,
     save_ingest_outbox,
@@ -198,19 +196,6 @@ def _ingest_to_msgflowweb(channel_uuid, messages, cfg):
     return False
 
 
-def _ingest_outbox_path(channel_uuid):
-    from state_store import ingest_outbox_path
-    return ingest_outbox_path(channel_uuid)
-
-
-def _load_ingest_outbox(channel_uuid):
-    return load_ingest_outbox(channel_uuid)
-
-
-def _save_ingest_outbox(channel_uuid, ingest_queue):
-    save_ingest_outbox(channel_uuid, ingest_queue)
-
-
 def _flush_ingest_queue(channel_uuid, ingest_queue, cfg):
     if not channel_uuid or not ingest_queue:
         return True
@@ -218,37 +203,11 @@ def _flush_ingest_queue(channel_uuid, ingest_queue, cfg):
     ok = _ingest_to_msgflowweb(channel_uuid, pending, cfg)
     if ok:
         for msg in pending:
-            _update_message_state(channel_uuid, msg.get("feishuMsgId"), ingested=True)
+            update_message_state(channel_uuid, msg.get("feishuMsgId"), ingested=True)
         del ingest_queue[:len(pending)]
     else:
         print(f"[INGEST] keeping {len(ingest_queue)} queued message(s) for final retry")
     return ok
-
-
-def _message_state_path(channel_uuid):
-    from state_store import message_state_path
-    return message_state_path(channel_uuid)
-
-
-def _update_message_state(channel_uuid, feishu_msg_id, **fields):
-    update_message_state(channel_uuid, feishu_msg_id, **fields)
-
-
-def _ocr_retry_outbox_path(channel_uuid):
-    from state_store import ocr_retry_outbox_path
-    return ocr_retry_outbox_path(channel_uuid)
-
-
-def _load_ocr_retry_outbox(channel_uuid):
-    return load_ocr_retry_outbox(channel_uuid)
-
-
-def _cleanup_zombie_ocr_outboxes():
-    cleanup_zombie_ocr_outboxes()
-
-
-def _save_ocr_retry_outbox(channel_uuid, entries):
-    save_ocr_retry_outbox(channel_uuid, entries)
 
 
 _TEXT_SUFFICIENT_PATTERNS = (
@@ -279,7 +238,7 @@ def _text_self_sufficient(content):
 def _enqueue_ocr_retry_entries(channel_uuid, entries):
     if not channel_uuid or not entries:
         return
-    current = _load_ocr_retry_outbox(channel_uuid)
+    current = load_ocr_retry_outbox(channel_uuid)
     by_key = {
         item.get("imageKey"): item
         for item in current
@@ -294,7 +253,7 @@ def _enqueue_ocr_retry_entries(channel_uuid, entries):
             added += 1
         by_key[image_key] = {**by_key.get(image_key, {}), **entry}
     merged = list(by_key.values())
-    _save_ocr_retry_outbox(channel_uuid, merged)
+    save_ocr_retry_outbox(channel_uuid, merged)
     if added:
         print(f"[OCR][retry] queued {added} image(s), pending={len(merged)}")
 
@@ -313,7 +272,7 @@ def _format_ocr_backfill_time(created_at):
 
 
 def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=None, group_name=None, limit=10, chat_id=None):
-    queue = _load_ocr_retry_outbox(channel_uuid)
+    queue = load_ocr_retry_outbox(channel_uuid)
     if not queue:
         return
     batch = queue[:limit]
@@ -324,7 +283,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
         if entry.get("imageKey") and (entry.get("messageId") or entry.get("feishuMsgId"))
     ]
     if not download_items:
-        _save_ocr_retry_outbox(channel_uuid, rest)
+        save_ocr_retry_outbox(channel_uuid, rest)
         return
 
     # 透传上下文给引擎:首次(attempts==0)走 Paddle 主路,补 OCR(attempts>=1)走 MiniMax。
@@ -345,7 +304,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
         retry_results = ocr_images_batch(key_to_b64, filters, task_tid=task_tid, ctx_by_key=ctx_by_key)
     except Exception as e:
         print(f"[OCR][retry] batch failed: {e}")
-        _save_ocr_retry_outbox(channel_uuid, queue)
+        save_ocr_retry_outbox(channel_uuid, queue)
         return
 
     # 整批 OCR 全失败（常见于上游 MiniMax 1033/2056/网络瞬断）→ 立即释放锁，
@@ -360,7 +319,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
             f"({len(retry_results)}/{len(download_items)} attempted), "
             f"releasing lock; queue will retry next cycle"
         )
-        _save_ocr_retry_outbox(channel_uuid, queue)
+        save_ocr_retry_outbox(channel_uuid, queue)
         return
 
     import ocr_engine as _ocr_eng
@@ -388,7 +347,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
         # 终态"无文字":确认图中无字,移出队列、不重试、不入正文
         if _NO_TEXT is not None and raw == _NO_TEXT:
             no_text_count += 1
-            _update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
+            update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
             print(f"[OCR][retry] DROP no_text channel={group_name} channel_uuid={channel_uuid} "
                   f"msg={str(entry.get('feishuMsgId'))[:24]} image_key={image_key} "
                   f"attempts={entry.get('attempts')}")
@@ -397,7 +356,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
         # OCR 失败(None)或占位 → 重试
         if not raw or raw == "[图片]":
             entry["attempts"] = int(entry.get("attempts") or 0) + 1
-            _update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_failed", ocrAttempts=entry["attempts"])
+            update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_failed", ocrAttempts=entry["attempts"])
             still_pending.append(entry)
             continue
 
@@ -407,7 +366,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
         if not cleaned:
             # 清洗后全空(纯引流水印)→ 终态丢弃,不重试不入库
             filtered_count += 1
-            _update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
+            update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
             print(f"[OCR][retry] DROP filtered_empty channel={group_name} "
                   f"msg={str(entry.get('feishuMsgId'))[:24]} image_key={image_key} "
                   f"(OCR 原文清洗后全为噪声)")
@@ -435,7 +394,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
         if ok:
             print(f"[OCR][retry] updated {len(ingest_messages)} message(s) in msgflowweb")
             for msg in ingest_messages:
-                _update_message_state(channel_uuid, msg.get("feishuMsgId"), ocrStatus="ocr_success")
+                update_message_state(channel_uuid, msg.get("feishuMsgId"), ocrStatus="ocr_success")
             if webhooks and _webhook_allowed(group_name):
                 for msg in ingest_messages:
                     msg_id = msg.get("feishuMsgId")
@@ -456,7 +415,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
                         group_name or "OCR补发",
                         header_label=group_name,
                     )
-                    _update_message_state(
+                    update_message_state(
                         channel_uuid,
                         msg_id,
                         ocrWebhookBackfillPushed=bool(sent),
@@ -476,7 +435,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
                     if original:
                         still_pending.append(original)
 
-    _save_ocr_retry_outbox(channel_uuid, still_pending + rest)
+    save_ocr_retry_outbox(channel_uuid, still_pending + rest)
 
 
 def send_notify(text, notify_ids=None):
@@ -541,29 +500,6 @@ def _send_notify_one(text, uid):
         if data_file.exists(): data_file.unlink()
         if params_file.exists(): params_file.unlink()
 
-
-def _check_auth_error(result):
-    """检测 Lark API auth 过期错误,返回 True 表示需要重新登录"""
-    if result.get("code") in (-1, -2):
-        return False
-    msg = result.get("msg", "")
-    if result.get("code") == 99991663:
-        return True
-    if "token expired" in msg.lower() or "invalid token" in msg.lower():
-        return True
-    if "unauthorized" in msg.lower() or "permission denied" in msg.lower():
-        return True
-    return False
-
-
-def _is_transient_lark_network_error(result):
-    msg = str(result.get("msg", "")).lower()
-    return (
-        "lookup open.feishu.cn" in msg
-        or "no such host" in msg
-        or "connection timed out" in msg
-        or "timeout" in msg
-    )
 
 
 # webhook 推送白名单:仅这些频道继续推 webhook;其余群已迁移到 www.msgflow.vip,发完告别语即停推。
@@ -1150,7 +1086,7 @@ def process_task(tid, task, filters, notify_ids=None, cfg=None):
 
     channel_uuid = task.get("channelUuid", "")
     total_count = 0
-    ingest_queue = _load_ingest_outbox(channel_uuid) if channel_uuid else []
+    ingest_queue = load_ingest_outbox(channel_uuid) if channel_uuid else []
 
     try:
         ingest_batch_size = max(1, int((cfg or {}).get("msgflowweb_ingest_batch_size") or 20))
@@ -1159,10 +1095,10 @@ def process_task(tid, task, filters, notify_ids=None, cfg=None):
 
     def ingest_flush(force=False):
         if not force and len(ingest_queue) < ingest_batch_size:
-            _save_ingest_outbox(channel_uuid, ingest_queue)
+            save_ingest_outbox(channel_uuid, ingest_queue)
             return True
         ok = _flush_ingest_queue(channel_uuid, ingest_queue, cfg)
-        _save_ingest_outbox(channel_uuid, ingest_queue)
+        save_ingest_outbox(channel_uuid, ingest_queue)
         return ok
 
     for entry in normalized:
@@ -1252,7 +1188,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     print(f"[{tid}] Chat {chat_id} init_time msg has no valid create_time (got: {last_ct!r}), will use page_token later")
             else:
                 print(f"[{tid}] Chat {chat_id} init_time query failed: code={r.get('code')}")
-            if _check_auth_error(r):
+            if check_auth_error(r):
                 send_notify(f"🔑 Task {tid} Auth Expired\n\n{group_name}\n需要重新登录 lark-cli auth login", notify_ids=notify_ids)
                 sys.exit(1)
         else:
@@ -1274,7 +1210,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     cur.write_text(f"{last_id}|{last_ct}", encoding="utf-8")
                     print(f"[{tid}] Chat {chat_id} cursor restored: msg_id={last_id}, ct={last_ct}")
                     return 0  # 只建立 cursor，不处理历史消息
-            elif _check_auth_error(r_latest):
+            elif check_auth_error(r_latest):
                 send_notify(f"🔑 Task {tid} Auth Expired\n\n{group_name}\n需要重新登录 lark-cli auth login", notify_ids=notify_ids)
                 sys.exit(1)
             else:
@@ -1327,10 +1263,10 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
         if r.get("code") != 0:
             err_msg = f"API err {r.get('code')}: {r.get('msg', '')}"
             print(f"[{tid}] Chat {chat_id} {err_msg}")
-            if _is_transient_lark_network_error(r):
+            if is_transient_lark_network_error(r):
                 print(f"[{tid}] Chat {chat_id} transient Lark network error, skip notify this cycle")
                 break
-            if _check_auth_error(r):
+            if check_auth_error(r):
                 send_notify(f"🔑 Task {tid} Auth Expired\n\n{group_name}\n需要重新登录 lark-cli auth login", notify_ids=notify_ids)
                 break
             send_notify(f"❌ Task {tid} / Chat {chat_id} API Error\n\n{group_name}\n{err_msg}", notify_ids=notify_ids)
@@ -1346,7 +1282,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             ct = item.get("create_time", "") or ""
             ymd_hms = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(ct[:10]))) if ct.isdigit() and len(ct) >= 13 else "??:??"
             channel_uuid = task.get("channelUuid")
-            _update_message_state(channel_uuid, msg_id, fetched=True, fetchedAt=ymd_hms)
+            update_message_state(channel_uuid, msg_id, fetched=True, fetchedAt=ymd_hms)
             print(f"[{tid}] __FETCHED__ msg={msg_id}")
 
             body_content = item.get("body", {}).get("content", "")
@@ -1484,7 +1420,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     **({"images": images_payload} if images_payload else {}),
                     **({"links": links_payload} if links_payload else {}),
                 })
-                _update_message_state(
+                update_message_state(
                     task.get("channelUuid"),
                     msg_id,
                     ingestQueued=True,
@@ -1526,11 +1462,11 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     ok = _send_card(para, ymd_hms, webhooks, tid, group_name, header_label=header_label, skip_time_head=skip_time_head)
                     if not ok:
                         print(f"[{tid}] __PUSH_FAIL__")
-                        _update_message_state(task.get("channelUuid"), msg_id, pushed=False)
+                        update_message_state(task.get("channelUuid"), msg_id, pushed=False)
                         send_notify(f"❌ Task {tid} Webhook Fail\n\n{group_name}\nmsg_id={msg_id}", notify_ids=notify_ids)
                     else:
                         print(f"[{tid}] __PUSH_OK__")
-                        _update_message_state(task.get("channelUuid"), msg_id, pushed=True)
+                        update_message_state(task.get("channelUuid"), msg_id, pushed=True)
                 else:
                     print(f"[{tid}] __PUSH_SKIP__ no webhook configured")
                 count += 1
@@ -1580,3 +1516,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
