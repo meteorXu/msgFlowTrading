@@ -47,7 +47,6 @@ sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
 BASE_DIR = Path(__file__).parent.resolve()
 CONFIG_FILE = BASE_DIR / "sync_config.json"
-OCR_SCRIPT = BASE_DIR / "ocr_engine.py"
 
 MAX_MSG_LENGTH = 30000
 USER_NOTIFY_ID = None  # 启动时从配置文件加载
@@ -974,61 +973,6 @@ def ocr_images_batch(image_key_to_b64, filters, task_tid=None, ctx_by_key=None):
     ocr_mod = import_module("ocr_engine")
     ocr_results = ocr_mod.ocr_batch(items, task_tid=task_tid, contexts=contexts)
     return {ik: text for ik, text in zip(keys, ocr_results)}
-
-
-def _extract_text_and_images_legacy(body_content):
-    """从 Feishu post body.content 解析纯文本和图片列表"""
-    if not body_content:
-        return [], []
-    try:
-        obj = json.loads(body_content)
-    except Exception:
-        return [body_content], []
-
-    text_parts = []
-    image_keys = []
-    content = obj.get("content", [])
-    for group in content:
-        if not isinstance(group, list):
-            continue
-        for inner in group:
-            if not isinstance(inner, list):
-                if isinstance(inner, dict):
-                    tag = inner.get("tag")
-                    if tag == "text":
-                        text_parts.append(inner.get("text", ""))
-                    elif tag == "img":
-                        ik = inner.get("image_key", "")
-                        if ik:
-                            image_keys.append(ik)
-                    elif tag == "a":
-                        # Feishu 超链接标签: 只输出 href 原样文本
-                        href = inner.get("attrs", {}).get("href", "")
-                        if href:
-                            text_parts.append(href)
-                        else:
-                            text_parts.append(inner.get("text", ""))
-                    elif tag == "hr":
-                        text_parts.append("-----")
-            else:
-                for seg in inner:
-                    if isinstance(seg, dict):
-                        tag = seg.get("tag")
-                        if tag == "text":
-                            text_parts.append(seg.get("text", ""))
-                        elif tag == "img":
-                            ik = seg.get("image_key", "")
-                            if ik:
-                                image_keys.append(ik)
-                        elif tag == "a":
-                            href = seg.get("attrs", {}).get("href", "")
-                            if href:
-                                text_parts.append(href)
-                            else:
-                                text_parts.append(seg.get("text", ""))
-                    elif tag == "hr":
-                        text_parts.append("-----")
-    return text_parts, image_keys
 
 
 def _parse_cursor(cur_path):
