@@ -104,6 +104,13 @@ class _SlidingRateLimiter:
                 except OSError:
                     pass
                 _time.sleep(0.01)
+            except PermissionError:
+                # Windows 特有:多进程抢锁时文件处于"pending delete"等状态,
+                # O_CREAT|O_EXCL 可能抛 PermissionError 而非 FileExistsError。当作锁忙重试,绝不冒泡。
+                _time.sleep(0.01)
+            except OSError:
+                # 其它文件系统瞬时错误,同样当锁忙重试,不阻断 OCR(限流 fail-open)
+                _time.sleep(0.01)
         return False
 
     def _funlock(self):
@@ -1105,8 +1112,11 @@ def _ocr_one(args, task_tid=None, ctx=None):
                     wm = {"applied": False, "reason": f"wm_error:{type(_wexc).__name__}"}
             wm_fields = {"wm_applied": wm.get("applied"), "wm_red_ratio": wm.get("red_ratio"),
                          "wm_ms": wm.get("elapsed_ms"), "wm_reason": wm.get("reason")} if wm else {}
-            # 客户端限流:撞 RPM/TPM 前主动等待
-            rl_handle, rl_waited = _sf_rate_limiter.acquire(OCR_SF_TOKEN_RESERVE)
+            # 客户端限流:撞 RPM/TPM 前主动等待。限流器是非关键优化,任何异常都不得打断 OCR。
+            try:
+                rl_handle, rl_waited = _sf_rate_limiter.acquire(OCR_SF_TOKEN_RESERVE)
+            except Exception:
+                rl_handle, rl_waited = None, 0.0
             if rl_waited > 0.5:
                 _ocr_log(f"{msg_tag} siliconflow rate-limit waited {rl_waited:.1f}s", task_tid=task_tid)
             sf_tokens = OCR_SF_TOKEN_RESERVE
@@ -1116,7 +1126,10 @@ def _ocr_one(args, task_tid=None, ctx=None):
                     with _paddle_semaphore:
                         text, finish_reason, sf_tokens = _call_siliconflow_ocr(b64_for_paddle, model, OCR_PRIMARY_TIMEOUT_SEC)
                 finally:
-                    _sf_rate_limiter.reconcile(rl_handle, sf_tokens)
+                    try:
+                        _sf_rate_limiter.reconcile(rl_handle, sf_tokens)
+                    except Exception:
+                        pass
                 latency_ms = int((_time.perf_counter() - t0) * 1000)
                 cleaned = _clean_ocr_text(text)
                 verdict = _classify_ocr_text(cleaned)
