@@ -19,7 +19,6 @@ ocr_engine.py - 图片 OCR 引擎(双路由 + 兜底 + 熔断 + 缓存 + 结构�
 import base64
 import concurrent.futures
 import datetime
-import hashlib
 import json
 import os
 import re
@@ -30,6 +29,9 @@ import traceback
 from pathlib import Path
 
 import requests
+from ocr_cache import cache_get as _cache_get
+from ocr_cache import cache_put as _cache_put
+from ocr_cache import image_sha256 as _image_sha256
 from ocr_logging import (
     get_llm_count_today as _get_llm_count_today,
     increment_llm_count as _increment_llm_count,
@@ -216,11 +218,6 @@ _siliconflow_pause_until_ts = 0.0
 _siliconflow_pause_reason = None
 _MINIMAX_QUOTA_STATE_FILE = STATE_DIR / "minimax_ocr_quota_state.json"
 _SILICONFLOW_PAUSE_STATE_FILE = STATE_DIR / "siliconflow_ocr_pause_state.json"
-_OCR_CACHE_FILE = STATE_DIR / "ocr_cache.json"
-_ocr_cache_lock = threading.Lock()
-OCR_CACHE_MAX_ENTRIES = int(os.environ.get("OCR_CACHE_MAX_ENTRIES", "5000"))
-OCR_CACHE_TTL_DAYS = int(os.environ.get("OCR_CACHE_TTL_DAYS", "14"))
-
 _MINIMAX_KEY_ENV_NAMES = (
     "MINIMAX_API_KEY",
     "MiniMax_API_KEY",
@@ -719,60 +716,6 @@ def _minimax_quota_pause_remaining():
             reason = _minimax_pause_reason
         remaining = int(until - _time.time())
     return max(0, remaining), reason
-
-
-# ============================================================
-# 内容哈希缓存:同一张图(即使 image_key 变了)不重复 OCR
-# ============================================================
-def _image_sha256(b64_or_bytes):
-    if isinstance(b64_or_bytes, str):
-        try:
-            raw = base64.b64decode(b64_or_bytes, validate=False)
-        except Exception:
-            raw = b64_or_bytes.encode("utf-8", "replace")
-    else:
-        raw = b64_or_bytes
-    return hashlib.sha256(raw).hexdigest()
-
-
-def _cache_load():
-    try:
-        return json.loads(_OCR_CACHE_FILE.read_text(encoding="utf-8-sig"))
-    except Exception:
-        return {}
-
-
-def _cache_get(img_hash):
-    with _ocr_cache_lock:
-        entry = _cache_load().get(img_hash)
-    if not entry:
-        return None
-    try:
-        ts = float(entry.get("ts") or 0)
-        if _time.time() - ts > OCR_CACHE_TTL_DAYS * 86400:
-            return None
-    except Exception:
-        pass
-    return entry.get("text") or None
-
-
-def _cache_put(img_hash, text, provider, model):
-    if not text:
-        return
-    with _ocr_cache_lock:
-        cache = _cache_load()
-        cache[img_hash] = {"text": text, "provider": provider, "model": model,
-                           "ts": _time.time()}
-        # 容量上限:超了按 ts 淘汰最旧的
-        if len(cache) > OCR_CACHE_MAX_ENTRIES:
-            for k in sorted(cache, key=lambda k: cache[k].get("ts", 0))[: len(cache) - OCR_CACHE_MAX_ENTRIES]:
-                cache.pop(k, None)
-        tmp = _OCR_CACHE_FILE.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
-        try:
-            tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(_OCR_CACHE_FILE)
-        except Exception as exc:
-            print(f"[OCR] cache write failed: {exc}", file=sys.stderr)
 
 
 # ============================================================
