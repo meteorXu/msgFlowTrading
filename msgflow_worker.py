@@ -27,6 +27,7 @@ from lark_client import (
     is_transient_lark_network_error,
     run_lark,
 )
+from content_filter import clean_text, split_paragraphs
 from message_parser import (
     append_link as _append_link,
     extract_text_and_images,
@@ -56,29 +57,7 @@ STATE_DIR.mkdir(exist_ok=True)
 _HTTP = requests.Session()
 _HTTP.mount("http://", requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=50))
 _HTTP.mount("https://", requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=50))
-_OCR_NOISE_RE = re.compile(r"图片中没有文字|该图片中没有文字")
-_SHORT_LINK_RE = re.compile(
-    r"https?://(?:curl\.so|t\.co|bit\.ly|tinyurl\.com|goo\.gl)/[^\s]*"
-)
-_PHONE_RE = re.compile(r"\b1[3-9]\d{9}\b")
-_PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n+")
-_QUOTE_SEPARATOR_RE = re.compile(r"(\n|\r\n|\r)\s*-{3,}\s*(\n|\r\n|\r)")
 _TIME_HEAD_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[^\d]\d{2}:\d{2}(?::\d{2})?\b")
-_PROMO_ACCOUNT_RE = re.compile(
-    r"(?:加|添加|联系)\s*(?:微信|vx|v信|VX|V信)\s*[：:]?\s*[A-Za-z0-9_-]{4,}",
-    re.IGNORECASE,
-)
-# prp 引流号:prp / prp78 / prp787 / prp7878 全杀(含光秃秃的 prp)。prp 在本场景不会是正文。
-_PROMO_PRP_RE = re.compile(r"prp\d*", re.IGNORECASE)
-# "X物微信"水印:OCR 把"小植物"识花成 植物/物/宠物/木条… 但"物微信"核心稳定;锚定该核心,
-# 不吃前面的重要内容(如"买入002345"),连带可选冒号一起删。
-_PROMO_PLANT_RE = re.compile(r"[小植]{0,2}物微信\s*[：:]?")
-# 通用"微信：号"引流标记:删"微信+冒号"及冒号后【紧邻无空格】的号(微信号各种组合)。
-# 不吃冒号前内容(保住"赛道杰"/"买入002345"),也不吃冒号后【有空格】的合法内容(如"微信: VC")。
-_PROMO_WX_RE = re.compile(r"微信\s*[：:][A-Za-z0-9]*")
-# VX(微信)引流标记:只删 "VX："/"v信：" 这个标记本身(含全/半角冒号),
-# 保留前面的内容(前缀可能是有效信息,不做整行删除)。
-_PROMO_VX_RE = re.compile(r"(?i)(?:vx|v信)\s*[：:]")
 
 
 @contextmanager
@@ -567,81 +546,9 @@ def send_card(text, time_str, webhooks):
     return _send_card(text, time_str, webhooks, "?", "?")
 
 
-def _is_regex(s):
-    """判断关键词是否为正则表达式(以明显正则特征开头)"""
-    return s[0:1] in ('^', '(', '[') or s.startswith(('\\d', '\\w', '\\s', '\\b'))
-
-def _keyword_variants(keyword):
-    variants = [keyword]
-    if "\\+" in keyword:
-        variants.append(keyword.replace("\\+", "+"))
-    if "\\" in keyword:
-        variants.append(keyword.replace("\\", ""))
-    seen = set()
-    for item in variants:
-        if item and item not in seen:
-            seen.add(item)
-            yield item
-
-
-def clean_text(content, kws=None, url_patterns=None, url_pattern_res=None):
-    """过滤关键词、URL、OCR 失效提示和手机号,返回干净文本"""
-    # OCR 失效通用提示(正则)
-    content = _OCR_NOISE_RE.sub("", content)
-    content = _PROMO_ACCOUNT_RE.sub("", content)
-    content = _PROMO_PRP_RE.sub("", content)
-    content = _PROMO_VX_RE.sub("", content)
-    content = _PROMO_PLANT_RE.sub("", content)
-    content = _PROMO_WX_RE.sub("", content)
-
-    # 关键词过滤(支持正则,检测开头特征)
-    # 按长度降序处理:长词优先,避免短词(如"小植物")先把长词
-    # (如"非小植物群随机出坑票跌停")中间挖空,导致长词再也匹配不上而漏过滤。
-    if kws:
-        for k in sorted((k for k in kws if isinstance(k, str)), key=len, reverse=True):
-            if k.startswith("regex:"):
-                try:
-                    content = re.sub(k[len("regex:"):], "", content)
-                except re.error:
-                    pass
-            elif _is_regex(k):
-                content = re.sub(k, "", content)
-            else:
-                for variant in _keyword_variants(k):
-                    content = content.replace(variant, "")
-
-    # URL 过滤(过滤黑名单域名)
-    if url_pattern_res:
-        for url_re in url_pattern_res:
-            content = url_re.sub("", content)
-    elif url_patterns:
-        for pat in url_patterns:
-            content = re.sub(r"https?://" + re.escape(pat) + r"[^\s]*", "", content)
-
-    # 过滤短链接(curl 等短链服务)
-    content = _SHORT_LINK_RE.sub("", content)
-
-    # 手机号脱敏(1xx 开头,11位数字)
-    content = _PHONE_RE.sub('****_mask****', content)
-
-    return content.strip()
-
-
 # ============================================================
 # 链接抓取引擎(支持有道云笔记、docx)
 # ============================================================
-def split_paragraphs(text):
-    """按空行切分文本,返回段落列表(去除空段落)。
-    飞书回复引用分隔符（--- 行）不单独成段，而是合并到前一段。"""
-    # 先将回复引用分隔符行（---）及其前后的段落级换行合并为普通空格，
-    # 防止 --- 行被误判为独立段落。
-    # 匹配: (换行)(零或多空白+至少3个-)(换行) → 替换为 " \2"（分隔符内容保留，但前后换行变空格）
-    text = _QUOTE_SEPARATOR_RE.sub(r' \2', text)
-    # 再按段落级空行切分
-    parts = _PARAGRAPH_SPLIT_RE.split(text)
-    return [p.strip() for p in parts if p.strip()]
-
-
 def fetch_youdao_note(url):
     """抓取有道云笔记分享页面正文,按空行分段返回
     超时或失败时返回原文链接(保留链接文本,不丢失)。"""
