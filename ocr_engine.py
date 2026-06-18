@@ -32,6 +32,7 @@ import requests
 from ocr_cache import cache_get as _cache_get
 from ocr_cache import cache_put as _cache_put
 from ocr_cache import image_sha256 as _image_sha256
+from image_meta import image_meta as _image_meta
 from ocr_logging import (
     get_llm_count_today as _get_llm_count_today,
     increment_llm_count as _increment_llm_count,
@@ -39,6 +40,7 @@ from ocr_logging import (
     ocr_event as _ocr_event,
     ocr_log as _ocr_log,
 )
+from ocr_quality import classify_ocr_text as _classify_ocr_text
 
 try:
     import wm_remove as _wm  # OpenCV 去红水印(仅小聊天图;缺 cv2 时下方自动降级)
@@ -716,100 +718,6 @@ def _minimax_quota_pause_remaining():
             reason = _minimax_pause_reason
         remaining = int(until - _time.time())
     return max(0, remaining), reason
-
-
-# ============================================================
-# 质量门控:空 / 重复循环幻觉(LOOP) / 截断
-# ============================================================
-def _max_consecutive_repeat(tokens):
-    best = cur = 1 if tokens else 0
-    for i in range(1, len(tokens)):
-        cur = cur + 1 if tokens[i] == tokens[i - 1] else 1
-        if cur > best:
-            best = cur
-    return best
-
-
-def _classify_ocr_text(text):
-    """返回 'empty' | 'loop' | 'good'。
-
-    LOOP 判定(覆盖空格分隔的数字/价格阶梯 与 中文无空格片段两类幻觉):
-      - 某 token 连续重复 >= 15;或
-      - 文本较长(>200)且 唯一token占比 < 0.25;或
-      - 文本较长(>300)且 前 6~12 字片段重复出现 > 12 次。
-    """
-    t = (text or "").strip()
-    if not t:
-        return "empty"
-    toks = t.split()
-    if _max_consecutive_repeat(toks) >= 15:
-        return "loop"
-    if len(toks) > 1 and len(t) > 200 and len(set(toks)) / len(toks) < 0.25:
-        return "loop"
-    if len(t) > 300:
-        for L in (6, 8, 10, 12):
-            if t.count(t[:L]) > 12:
-                return "loop"
-    return "good"
-
-
-def _image_dims_from_bytes(raw):
-    """无依赖地从图片字节头解析 (width, height)。支持 PNG/JPEG/GIF/BMP。
-    解析不出返回 (0, 0)。不依赖 PIL —— worker 的 python 不一定装了 PIL。"""
-    n = len(raw)
-    if n < 26:
-        return 0, 0
-    try:
-        # PNG: 8字节签名 + IHDR(width@16, height@20,大端)
-        if raw[:8] == b"\x89PNG\r\n\x1a\n":
-            return int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
-        # GIF: width@6, height@8(小端)
-        if raw[:6] in (b"GIF87a", b"GIF89a"):
-            return int.from_bytes(raw[6:8], "little"), int.from_bytes(raw[8:10], "little")
-        # BMP: width@18, height@22(小端,有符号)
-        if raw[:2] == b"BM":
-            w = int.from_bytes(raw[18:22], "little", signed=True)
-            h = int.from_bytes(raw[22:26], "little", signed=True)
-            return abs(w), abs(h)
-        # JPEG: 扫描 SOF 段
-        if raw[:2] == b"\xff\xd8":
-            i = 2
-            while i + 9 < n:
-                if raw[i] != 0xFF:
-                    i += 1
-                    continue
-                marker = raw[i + 1]
-                if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
-                              0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
-                    h = int.from_bytes(raw[i + 5:i + 7], "big")
-                    w = int.from_bytes(raw[i + 7:i + 9], "big")
-                    return w, h
-                if marker == 0x01 or 0xD0 <= marker <= 0xD9:
-                    i += 2  # 无长度的独立标记
-                else:
-                    i += 2 + int.from_bytes(raw[i + 2:i + 4], "big")  # 带长度的段
-    except Exception:
-        return 0, 0
-    return 0, 0
-
-
-def _image_meta(b64_data):
-    """返回 (size_bytes, width, height) — 解析失败 dims 给 0。"""
-    try:
-        raw = base64.b64decode(b64_data, validate=False)
-    except Exception:
-        return (len(b64_data), 0, 0)
-    w, h = _image_dims_from_bytes(raw)
-    if not w or not h:
-        # 头部解析不出时,若 PIL 可用再兜底一次(支持 WEBP 等)
-        try:
-            from PIL import Image
-            import io as _io
-            with Image.open(_io.BytesIO(raw)) as im:
-                w, h = im.size
-        except Exception:
-            pass
-    return (len(raw), w, h)
 
 
 OCR_PROMPT = (
