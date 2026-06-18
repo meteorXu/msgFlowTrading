@@ -28,6 +28,7 @@ from lark_client import (
     run_lark,
 )
 from content_filter import clean_text, split_paragraphs
+from ingest_client import flush_ingest_queue, ingest_to_msgflowweb
 from message_parser import (
     append_link as _append_link,
     extract_text_and_images,
@@ -133,63 +134,6 @@ def _chat_file_lock(chat_id):
                     lease_path.unlink()
             except Exception:
                 pass
-
-
-def _ingest_to_msgflowweb(channel_uuid, messages, cfg):
-    """将消息 POST 到 msgflowweb /api/ingest"""
-    cfg = cfg or {}
-    url = cfg.get("msgflowweb_ingest_url")
-    token = cfg.get("msgflowweb_ingest_token")
-    if not url or not token:
-        print("[INGEST] skipped: msgflowweb_ingest_url/token not configured")
-        return True
-    link_payload_count = 0
-    for msg in messages:
-        links = msg.get("links")
-        if not links:
-            continue
-        try:
-            parsed = json.loads(links) if isinstance(links, str) else links
-            link_payload_count += len(parsed) if isinstance(parsed, list) else 1
-        except Exception:
-            link_payload_count += 1
-    print(f"[INGEST] posting channel={channel_uuid} messages={len(messages)} links={link_payload_count}")
-    try:
-        resp = _HTTP.post(url, json={
-            "channelId": channel_uuid,
-            "messages": messages,
-        }, headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-        }, timeout=15)
-        if resp.status_code == 200:
-            data = resp.json()
-            print(
-                f"[INGEST] -> msgflowweb {data.get('newCount', 0)} new, "
-                f"{data.get('skipCount', 0)} skip, "
-                f"{data.get('updatedImageCount', 0)} ocr_image_update, "
-                f"{data.get('updatedMessageCount', 0)} message_update"
-            )
-            return True
-        else:
-            print(f"[INGEST] msgflowweb error {resp.status_code}: {resp.text[:100]}")
-    except Exception as e:
-        print(f"[INGEST] failed: {e}")
-    return False
-
-
-def _flush_ingest_queue(channel_uuid, ingest_queue, cfg):
-    if not channel_uuid or not ingest_queue:
-        return True
-    pending = list(ingest_queue)
-    ok = _ingest_to_msgflowweb(channel_uuid, pending, cfg)
-    if ok:
-        for msg in pending:
-            update_message_state(channel_uuid, msg.get("feishuMsgId"), ingested=True)
-        del ingest_queue[:len(pending)]
-    else:
-        print(f"[INGEST] keeping {len(ingest_queue)} queued message(s) for final retry")
-    return ok
 
 
 _TEXT_SUFFICIENT_PATTERNS = (
@@ -372,7 +316,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
         ingest_messages.append(payload)
 
     if ingest_messages:
-        ok = _ingest_to_msgflowweb(channel_uuid, ingest_messages, cfg)
+        ok = ingest_to_msgflowweb(_HTTP, channel_uuid, ingest_messages, cfg)
         if ok:
             print(f"[OCR][retry] updated {len(ingest_messages)} message(s) in msgflowweb")
             for msg in ingest_messages:
@@ -886,7 +830,7 @@ def process_task(tid, task, filters, notify_ids=None, cfg=None):
         if not force and len(ingest_queue) < ingest_batch_size:
             save_ingest_outbox(channel_uuid, ingest_queue)
             return True
-        ok = _flush_ingest_queue(channel_uuid, ingest_queue, cfg)
+        ok = flush_ingest_queue(_HTTP, channel_uuid, ingest_queue, cfg)
         save_ingest_outbox(channel_uuid, ingest_queue)
         return ok
 
