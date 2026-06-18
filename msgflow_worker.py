@@ -21,16 +21,29 @@ from html import unescape
 from pathlib import Path
 from contextlib import contextmanager
 
+from lark_client import (
+    build_env,
+    check_auth_error,
+    is_transient_lark_network_error,
+    run_lark,
+)
+from state_store import (
+    STATE_DIR,
+    cleanup_zombie_ocr_outboxes,
+    load_ingest_outbox,
+    load_ocr_retry_outbox,
+    save_ingest_outbox,
+    save_ocr_retry_outbox,
+    update_message_state,
+)
+
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
 BASE_DIR = Path(__file__).parent.resolve()
 CONFIG_FILE = BASE_DIR / "sync_config.json"
-STATE_DIR = BASE_DIR / "tmp_state"
 OCR_SCRIPT = BASE_DIR / "ocr_engine.py"
 
-NPM_BIN = Path(r"C:\Users\Administrator\AppData\Local\npm-cache\_npx\8f08eae71a6e4041\node_modules\.bin")
-JQ_BIN = Path(r"C:\Users\Administrator\AppData\Local\Microsoft\WinGet\Packages\jqlang.jq_Microsoft.Winget.Source_8wekyb3d8bbwe")
 MAX_MSG_LENGTH = 30000
 USER_NOTIFY_ID = None  # 启动时从配置文件加载
 
@@ -39,7 +52,6 @@ STATE_DIR.mkdir(exist_ok=True)
 _HTTP = requests.Session()
 _HTTP.mount("http://", requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=50))
 _HTTP.mount("https://", requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=50))
-_BASE_ENV = None
 _OCR_NOISE_RE = re.compile(r"图片中没有文字|该图片中没有文字")
 _SHORT_LINK_RE = re.compile(
     r"https?://(?:curl\.so|t\.co|bit\.ly|tinyurl\.com|goo\.gl)/[^\s]*"
@@ -181,43 +193,16 @@ def _ingest_to_msgflowweb(channel_uuid, messages, cfg):
 
 
 def _ingest_outbox_path(channel_uuid):
-    safe = re.sub(r"[^a-zA-Z0-9_-]", "_", str(channel_uuid or "unknown"))
-    return STATE_DIR / f"ingest_outbox_{safe}.json"
+    from state_store import ingest_outbox_path
+    return ingest_outbox_path(channel_uuid)
 
 
 def _load_ingest_outbox(channel_uuid):
-    if not channel_uuid:
-        return []
-    path = _ingest_outbox_path(channel_uuid)
-    if not path.exists():
-        return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-        if isinstance(data, list):
-            print(f"[INGEST] loaded {len(data)} pending message(s) from outbox")
-            return data
-    except Exception as e:
-        print(f"[INGEST] outbox load failed, keeping file for manual check: {e}")
-    return []
+    return load_ingest_outbox(channel_uuid)
 
 
 def _save_ingest_outbox(channel_uuid, ingest_queue):
-    if not channel_uuid:
-        return
-    path = _ingest_outbox_path(channel_uuid)
-    if not ingest_queue:
-        try:
-            if path.exists():
-                path.unlink()
-        except Exception as e:
-            print(f"[INGEST] outbox cleanup failed: {e}")
-        return
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_text(json.dumps(ingest_queue, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)
-    except Exception as e:
-        print(f"[INGEST] outbox save failed: {e}")
+    save_ingest_outbox(channel_uuid, ingest_queue)
 
 
 def _flush_ingest_queue(channel_uuid, ingest_queue, cfg):
@@ -235,121 +220,29 @@ def _flush_ingest_queue(channel_uuid, ingest_queue, cfg):
 
 
 def _message_state_path(channel_uuid):
-    safe = re.sub(r"[^a-zA-Z0-9_-]", "_", str(channel_uuid or "unknown"))
-    return STATE_DIR / f"message_state_{safe}.json"
+    from state_store import message_state_path
+    return message_state_path(channel_uuid)
 
 
 def _update_message_state(channel_uuid, feishu_msg_id, **fields):
-    if not channel_uuid or not feishu_msg_id:
-        return
-    path = _message_state_path(channel_uuid)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
-        if not isinstance(data, dict):
-            data = {}
-        current = data.get(feishu_msg_id) if isinstance(data.get(feishu_msg_id), dict) else {}
-        now = datetime.datetime.now().isoformat()
-        current.update(fields)
-        current["updatedAt"] = now
-        current.setdefault("createdAt", now)
-        data[feishu_msg_id] = current
-        if len(data) > 5000:
-            items = sorted(data.items(), key=lambda kv: kv[1].get("updatedAt", ""))[-5000:]
-            data = dict(items)
-        tmp = path.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)
-    except Exception as exc:
-        print(f"[STATE] update failed channel={channel_uuid} msg={feishu_msg_id}: {exc}")
+    update_message_state(channel_uuid, feishu_msg_id, **fields)
 
 
 def _ocr_retry_outbox_path(channel_uuid):
-    safe = re.sub(r"[^a-zA-Z0-9_-]", "_", str(channel_uuid or "unknown"))
-    return STATE_DIR / f"ocr_retry_outbox_{safe}.json"
+    from state_store import ocr_retry_outbox_path
+    return ocr_retry_outbox_path(channel_uuid)
 
 
 def _load_ocr_retry_outbox(channel_uuid):
-    if not channel_uuid:
-        return []
-    path = _ocr_retry_outbox_path(channel_uuid)
-    if not path.exists():
-        return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-        if not isinstance(data, list):
-            return []
-        # Auto-discard zombie images that have already failed too many times.
-        # attempts>=100 typically means the source image is broken
-        # (Feishu expired it, content is QR code / decorative, or OCR API
-        # is fundamentally unable to read it).  Keep the load path lean.
-        keep, dropped = [], 0
-        for item in data:
-            if isinstance(item, dict) and int(item.get("attempts") or 0) >= 100:
-                dropped += 1
-            else:
-                keep.append(item)
-        if dropped:
-            print(f"[OCR][retry] dropped {dropped} zombie image(s) (attempts>=100)")
-            _save_ocr_retry_outbox(channel_uuid, keep)
-        return keep
-    except Exception as e:
-        print(f"[OCR][retry] outbox load failed, keeping file for manual check: {e}")
-        return []
+    return load_ocr_retry_outbox(channel_uuid)
 
 
 def _cleanup_zombie_ocr_outboxes():
-    """Drop attempts>=100 entries from EVERY channel's outbox, not just the
-    one currently being processed.
-
-    Why: a channel whose task never wins the global OCR lease would otherwise
-    keep its zombie entries forever, because _load_ocr_retry_outbox is only
-    called when that channel's task is the lock holder.  Running this on
-    every task start keeps the global pool clean regardless of lock state.
-    """
-    cleaned_total = 0
-    for path in STATE_DIR.glob("ocr_retry_outbox_*.json"):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
-        except Exception:
-            continue
-        if not isinstance(data, list):
-            continue
-        keep, dropped = [], 0
-        for item in data:
-            if isinstance(item, dict) and int(item.get("attempts") or 0) >= 100:
-                dropped += 1
-            else:
-                keep.append(item)
-        if dropped:
-            cleaned_total += dropped
-            tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-            try:
-                tmp.write_text(json.dumps(keep, ensure_ascii=False), encoding="utf-8")
-                tmp.replace(path)
-                print(f"[OCR] cleanup {dropped} zombie(s) from {path.name}")
-            except Exception as exc:
-                print(f"[OCR] cleanup write failed for {path.name}: {exc}")
-    if cleaned_total:
-        print(f"[OCR] cleanup total: {cleaned_total} zombie(s) discarded across all channels")
+    cleanup_zombie_ocr_outboxes()
 
 
 def _save_ocr_retry_outbox(channel_uuid, entries):
-    if not channel_uuid:
-        return
-    path = _ocr_retry_outbox_path(channel_uuid)
-    if not entries:
-        try:
-            if path.exists():
-                path.unlink()
-        except Exception as e:
-            print(f"[OCR][retry] outbox cleanup failed: {e}")
-        return
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)
-    except Exception as e:
-        print(f"[OCR][retry] outbox save failed: {e}")
+    save_ocr_retry_outbox(channel_uuid, entries)
 
 
 _TEXT_SUFFICIENT_PATTERNS = (
@@ -641,68 +534,6 @@ def _send_notify_one(text, uid):
     finally:
         if data_file.exists(): data_file.unlink()
         if params_file.exists(): params_file.unlink()
-
-
-def run_lark(method, path, *, data=None, params=None, timeout=15):
-    json_bytes = None
-    if data is not None:
-        json_bytes = json.dumps(data, ensure_ascii=False).encode('utf-8')
-    elif params is not None:
-        json_bytes = json.dumps(params, ensure_ascii=False).encode('utf-8')
-
-    if json_bytes is None:
-        proc = subprocess.run(
-            ["powershell", "-ExecutionPolicy", "Bypass", "-Command", f"& lark-cli api {method} {path}"],
-            capture_output=True, env=build_env(), cwd=str(BASE_DIR), timeout=timeout,
-            creationflags=subprocess.CREATE_NO_WINDOW
-        )
-        return parse_out(proc)
-
-    cmd = f"& lark-cli api {method} {path} --params -"
-    proc = subprocess.Popen(
-        ["powershell", "-ExecutionPolicy", "Bypass", "-Command", cmd],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        env=build_env(), cwd=str(BASE_DIR),
-        creationflags=subprocess.CREATE_NO_WINDOW
-    )
-    try:
-        stdout, stderr = proc.communicate(input=json_bytes, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        return {"code": -2, "msg": f"timeout ({timeout}s)"}
-    return parse_raw(stdout, stderr)
-
-
-def build_env():
-    global _BASE_ENV
-    if _BASE_ENV is not None:
-        return _BASE_ENV
-    e = os.environ.copy()
-    e["PATH"] = f"{NPM_BIN};{JQ_BIN};" + e.get("PATH", "")
-    _BASE_ENV = e
-    return _BASE_ENV
-
-
-def parse_out(proc):
-    out = (proc.stdout or b"").decode("utf-8", errors="replace").strip()
-    err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
-    if out:
-        try:
-            return json.loads(out)
-        except Exception:
-            pass
-    return {"code": -1, "msg": out + err}
-
-
-def parse_raw(stdout, stderr):
-    out = stdout.decode("utf-8", errors="replace").strip()
-    err = stderr.decode("utf-8", errors="replace").strip()
-    if out:
-        try:
-            return json.loads(out)
-        except Exception:
-            pass
-    return {"code": -1, "msg": out + err}
 
 
 def _check_auth_error(result):
