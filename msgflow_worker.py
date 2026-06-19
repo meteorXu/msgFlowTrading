@@ -25,10 +25,7 @@ from ingest_client import flush_ingest_queue, ingest_to_msgflowweb
 from lease_lock import chat_file_lock
 from link_fetcher import fetch_link_content as _fetch_link_content
 from message_parser import (
-    append_link as _append_link,
     extract_text_and_images,
-    extract_urls,
-    is_filtered_link as _is_filtered_link,
 )
 from notifier import send_notify as _send_notify
 from ocr_image_pipeline import (
@@ -48,6 +45,12 @@ from webhook_sender import (
     send_card,
     send_card_with_context as _send_card,
     webhook_allowed as _webhook_allowed,
+)
+from worker_message_pipeline import (
+    build_failed_ocr_retry_entries,
+    build_final_message_text,
+    build_image_ingest_entries,
+    collect_ingest_links,
 )
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -625,27 +628,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                 for ik in image_keys:
                     img_ocr_results[ik] = None if ocr_retry_enabled else "[图片]"
 
-            # 组装最终文本：文字段落 + 各图片 OCR 结果，按消息内顺序排列
-            final_content_parts = []
-
-            # 先加文字
-            if raw_text_for_check:
-                final_content_parts.append(raw_text_for_check)
-            elif image_keys:
-                final_content_parts.append("[图片]")
-
-            # 再按图片 key 顺序追加 OCR 结果（只在有内容时追加，避免全 [图片] 时重复）
-            has_meaningful_ocr = any(
-                v and v != "[图片]" for v in img_ocr_results.values()
-            )
-            if has_meaningful_ocr:
-                for ik in image_keys:
-                    ocr_text = img_ocr_results.get(ik, "[图片]")
-                    if ocr_text and ocr_text != "[图片]":
-                        final_content_parts.append(ocr_text)
-
-            # 合并成最终文本
-            final_text = "\n".join(final_content_parts).strip()
+            final_text = build_final_message_text(raw_text_for_check, image_keys, img_ocr_results)
 
             # 没有文字也没有有效 OCR 结果 → 跳过（不可能正常消息）
             if not final_text:
@@ -686,40 +669,24 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     _write_cursor(cur, msg_id, ct)
                 continue
 
-            # Track URLs from clean text for dedupe and ingest links.
-            urls_in_clean = extract_urls(clean)
-            for url in urls_in_clean:
-                if url not in seen_urls:
-                    seen_urls.add(url)
-                    seen_urls_changed = True
-
-            ingest_links = [
-                entry for entry in raw_links
-                if not _is_filtered_link(entry.get("url", ""), url_pattern_res)
-            ]
-            ingest_link_seen = {entry.get("url") for entry in ingest_links}
-            for url in urls_in_clean:
-                _append_link(url, ingest_links, ingest_link_seen, source="clean_text")
+            ingest_links, clean_link_count, links_changed = collect_ingest_links(
+                raw_links,
+                clean,
+                seen_urls,
+                url_pattern_res,
+            )
+            seen_urls_changed = seen_urls_changed or links_changed
             if ingest_links:
                 print(
                     f"[{tid}] Chat {chat_id} ingest links msg={msg_id} "
-                    f"raw={len(raw_links)} clean={len(urls_in_clean)} total={len(ingest_links)}"
+                    f"raw={len(raw_links)} clean={clean_link_count} total={len(ingest_links)}"
                 )
 
             # DB ingest and webhook are independent; store each Feishu message once.
             if ingest_queue is not None and task.get("channelUuid"):
                 ts_sec = int(ct) // 1000 if ct and ct.isdigit() else int(time.time())
                 created_at_iso = datetime.datetime.utcfromtimestamp(ts_sec).strftime("%Y-%m-%dT%H:%M:%SZ")
-                image_entries = None
-                if image_keys:
-                    image_entries = [
-                        (
-                            {"imageKey": ik, "ocrText": "", "ocrStatus": "pending"}
-                            if ocr_retry_enabled
-                            else image_ingest_entry(ik, img_ocr_results.get(ik))
-                        )
-                        for ik in image_keys
-                    ]
+                image_entries = build_image_ingest_entries(image_keys, ocr_retry_enabled, img_ocr_results)
                 ingest_queue.append(build_ingest_message(
                     msg_id,
                     clean,
@@ -733,26 +700,15 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     ingestQueued=True,
                     **({"ocrStatus": "ocr_pending"} if ocr_retry_enabled else {}),
                 )
-                failed_ocr_entries = []
-                skipped_self_sufficient = 0
-                for ik in (image_keys if ocr_retry_enabled else []):
-                    ocr_text = img_ocr_results.get(ik)
-                    if not ocr_text or ocr_text == "[图片]":
-                        # Skip queueing when the text body already carries the
-                        # substantive info (URL/网盘/提取码/二维码).  OCR on
-                        # these "QR code" images never recovers anything, so
-                        # don't burn queue slots on them.
-                        if _text_self_sufficient(clean):
-                            skipped_self_sufficient += 1
-                            continue
-                        failed_ocr_entries.append({
-                            "feishuMsgId": msg_id,
-                            "messageId": msg_id,
-                            "imageKey": ik,
-                            "content": clean,
-                            "createdAt": created_at_iso,
-                            "attempts": 0,
-                        })
+                failed_ocr_entries, skipped_self_sufficient = build_failed_ocr_retry_entries(
+                    msg_id,
+                    image_keys,
+                    img_ocr_results,
+                    clean,
+                    created_at_iso,
+                    ocr_retry_enabled,
+                    _text_self_sufficient,
+                )
                 if skipped_self_sufficient:
                     print(f"[{tid}] Chat {chat_id} skipped {skipped_self_sufficient} image(s) (text self-sufficient): {msg_id}...")
                 _enqueue_ocr_retry_entries(task.get("channelUuid"), failed_ocr_entries)
