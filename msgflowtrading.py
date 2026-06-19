@@ -165,14 +165,13 @@ def _refresh_tasks_from_msgflowweb(cfg):
         print("[msgflowtrading] skip web channel refresh: msgflowweb base/token missing")
         return False
 
-    disable_zero_subscriber_ocr = bool(cfg.pop("_disable_zero_subscriber_ocr_sync", False))
+    # 清理可能残留的旧开关键(0 订阅自动关 OCR 的逻辑已移除,不再使用)。
+    cfg.pop("_disable_zero_subscriber_ocr_sync", None)
 
     try:
-        params = {"disableZeroSubscriberOcr": "1"} if disable_zero_subscriber_ocr else None
         resp = requests.get(
             f"{base_url}/api/internal/channels",
             headers={"Authorization": f"Bearer {token}"},
-            params=params,
             timeout=(8, 20),
         )
         if resp.status_code != 200:
@@ -189,7 +188,6 @@ def _refresh_tasks_from_msgflowweb(cfg):
     changed = False
     added = 0
     updated = 0
-    auto_disabled = 0
 
     for channel in channels:
         channel_id = channel.get("id")
@@ -245,8 +243,6 @@ def _refresh_tasks_from_msgflowweb(cfg):
         if task.get("ocr_enabled") != ocr_enabled:
             task["ocr_enabled"] = ocr_enabled
             task_changed = True
-        if not ocr_enabled and int(channel.get("subscriberCount") or 0) <= 0:
-            auto_disabled += 1
         if task_changed:
             changed = True
             updated += 1
@@ -255,13 +251,10 @@ def _refresh_tasks_from_msgflowweb(cfg):
         _save_config(cfg)
         print(
             "[msgflowtrading] refreshed channels from web: "
-            f"added={added}, updated={updated}, zero_subscriber_ocr_disabled={auto_disabled}"
+            f"added={added}, updated={updated}"
         )
     else:
-        print(
-            "[msgflowtrading] web channel refresh: no changes"
-            f" (zero_subscriber_ocr_disabled={auto_disabled})"
-        )
+        print("[msgflowtrading] web channel refresh: no changes")
     return changed
 
 def reconcile_ocr_orphans():
@@ -424,7 +417,6 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--refresh-channels":
         with open(CONFIG_FILE, encoding="utf-8-sig") as f:
             cfg = json.load(f)
-        cfg["_disable_zero_subscriber_ocr_sync"] = True
         _refresh_tasks_from_msgflowweb(cfg)
         return
 
