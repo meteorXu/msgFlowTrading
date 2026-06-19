@@ -3,6 +3,7 @@
 
 import json
 
+from ingest_contract import build_ingest_request
 from state_store import update_message_state
 
 
@@ -26,10 +27,7 @@ def ingest_to_msgflowweb(http_session, channel_uuid, messages, cfg):
             link_payload_count += 1
     print(f"[INGEST] posting channel={channel_uuid} messages={len(messages)} links={link_payload_count}")
     try:
-        resp = http_session.post(url, json={
-            "channelId": channel_uuid,
-            "messages": messages,
-        }, headers={
+        resp = http_session.post(url, json=build_ingest_request(channel_uuid, messages), headers={
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
         }, timeout=15)

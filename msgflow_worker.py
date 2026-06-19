@@ -20,6 +20,7 @@ from lark_client import (
     run_lark,
 )
 from content_filter import clean_text, split_paragraphs
+from ingest_contract import build_ingest_message
 from ingest_client import flush_ingest_queue, ingest_to_msgflowweb
 from lease_lock import chat_file_lock
 from link_fetcher import fetch_link_content as _fetch_link_content
@@ -130,6 +131,19 @@ def _format_ocr_backfill_time(created_at):
         return str(created_at)
 
 
+def _coerce_ingest_images(value):
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, dict)]
+    if isinstance(value, str) and value:
+        try:
+            parsed = json.loads(value)
+            if isinstance(parsed, list):
+                return [item for item in parsed if isinstance(item, dict)]
+        except Exception:
+            return []
+    return []
+
+
 def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=None, group_name=None, limit=10, chat_id=None):
     queue = load_ocr_retry_outbox(channel_uuid)
     if not queue:
@@ -232,21 +246,21 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
             continue
 
         msg_id = entry.get("feishuMsgId")
-        payload = successful_messages.setdefault(msg_id, {
-            "feishuMsgId": msg_id,
-            "content": entry.get("content") or "[图片]",
-            "createdAt": entry.get("createdAt") or datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "images": [],
-        })
+        payload = successful_messages.setdefault(
+            msg_id,
+            build_ingest_message(
+                msg_id,
+                entry.get("content") or "[图片]",
+                entry.get("createdAt") or datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                images=[],
+            ),
+        )
         payload["images"].append(image_ingest_entry(image_key, cleaned))
         successful_ocr_texts.setdefault(msg_id, []).append(cleaned)
     if no_text_count or filtered_count:
         print(f"[OCR][retry] dropped no_text={no_text_count} filtered_empty={filtered_count} from queue")
 
-    ingest_messages = []
-    for payload in successful_messages.values():
-        payload["images"] = json.dumps(payload["images"], ensure_ascii=False)
-        ingest_messages.append(payload)
+    ingest_messages = list(successful_messages.values())
 
     if ingest_messages:
         ok = ingest_to_msgflowweb(_HTTP, channel_uuid, ingest_messages, cfg)
@@ -285,10 +299,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
                         print(f"[OCR][retry] webhook backfill failed msg={msg_id}...")
         else:
             for msg in ingest_messages:
-                try:
-                    images = json.loads(msg.get("images") or "[]")
-                except Exception:
-                    images = []
+                images = _coerce_ingest_images(msg.get("images"))
                 for image in images:
                     original = entry_by_key.get(image.get("imageKey"))
                     if original:
@@ -699,26 +710,23 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             if ingest_queue is not None and task.get("channelUuid"):
                 ts_sec = int(ct) // 1000 if ct and ct.isdigit() else int(time.time())
                 created_at_iso = datetime.datetime.utcfromtimestamp(ts_sec).strftime("%Y-%m-%dT%H:%M:%SZ")
-                images_payload = None
+                image_entries = None
                 if image_keys:
-                    images_payload = json.dumps([
+                    image_entries = [
                         (
                             {"imageKey": ik, "ocrText": "", "ocrStatus": "pending"}
                             if ocr_retry_enabled
                             else image_ingest_entry(ik, img_ocr_results.get(ik))
                         )
                         for ik in image_keys
-                    ], ensure_ascii=False)
-                links_payload = None
-                if ingest_links:
-                    links_payload = json.dumps(ingest_links, ensure_ascii=False)
-                ingest_queue.append({
-                    "feishuMsgId": msg_id,
-                    "content": clean,
-                    "createdAt": created_at_iso,
-                    **({"images": images_payload} if images_payload else {}),
-                    **({"links": links_payload} if links_payload else {}),
-                })
+                    ]
+                ingest_queue.append(build_ingest_message(
+                    msg_id,
+                    clean,
+                    created_at_iso,
+                    images=image_entries,
+                    links=ingest_links if ingest_links else None,
+                ))
                 update_message_state(
                     task.get("channelUuid"),
                     msg_id,
