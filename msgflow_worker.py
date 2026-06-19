@@ -147,6 +147,10 @@ def _coerce_ingest_images(value):
     return []
 
 
+def _log_msg_id(value):
+    return str(value or "<missing>")
+
+
 def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=None, group_name=None, limit=10, chat_id=None):
     queue = load_ocr_retry_outbox(channel_uuid)
     if not queue:
@@ -225,7 +229,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
             no_text_count += 1
             update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
             print(f"[OCR][retry] DROP no_text channel={group_name} channel_uuid={channel_uuid} "
-                  f"msg={str(entry.get('feishuMsgId'))[:24]} image_key={image_key} "
+                  f"msg={_log_msg_id(entry.get('feishuMsgId'))} image_key={image_key} "
                   f"attempts={entry.get('attempts')}")
             continue
 
@@ -244,7 +248,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
             filtered_count += 1
             update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
             print(f"[OCR][retry] DROP filtered_empty channel={group_name} "
-                  f"msg={str(entry.get('feishuMsgId'))[:24]} image_key={image_key} "
+                  f"msg={_log_msg_id(entry.get('feishuMsgId'))} image_key={image_key} "
                   f"(OCR 原文清洗后全为噪声)")
             continue
 
@@ -297,9 +301,9 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
                         ocrWebhookBackfillPushed=bool(sent),
                     )
                     if sent:
-                        print(f"[OCR][retry] webhook backfill pushed msg={msg_id}...")
+                        print(f"[OCR][retry] webhook backfill pushed msg={_log_msg_id(msg_id)}")
                     else:
-                        print(f"[OCR][retry] webhook backfill failed msg={msg_id}...")
+                        print(f"[OCR][retry] webhook backfill failed msg={_log_msg_id(msg_id)}")
         else:
             for msg in ingest_messages:
                 images = _coerce_ingest_images(msg.get("images"))
@@ -622,7 +626,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
 
             if image_keys:
                 if skip_ocr:
-                    print(f"[{tid}] Chat {chat_id} skip OCR (ocr disabled for channel) for msg: {msg_id}...")
+                    print(f"[{tid}] Chat {chat_id} skip OCR (ocr disabled for channel) for msg={_log_msg_id(msg_id)}")
                 else:
                     print(f"[{tid}] Chat {chat_id} queued OCR async for msg: {msg_id} images={len(image_keys)}")
                 for ik in image_keys:
@@ -670,7 +674,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
 
             # 清理后文本变空但还有结构化图片/链接时仍入库，等待 OCR/链接数据回填。
             if not clean and not has_structured_payload:
-                print(f"[{tid}] Chat {chat_id} cleaned text empty (filtered URL only), discarding: msg={msg_id}...")
+                print(f"[{tid}] Chat {chat_id} cleaned text empty (filtered URL only), discarding: msg={_log_msg_id(msg_id)}")
                 if msg_id:
                     _write_cursor(cur, msg_id, ct)
                 continue
@@ -716,7 +720,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     _text_self_sufficient,
                 )
                 if skipped_self_sufficient:
-                    print(f"[{tid}] Chat {chat_id} skipped {skipped_self_sufficient} image(s) (text self-sufficient): {msg_id}...")
+                    print(f"[{tid}] Chat {chat_id} skipped {skipped_self_sufficient} image(s) (text self-sufficient): msg={_log_msg_id(msg_id)}")
                 _enqueue_ocr_retry_entries(task.get("channelUuid"), failed_ocr_entries)
                 if ingest_flush is not None:
                     ingest_flush()
@@ -739,7 +743,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                 else:
                     print(f"[{tid}] __PUSH_SKIP__ no webhook configured")
                 count += 1
-                print(f"[{tid}] Chat {chat_id} sent card: {msg_id}...")
+                print(f"[{tid}] Chat {chat_id} sent card: msg={_log_msg_id(msg_id)}")
 
             # 每条消息处理完成后写入 cursor
             if msg_id:
