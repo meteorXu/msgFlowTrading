@@ -30,6 +30,17 @@ class IngestContractTests(unittest.TestCase):
         self.assertEqual(payload["channelId"], "channel-1")
         self.assertEqual(payload["messages"], [message])
 
+    def test_build_ingest_message_allows_image_only_content(self):
+        message = build_ingest_message(
+            "msg-1",
+            "",
+            "2026-06-19T01:02:03Z",
+            images=[{"imageKey": "img-1", "ocrStatus": "pending"}],
+        )
+
+        self.assertEqual(message["content"], "")
+        self.assertEqual(message["images"], [{"imageKey": "img-1", "ocrText": "", "ocrStatus": "pending"}])
+
 
 if __name__ == "__main__":
     unittest.main()

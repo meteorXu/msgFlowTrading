@@ -10,8 +10,8 @@ from worker_message_pipeline import (
 
 
 class WorkerMessagePipelineTests(unittest.TestCase):
-    def test_build_final_message_text_keeps_image_placeholder_when_no_text(self):
-        self.assertEqual(build_final_message_text("", ["img-1"], {"img-1": None}), "[图片]")
+    def test_build_final_message_text_omits_image_placeholder_when_no_text(self):
+        self.assertEqual(build_final_message_text("", ["img-1"], {"img-1": None}), "")
 
     def test_build_final_message_text_appends_meaningful_ocr(self):
         self.assertEqual(

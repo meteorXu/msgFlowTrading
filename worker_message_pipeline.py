@@ -12,8 +12,6 @@ def build_final_message_text(raw_text, image_keys, image_ocr_results):
     parts = []
     if raw_text:
         parts.append(raw_text)
-    elif image_keys:
-        parts.append(PLACEHOLDER)
 
     has_meaningful_ocr = any(
         text and text != PLACEHOLDER for text in image_ocr_results.values()

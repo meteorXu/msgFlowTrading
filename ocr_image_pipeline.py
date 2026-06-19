@@ -23,7 +23,7 @@ PLACEHOLDER = "[图片]"
 def image_ingest_entry(image_key: str, ocr_text):
     if ocr_text and ocr_text != PLACEHOLDER:
         return {"imageKey": image_key, "ocrText": ocr_text, "ocrStatus": "success"}
-    return {"imageKey": image_key, "ocrText": ocr_text or "", "ocrStatus": "failed"}
+    return {"imageKey": image_key, "ocrText": "", "ocrStatus": "failed"}
 
 
 def _classify_image(img_path):

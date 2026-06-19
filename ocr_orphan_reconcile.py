@@ -73,7 +73,7 @@ def reconcile_ocr_orphans(config_file, base_url_resolver):
             "feishuMsgId": message_id,
             "messageId": message_id,
             "imageKey": image_key,
-            "content": str(orphan.get("content") or "[图片]")[:200],
+            "content": str(orphan.get("content") or "")[:200],
             "createdAt": created,
             "attempts": 0,
         })

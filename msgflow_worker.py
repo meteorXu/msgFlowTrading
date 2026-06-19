@@ -253,7 +253,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
             msg_id,
             build_ingest_message(
                 msg_id,
-                entry.get("content") or "[图片]",
+                entry.get("content") or "",
                 entry.get("createdAt") or datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
                 images=[],
             ),
@@ -610,12 +610,12 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             # ============================================================
             raw_text_for_check = "".join(text_parts)
             # ============================================================
-            # 组装消息内容：文字 + 图片 OCR 结果（或 [图片]）
+            # 组装消息内容：文字 + 图片 OCR 结果
             # 全部组装好后，再统一过 filter_content
             # ============================================================
             ocr_enabled = task.get("ocr_enabled", True)
 
-            # 图片处理：OCR 或跳过（频道级 ocr_enabled=False）→ 直接存 [图片]
+            # 图片处理：OCR 或跳过（频道级 ocr_enabled=False）
             img_ocr_results = {}  # {img_key: ocr_text}
             skip_ocr = not ocr_enabled
             ocr_retry_enabled = bool(image_keys and not skip_ocr)
@@ -629,9 +629,10 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     img_ocr_results[ik] = None if ocr_retry_enabled else "[图片]"
 
             final_text = build_final_message_text(raw_text_for_check, image_keys, img_ocr_results)
+            has_structured_payload = bool(image_keys or raw_links)
 
-            # 没有文字也没有有效 OCR 结果 → 跳过（不可能正常消息）
-            if not final_text:
+            # 没有文字、有效 OCR、图片、链接 → 跳过（不可能正常消息）
+            if not final_text and not has_structured_payload:
                 body_preview = body_content.replace("\n", "\\n")[:240] if isinstance(body_content, str) else repr(body_content)[:240]
                 print(f"[{tid}] Chat {chat_id} empty message, skipping: msg={msg_id} type={msg_type} body={body_preview!r}")
                 if msg_id:
@@ -643,6 +644,11 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             # ============================================================
             filter_content = task.get("filter_content")
             if filter_content:
+                if not final_text:
+                    print(f"[{tid}] Chat {chat_id} filter_content cannot match empty text, discarding: msg={msg_id}")
+                    if msg_id:
+                        _write_cursor(cur, msg_id, ct)
+                    continue
                 matched = False
                 if isinstance(filter_content, list):
                     matched = any(final_text.startswith(fc) for fc in filter_content)
@@ -662,8 +668,8 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                                url_patterns=url_patterns,
                                url_pattern_res=url_pattern_res)
 
-            # 清理后文本变空（只剩被过滤的 URL 等）→ 丢弃整条消息
-            if not clean:
+            # 清理后文本变空但还有结构化图片/链接时仍入库，等待 OCR/链接数据回填。
+            if not clean and not has_structured_payload:
                 print(f"[{tid}] Chat {chat_id} cleaned text empty (filtered URL only), discarding: msg={msg_id}...")
                 if msg_id:
                     _write_cursor(cur, msg_id, ct)
@@ -716,7 +722,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     ingest_flush()
 
             # 拆分段落，逐段发卡
-            paragraphs = split_paragraphs(clean)
+            paragraphs = split_paragraphs(clean) if clean else []
             for para_idx, para in enumerate(paragraphs):
                 # 判断文本是否已含时间格式（避免重复加时间 head）
                 # 匹配纯时间格式如 2026-05-29 15:24:42 或 2026-05-29 15:24
