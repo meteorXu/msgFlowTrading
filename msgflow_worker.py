@@ -31,8 +31,8 @@ from notifier import send_notify as _send_notify
 from ocr_image_pipeline import (
     download_images_batch,
     has_ocr_text,
-    image_ingest_entry,
 )
+from ocr_retry_pipeline import process_ocr_retry_results
 from state_store import (
     STATE_DIR,
     load_ingest_outbox,
@@ -203,69 +203,29 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
     import ocr_engine as _ocr_eng
     _NO_TEXT = getattr(_ocr_eng, "NO_TEXT", None)
 
-    # 补 OCR 的文本同样要过 clean_text(关键词/水印/URL/手机号过滤),与正常消息流一致。
-    # 否则 OCR 出来的引流水印(如 global_filters 里配置的词)不会被过滤就推卡/入库。
-    _kws = filters.get("keywords")
-    _url_patterns = filters.get("url_patterns", [])
-    _url_pattern_res = [
-        re.compile(r"https?://" + re.escape(pat) + r"[^\s]*")
-        for pat in _url_patterns
-    ] if _url_patterns else []
-
-    successful_messages = {}
-    successful_ocr_texts = {}
-    still_pending = []
-    no_text_count = 0
-    filtered_count = 0
     entry_by_key = {entry.get("imageKey"): entry for entry in batch if entry.get("imageKey")}
-    for entry in batch:
-        image_key = entry.get("imageKey")
-        raw = retry_results.get(image_key)
+    retry_decision = process_ocr_retry_results(batch, retry_results, filters, no_text_marker=_NO_TEXT)
+    for entry in retry_decision["no_text_entries"]:
+        update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
+        print(f"[OCR][retry] DROP no_text channel={group_name} channel_uuid={channel_uuid} "
+              f"msg={_log_msg_id(entry.get('feishuMsgId'))} image_key={entry.get('imageKey')} "
+              f"attempts={entry.get('attempts')}")
+    for entry in retry_decision["still_pending"]:
+        update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_failed", ocrAttempts=entry["attempts"])
+    for entry in retry_decision["filtered_entries"]:
+        update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
+        print(f"[OCR][retry] DROP filtered_empty channel={group_name} "
+              f"msg={_log_msg_id(entry.get('feishuMsgId'))} image_key={entry.get('imageKey')} "
+              f"(OCR 原文清洗后全为噪声)")
 
-        # 终态"无文字":确认图中无字,移出队列、不重试、不入正文
-        if _NO_TEXT is not None and raw == _NO_TEXT:
-            no_text_count += 1
-            update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
-            print(f"[OCR][retry] DROP no_text channel={group_name} channel_uuid={channel_uuid} "
-                  f"msg={_log_msg_id(entry.get('feishuMsgId'))} image_key={image_key} "
-                  f"attempts={entry.get('attempts')}")
-            continue
-
-        # OCR 失败(None)或历史占位 → 重试
-        if not has_ocr_text(raw):
-            entry["attempts"] = int(entry.get("attempts") or 0) + 1
-            update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_failed", ocrAttempts=entry["attempts"])
-            still_pending.append(entry)
-            continue
-
-        # 有 OCR 原文 → 过 clean_text(关键词/水印/URL/手机号),与正常消息流一致
-        cleaned = clean_text(raw, kws=_kws, url_patterns=_url_patterns,
-                             url_pattern_res=_url_pattern_res)
-        if not cleaned:
-            # 清洗后全空(纯引流水印)→ 终态丢弃,不重试不入库
-            filtered_count += 1
-            update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
-            print(f"[OCR][retry] DROP filtered_empty channel={group_name} "
-                  f"msg={_log_msg_id(entry.get('feishuMsgId'))} image_key={image_key} "
-                  f"(OCR 原文清洗后全为噪声)")
-            continue
-
-        msg_id = entry.get("feishuMsgId")
-        payload = successful_messages.setdefault(
-            msg_id,
-            build_ingest_message(
-                msg_id,
-                entry.get("content") or "",
-                entry.get("createdAt") or datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
-                images=[],
-            ),
-        )
-        payload["images"].append(image_ingest_entry(image_key, cleaned))
-        successful_ocr_texts.setdefault(msg_id, []).append(cleaned)
+    no_text_count = len(retry_decision["no_text_entries"])
+    filtered_count = len(retry_decision["filtered_entries"])
     if no_text_count or filtered_count:
         print(f"[OCR][retry] dropped no_text={no_text_count} filtered_empty={filtered_count} from queue")
 
-    ingest_messages = list(successful_messages.values())
+    ingest_messages = retry_decision["successful_messages"]
+    successful_ocr_texts = retry_decision["successful_ocr_texts"]
+    still_pending = retry_decision["still_pending"]
 
     if ingest_messages:
         ok = ingest_to_msgflowweb(_HTTP, channel_uuid, ingest_messages, cfg)
