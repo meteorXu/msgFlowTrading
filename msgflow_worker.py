@@ -29,8 +29,8 @@ from message_parser import (
 )
 from notifier import send_notify as _send_notify
 from ocr_image_pipeline import (
-    PLACEHOLDER as _PLACEHOLDER,
     download_images_batch,
+    has_ocr_text,
     image_ingest_entry,
 )
 from state_store import (
@@ -91,7 +91,7 @@ def _text_self_sufficient(content):
     at least one info-bearing pattern.  Short text + image remains OCR'd
     so we don't lose cases where the image IS the main payload.
     """
-    if not content or content == _PLACEHOLDER:
+    if not content:
         return False
     if len(content) < 15:
         return False
@@ -191,9 +191,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
     # 把整个 queue 原样回写，attempts 不增，让其他 task 优先抢锁。
     # 配合 ocr_engine.py 的 quota-pause 名单：第一次 1033/2056 会写一个 10 分钟全局 cooldown，
     # 后续 task 进来看到 pause_remaining > 0 也会直接 skip，不再白费 API 调用。
-    if retry_results and not any(
-        (text and text != "[图片]") for text in retry_results.values()
-    ):
+    if retry_results and not any(has_ocr_text(text) for text in retry_results.values()):
         print(
             f"[OCR][retry] batch all failed "
             f"({len(retry_results)}/{len(download_items)} attempted), "
@@ -233,8 +231,8 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
                   f"attempts={entry.get('attempts')}")
             continue
 
-        # OCR 失败(None)或占位 → 重试
-        if not raw or raw == "[图片]":
+        # OCR 失败(None)或历史占位 → 重试
+        if not has_ocr_text(raw):
             entry["attempts"] = int(entry.get("attempts") or 0) + 1
             update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_failed", ocrAttempts=entry["attempts"])
             still_pending.append(entry)
@@ -630,7 +628,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                 else:
                     print(f"[{tid}] Chat {chat_id} queued OCR async for msg: {msg_id} images={len(image_keys)}")
                 for ik in image_keys:
-                    img_ocr_results[ik] = None if ocr_retry_enabled else "[图片]"
+                    img_ocr_results[ik] = None
 
             final_text = build_final_message_text(raw_text_for_check, image_keys, img_ocr_results)
             has_structured_payload = bool(image_keys or raw_links)

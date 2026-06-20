@@ -7,6 +7,7 @@ from worker_message_pipeline import (
     build_image_ingest_entries,
     collect_ingest_links,
 )
+from ocr_image_pipeline import LEGACY_IMAGE_PLACEHOLDER, image_ingest_entry
 
 
 class WorkerMessagePipelineTests(unittest.TestCase):
@@ -17,6 +18,12 @@ class WorkerMessagePipelineTests(unittest.TestCase):
         self.assertEqual(
             build_final_message_text("正文", ["img-1"], {"img-1": "OCR文本"}),
             "正文\nOCR文本",
+        )
+
+    def test_build_final_message_text_ignores_legacy_image_placeholder(self):
+        self.assertEqual(
+            build_final_message_text("正文", ["img-1"], {"img-1": LEGACY_IMAGE_PLACEHOLDER}),
+            "正文",
         )
 
     def test_collect_ingest_links_filters_raw_and_adds_clean_text_links(self):
@@ -37,6 +44,18 @@ class WorkerMessagePipelineTests(unittest.TestCase):
         self.assertEqual(
             build_image_ingest_entries(["img-1"], True, {"img-1": "OCR文本"}),
             [{"imageKey": "img-1", "ocrText": "", "ocrStatus": "pending"}],
+        )
+
+    def test_build_image_ingest_entries_does_not_store_placeholder_when_retry_disabled(self):
+        self.assertEqual(
+            build_image_ingest_entries(["img-1"], False, {"img-1": None}),
+            [{"imageKey": "img-1", "ocrText": "", "ocrStatus": "failed"}],
+        )
+
+    def test_image_ingest_entry_treats_legacy_placeholder_as_failed(self):
+        self.assertEqual(
+            image_ingest_entry("img-1", LEGACY_IMAGE_PLACEHOLDER),
+            {"imageKey": "img-1", "ocrText": "", "ocrStatus": "failed"},
         )
 
     def test_build_failed_ocr_retry_entries_skips_self_sufficient_text(self):

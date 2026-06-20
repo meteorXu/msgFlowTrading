@@ -5,7 +5,7 @@ from message_parser import (
     extract_urls,
     is_filtered_link,
 )
-from ocr_image_pipeline import PLACEHOLDER, image_ingest_entry
+from ocr_image_pipeline import has_ocr_text, image_ingest_entry, normalize_ocr_text
 
 
 def build_final_message_text(raw_text, image_keys, image_ocr_results):
@@ -13,13 +13,11 @@ def build_final_message_text(raw_text, image_keys, image_ocr_results):
     if raw_text:
         parts.append(raw_text)
 
-    has_meaningful_ocr = any(
-        text and text != PLACEHOLDER for text in image_ocr_results.values()
-    )
+    has_meaningful_ocr = any(has_ocr_text(text) for text in image_ocr_results.values())
     if has_meaningful_ocr:
         for image_key in image_keys:
-            ocr_text = image_ocr_results.get(image_key, PLACEHOLDER)
-            if ocr_text and ocr_text != PLACEHOLDER:
+            ocr_text = normalize_ocr_text(image_ocr_results.get(image_key))
+            if ocr_text:
                 parts.append(ocr_text)
 
     return "\n".join(parts).strip()
@@ -73,7 +71,7 @@ def build_failed_ocr_retry_entries(
     skipped_self_sufficient = 0
     for image_key in image_keys:
         ocr_text = image_ocr_results.get(image_key)
-        if ocr_text and ocr_text != PLACEHOLDER:
+        if has_ocr_text(ocr_text):
             continue
         if text_self_sufficient(content):
             skipped_self_sufficient += 1

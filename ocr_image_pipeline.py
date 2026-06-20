@@ -17,12 +17,24 @@ COMPRESS_THRESHOLD_KB = 500
 JPEG_QUALITY_TEXT = 80
 JPEG_QUALITY_OTHER = 65
 DOWNLOAD_WORKERS = 6
-PLACEHOLDER = "[图片]"
+LEGACY_IMAGE_PLACEHOLDER = "[图片]"
+
+
+def normalize_ocr_text(ocr_text):
+    text = str(ocr_text or "").strip()
+    if text == LEGACY_IMAGE_PLACEHOLDER:
+        return ""
+    return text
+
+
+def has_ocr_text(ocr_text):
+    return bool(normalize_ocr_text(ocr_text))
 
 
 def image_ingest_entry(image_key: str, ocr_text):
-    if ocr_text and ocr_text != PLACEHOLDER:
-        return {"imageKey": image_key, "ocrText": ocr_text, "ocrStatus": "success"}
+    normalized = normalize_ocr_text(ocr_text)
+    if normalized:
+        return {"imageKey": image_key, "ocrText": normalized, "ocrStatus": "success"}
     return {"imageKey": image_key, "ocrText": "", "ocrStatus": "failed"}
 
 
