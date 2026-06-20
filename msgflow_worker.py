@@ -52,6 +52,7 @@ from worker_message_pipeline import (
     build_image_ingest_entries,
     collect_ingest_links,
 )
+from worker_url_seen import load_seen_urls, save_seen_urls
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 sys.stderr.reconfigure(encoding='utf-8', errors='replace')
@@ -426,17 +427,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
 
     # 全局URL去重集合(跨消息、跨session持久化)
     # 限制最大条数防止 OOM，超出时清理最旧的一半
-    _SEEN_URL_MAX = 50000
-    seen_urls = set()
-    if url_seen.exists():
-        lines = url_seen.read_text(encoding="utf-8").splitlines()
-        for line in lines:
-            if line.strip():
-                seen_urls.add(line.strip())
-        if len(seen_urls) > _SEEN_URL_MAX:
-            sorted_urls = sorted(seen_urls)
-            seen_urls = set(sorted_urls[len(sorted_urls)//2:])
-
+    seen_urls = load_seen_urls(url_seen)
     seen_urls_changed = False
 
     if not last_id:
@@ -713,7 +704,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
         time.sleep(0.2)
 
     if seen_urls_changed:
-        url_seen.write_text("\n".join(sorted(seen_urls)), encoding="utf-8")
+        save_seen_urls(url_seen, seen_urls)
 
     return count
 
