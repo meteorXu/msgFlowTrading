@@ -122,6 +122,47 @@ def _enqueue_ocr_retry_entries(channel_uuid, entries):
         print(f"[OCR][retry] queued {added} image(s), pending={len(merged)}")
 
 
+def _ocr_retry_entry_key(entry):
+    if not isinstance(entry, dict):
+        return None
+    return entry.get("imageKey")
+
+
+def _merge_ocr_retry_entries(*groups):
+    by_key = {}
+    order = []
+    for group in groups:
+        for entry in group or []:
+            key = _ocr_retry_entry_key(entry)
+            if not key:
+                continue
+            if key not in by_key:
+                order.append(key)
+            by_key[key] = {**by_key.get(key, {}), **entry}
+    return [by_key[key] for key in order]
+
+
+def _save_ocr_retry_outbox_preserving_new(channel_uuid, original_queue, desired_entries):
+    """Save processed retry state without dropping entries queued meanwhile.
+
+    A fetch cycle can enqueue new image OCR entries while a retry batch is still
+    processing an older outbox snapshot. Re-saving that stale snapshot would
+    erase the newly queued entries, leaving DB rows stuck at pending.
+    """
+    original_keys = {
+        key for key in (_ocr_retry_entry_key(entry) for entry in original_queue or []) if key
+    }
+    latest = load_ocr_retry_outbox(channel_uuid)
+    concurrent_new = [
+        entry for entry in latest
+        if _ocr_retry_entry_key(entry) and _ocr_retry_entry_key(entry) not in original_keys
+    ]
+    merged = _merge_ocr_retry_entries(desired_entries, concurrent_new)
+    if concurrent_new:
+        print(f"[OCR][retry] preserved {len(concurrent_new)} concurrently queued image(s)")
+    save_ocr_retry_outbox(channel_uuid, merged)
+
+
 def _format_ocr_backfill_time(created_at):
     if not created_at:
         return time.strftime("%Y-%m-%d %H:%M:%S")
@@ -164,7 +205,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
         if entry.get("imageKey") and (entry.get("messageId") or entry.get("feishuMsgId"))
     ]
     if not download_items:
-        save_ocr_retry_outbox(channel_uuid, rest)
+        _save_ocr_retry_outbox_preserving_new(channel_uuid, queue, rest)
         return
 
     # 透传上下文给引擎:首次(attempts==0)走 Paddle 主路,补 OCR(attempts>=1)走 MiniMax。
@@ -185,7 +226,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
         retry_results = ocr_images_batch(key_to_b64, filters, task_tid=task_tid, ctx_by_key=ctx_by_key)
     except Exception as e:
         print(f"[OCR][retry] batch failed: {e}")
-        save_ocr_retry_outbox(channel_uuid, queue)
+        _save_ocr_retry_outbox_preserving_new(channel_uuid, queue, queue)
         return
 
     # 整批 OCR 全失败（常见于上游 MiniMax 1033/2056/网络瞬断）→ 立即释放锁，
@@ -198,7 +239,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
             f"({len(retry_results)}/{len(download_items)} attempted), "
             f"releasing lock; queue will retry next cycle"
         )
-        save_ocr_retry_outbox(channel_uuid, queue)
+        _save_ocr_retry_outbox_preserving_new(channel_uuid, queue, queue)
         return
 
     import ocr_engine as _ocr_eng
@@ -271,7 +312,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
                     if original:
                         still_pending.append(original)
 
-    save_ocr_retry_outbox(channel_uuid, still_pending + rest)
+    _save_ocr_retry_outbox_preserving_new(channel_uuid, queue, still_pending + rest)
 
 
 def send_notify(text, notify_ids=None):
