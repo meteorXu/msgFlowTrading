@@ -423,8 +423,8 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--cleanup-zombies":
         # Drop attempts>=100 OCR entries from all channel outboxes.
         # Intended for the daily reset program; cheap to run elsewhere too.
-        from msgflow_worker import _cleanup_zombie_ocr_outboxes
-        _cleanup_zombie_ocr_outboxes()
+        from state_store import cleanup_zombie_ocr_outboxes
+        cleanup_zombie_ocr_outboxes()
         return
 
     if len(sys.argv) > 1 and sys.argv[1] == "--reconcile-orphans":
