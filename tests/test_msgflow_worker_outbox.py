@@ -25,6 +25,13 @@ class MsgflowWorkerOutboxTests(unittest.TestCase):
             [{"imageKey": "img-1"}],
         )
 
+    def test_chat_config_compatibility_alias_keeps_original_contract(self):
+        entry = {"chat_id": "oc_2", "chat_group_name": "group"}
+        self.assertEqual(
+            msgflow_worker._normalize_chat_ids(["oc_1", entry, 123]),
+            [{"chat_id": "oc_1"}, entry],
+        )
+
     def test_cursor_compatibility_aliases_keep_original_contract(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "cursor.txt"

@@ -50,6 +50,7 @@ from worker_message_pipeline import (
     collect_ingest_links,
     text_self_sufficient,
 )
+from worker_chat_config import normalize_worker_chat_ids
 from worker_cursor import (
     parse_cursor_file,
     resume_start_time,
@@ -319,15 +320,7 @@ def _write_cursor(cur_path, msg_id, create_time_str):
 
 def _normalize_chat_ids(raw_chat_ids):
     """将 chat_ids 规范化为 list[dict],支持旧格式 [str] 和新格式 [{chat_id, chat_group_name}]。"""
-    if not raw_chat_ids:
-        return []
-    result = []
-    for item in raw_chat_ids:
-        if isinstance(item, str):
-            result.append({"chat_id": item})
-        elif isinstance(item, dict):
-            result.append(item)
-    return result
+    return normalize_worker_chat_ids(raw_chat_ids)
 
 
 def process_task(tid, task, filters, notify_ids=None, cfg=None):
