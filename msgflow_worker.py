@@ -58,9 +58,13 @@ from worker_chat_config import (
     normalize_worker_chat_ids,
     parse_init_time_timestamp,
 )
+from worker_message_list import (
+    build_message_list_params,
+    has_invalid_message_list_params,
+    initial_message_start_time,
+)
 from worker_cursor import (
     parse_cursor_file,
-    resume_start_time,
     write_cursor_file,
     write_valid_cursor_file,
 )
@@ -465,28 +469,17 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
 
     # 续跑：用 cursor 中存储的 create_time（不需要查 API）
     # 只接受数字格式（13 位毫秒时间戳），字符串格式（如 "2026-05-29 15:20"）则降级用 ts 或 start_time
-    start_time_str = resume_start_time(last_ct)
+    start_time_str = initial_message_start_time(last_ct, ts)
     if start_time_str:
         print(f"[{tid}] Chat {chat_id} resume from cursor ct={last_ct}, start_time={start_time_str}")
-    elif ts:
-        start_time_str = str(ts)
-    else:
-        start_time_str = None
-
     while has_more:
-        p = {"container_id_type": "chat", "container_id": chat_id,
-             "page_size": 50, "direction": "ASC"}
-        if page:
-            p["page_token"] = page
-        elif start_time_str:
-            p["start_time"] = start_time_str
-            start_time_str = None
+        p, start_time_str = build_message_list_params(chat_id, page, start_time_str)
 
-        # 防御性断言：start_time 和 page_token 绝对不能同时传给 messages list API
-        # 否则飞书 API 会退化为从群最早消息开始拉取
-        if "start_time" in p and "page_token" in p:
-            send_notify(f"⚠️ Task {tid} {group_name} 同时有 start_time 和 page_token！请检查代码！", notify_ids=notify_ids)
-            raise RuntimeError(f"[Bug] Chat {chat_id} 传了 start_time + page_token 给 messages list API")
+        # ??????start_time ? page_token ???????? messages list API
+        # ???? API ??????????????
+        if has_invalid_message_list_params(p):
+            send_notify(f"?? Task {tid} {group_name} ??? start_time ? page_token???????", notify_ids=notify_ids)
+            raise RuntimeError(f"[Bug] Chat {chat_id} ?? start_time + page_token ? messages list API")
 
         r = run_lark("get", "/open-apis/im/v1/messages", params=p, timeout=15)
         if r.get("code") != 0:
