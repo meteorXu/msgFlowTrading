@@ -1,11 +1,30 @@
 """Pure helpers for per-message processing in msgflow_worker."""
 
+import re
+
 from message_parser import (
     append_link,
     extract_urls,
     is_filtered_link,
 )
 from ocr_image_pipeline import has_ocr_text, image_ingest_entry, normalize_ocr_text
+
+TEXT_SELF_SUFFICIENT_PATTERNS = (
+    r"https?://",
+    r"缃戠洏",
+    r"鎻愬彇鐮?",
+    r"瀵嗙爜\s*[:锛歖]",
+    r"浜岀淮鐮?",
+)
+
+
+def text_self_sufficient(content):
+    """Return true when text already contains enough information to skip OCR retry."""
+    if not content:
+        return False
+    if len(content) < 15:
+        return False
+    return any(re.search(pattern, content) for pattern in TEXT_SELF_SUFFICIENT_PATTERNS)
 
 
 def build_final_message_text(raw_text, image_keys, image_ocr_results):
@@ -62,7 +81,7 @@ def build_failed_ocr_retry_entries(
     content,
     created_at_iso,
     ocr_retry_enabled,
-    text_self_sufficient,
+    is_text_self_sufficient=text_self_sufficient,
 ):
     if not ocr_retry_enabled:
         return [], 0
@@ -73,7 +92,7 @@ def build_failed_ocr_retry_entries(
         ocr_text = image_ocr_results.get(image_key)
         if has_ocr_text(ocr_text):
             continue
-        if text_self_sufficient(content):
+        if is_text_self_sufficient(content):
             skipped_self_sufficient += 1
             continue
         failed_entries.append({

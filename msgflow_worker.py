@@ -48,6 +48,7 @@ from worker_message_pipeline import (
     build_final_message_text,
     build_image_ingest_entries,
     collect_ingest_links,
+    text_self_sufficient,
 )
 from worker_cursor import (
     parse_cursor_file,
@@ -98,19 +99,8 @@ _TEXT_SUFFICIENT_PATTERNS = (
 
 
 def _text_self_sufficient(content):
-    """Heuristic for messages where the text body already contains the
-    substantive information, so the attached image is just a QR code /
-    decorative attachment and OCR would never recover anything useful.
-
-    Conservative: requires both a minimum text length (>= 15 chars) AND
-    at least one info-bearing pattern.  Short text + image remains OCR'd
-    so we don't lose cases where the image IS the main payload.
-    """
-    if not content:
-        return False
-    if len(content) < 15:
-        return False
-    return any(re.search(p, content) for p in _TEXT_SUFFICIENT_PATTERNS)
+    """Backward-compatible local alias for the OCR retry skip heuristic."""
+    return text_self_sufficient(content)
 
 
 def _enqueue_ocr_retry_entries(channel_uuid, entries):
@@ -650,7 +640,6 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     clean,
                     created_at_iso,
                     ocr_retry_enabled,
-                    _text_self_sufficient,
                 )
                 if skipped_self_sufficient:
                     print(f"[{tid}] Chat {chat_id} skipped {skipped_self_sufficient} image(s) (text self-sufficient): msg={_log_msg_id(msg_id)}")

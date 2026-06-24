@@ -6,6 +6,8 @@ from worker_message_pipeline import (
     build_final_message_text,
     build_image_ingest_entries,
     collect_ingest_links,
+    TEXT_SELF_SUFFICIENT_PATTERNS,
+    text_self_sufficient,
 )
 from ocr_image_pipeline import LEGACY_IMAGE_PLACEHOLDER, image_ingest_entry
 
@@ -67,6 +69,28 @@ class WorkerMessagePipelineTests(unittest.TestCase):
             "2026-06-19T01:02:03Z",
             True,
             lambda _content: True,
+        )
+
+        self.assertEqual(entries, [])
+        self.assertEqual(skipped, 1)
+
+    def test_text_self_sufficient_requires_length_and_info_pattern(self):
+        self.assertFalse(text_self_sufficient("https://a.co"))
+        self.assertFalse(text_self_sufficient("杩欐槸涓€娈佃冻澶熼暱浣嗘病鏈夊叧閿俊鎭殑鏂囨湰"))
+        self.assertTrue(text_self_sufficient("鎻愬彇鐮?1234 https://example.com"))
+
+    def test_text_self_sufficient_patterns_are_valid_regexes(self):
+        for pattern in TEXT_SELF_SUFFICIENT_PATTERNS:
+            re.compile(pattern)
+
+    def test_build_failed_ocr_retry_entries_uses_default_text_self_sufficient_rule(self):
+        entries, skipped = build_failed_ocr_retry_entries(
+            "msg-1",
+            ["img-1"],
+            {"img-1": None},
+            "鎻愬彇鐮?1234 https://example.com",
+            "2026-06-19T01:02:03Z",
+            True,
         )
 
         self.assertEqual(entries, [])
