@@ -8,6 +8,7 @@ from worker_message_pipeline import (
     build_message_ingest_payload,
     collect_ingest_links,
     message_has_time_head,
+    message_matches_filter_content,
     TEXT_SELF_SUFFICIENT_PATTERNS,
     text_self_sufficient,
 )
@@ -125,6 +126,13 @@ class WorkerMessagePipelineTests(unittest.TestCase):
         self.assertTrue(message_has_time_head("2026-06-25 09:30:12 要点"))
         self.assertFalse(message_has_time_head("09:30 要点"))
         self.assertFalse(message_has_time_head(""))
+
+    def test_message_matches_filter_content_handles_string_list_and_empty_config(self):
+        self.assertTrue(message_matches_filter_content("ABC 正文", "ABC"))
+        self.assertFalse(message_matches_filter_content("XYZ 正文", "ABC"))
+        self.assertTrue(message_matches_filter_content("XYZ 正文", ["ABC", "XYZ"]))
+        self.assertFalse(message_matches_filter_content("", "ABC"))
+        self.assertTrue(message_matches_filter_content("", None))
 
     def test_build_failed_ocr_retry_entries_uses_default_text_self_sufficient_rule(self):
         entries, skipped = build_failed_ocr_retry_entries(

@@ -46,6 +46,7 @@ from worker_message_pipeline import (
     build_final_message_text,
     build_message_ingest_payload,
     collect_ingest_links,
+    message_matches_filter_content,
     message_has_time_head,
     text_self_sufficient,
 )
@@ -565,12 +566,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     if msg_id:
                         _write_cursor(cur, msg_id, ct)
                     continue
-                matched = False
-                if isinstance(filter_content, list):
-                    matched = any(final_text.startswith(fc) for fc in filter_content)
-                else:
-                    matched = final_text.startswith(filter_content)
-                if not matched:
+                if not message_matches_filter_content(final_text, filter_content):
                     print(f"[{tid}] Chat {chat_id} filter_content not matched, discarding: msg={msg_id} raw={final_text[:60]!r}")
                     if msg_id:
                         _write_cursor(cur, msg_id, ct)

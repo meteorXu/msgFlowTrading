@@ -36,6 +36,17 @@ def message_has_time_head(content):
     return bool(content and TIME_HEAD_RE.search(content))
 
 
+def message_matches_filter_content(content, filter_content):
+    """Return whether content passes a configured prefix filter."""
+    if not filter_content:
+        return True
+    if not content:
+        return False
+    if isinstance(filter_content, list):
+        return any(content.startswith(prefix) for prefix in filter_content)
+    return content.startswith(filter_content)
+
+
 def build_final_message_text(raw_text, image_keys, image_ocr_results):
     parts = []
     if raw_text:
