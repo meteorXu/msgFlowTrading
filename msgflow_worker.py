@@ -53,7 +53,11 @@ from worker_message_pipeline import (
     should_skip_empty_raw_message,
     text_self_sufficient,
 )
-from worker_chat_config import normalize_worker_chat_ids
+from worker_chat_config import (
+    normalize_ingest_batch_size,
+    normalize_worker_chat_ids,
+    parse_init_time_timestamp,
+)
 from worker_cursor import (
     parse_cursor_file,
     resume_start_time,
@@ -333,21 +337,13 @@ def process_task(tid, task, filters, notify_ids=None, cfg=None):
     raw_chat_ids = task.get("chat_ids", [])
     normalized = _normalize_chat_ids(raw_chat_ids)
     init_time = task.get("init_time", "")
-    ts = None
-    if init_time:
-        try:
-            ts = int(time.mktime(time.strptime(init_time, "%Y-%m-%d %H:%M:%S")))
-        except Exception:
-            ts = None
+    ts = parse_init_time_timestamp(init_time)
 
     channel_uuid = task.get("channelUuid", "")
     total_count = 0
     ingest_queue = load_ingest_outbox(channel_uuid) if channel_uuid else []
 
-    try:
-        ingest_batch_size = max(1, int((cfg or {}).get("msgflowweb_ingest_batch_size") or 20))
-    except Exception:
-        ingest_batch_size = 20
+    ingest_batch_size = normalize_ingest_batch_size(cfg)
 
     def ingest_flush(force=False):
         if not force and len(ingest_queue) < ingest_batch_size:

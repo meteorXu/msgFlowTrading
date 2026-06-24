@@ -1,5 +1,7 @@
 """Chat task configuration normalization helpers."""
 
+import time
+
 
 def normalize_worker_chat_ids(raw_chat_ids):
     """Normalize worker task chat_ids while preserving legacy worker behavior.
@@ -18,3 +20,21 @@ def normalize_worker_chat_ids(raw_chat_ids):
         elif isinstance(item, dict):
             result.append(item)
     return result
+
+
+def parse_init_time_timestamp(init_time):
+    """Parse task init_time into seconds timestamp, preserving worker fallback."""
+    if not init_time:
+        return None
+    try:
+        return int(time.mktime(time.strptime(init_time, "%Y-%m-%d %H:%M:%S")))
+    except Exception:
+        return None
+
+
+def normalize_ingest_batch_size(cfg, default=20):
+    """Return the configured ingest batch size, clamped to at least one."""
+    try:
+        return max(1, int((cfg or {}).get("msgflowweb_ingest_batch_size") or default))
+    except Exception:
+        return default
