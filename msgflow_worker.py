@@ -2,9 +2,7 @@
 """
 msgflow_worker.py - 用 PowerShell 管道传参给 lark-cli,解析 Feishu post 富文本
 """
-import subprocess
 import json
-import os
 import sys
 import time
 import re
@@ -42,7 +40,6 @@ from state_store import (
     update_message_state,
 )
 from webhook_sender import (
-    send_card,
     send_card_with_context as _send_card,
     webhook_allowed as _webhook_allowed,
 )
@@ -57,6 +54,11 @@ from worker_cursor import (
     resume_start_time,
     write_cursor_file,
     write_valid_cursor_file,
+)
+from worker_ocr_backfill import (
+    coerce_ingest_images,
+    format_ocr_backfill_time,
+    log_msg_id,
 )
 from worker_ocr_outbox import (
     enqueue_ocr_retry_entries,
@@ -149,33 +151,15 @@ def _save_ocr_retry_outbox_preserving_new(channel_uuid, original_queue, desired_
 
 
 def _format_ocr_backfill_time(created_at):
-    if not created_at:
-        return time.strftime("%Y-%m-%d %H:%M:%S")
-    try:
-        normalized = str(created_at).replace("Z", "+00:00")
-        dt = datetime.datetime.fromisoformat(normalized)
-        if dt.tzinfo is not None:
-            dt = dt.astimezone()
-        return dt.strftime("%Y-%m-%d %H:%M:%S")
-    except Exception:
-        return str(created_at)
+    return format_ocr_backfill_time(created_at)
 
 
 def _coerce_ingest_images(value):
-    if isinstance(value, list):
-        return [item for item in value if isinstance(item, dict)]
-    if isinstance(value, str) and value:
-        try:
-            parsed = json.loads(value)
-            if isinstance(parsed, list):
-                return [item for item in parsed if isinstance(item, dict)]
-        except Exception:
-            return []
-    return []
+    return coerce_ingest_images(value)
 
 
 def _log_msg_id(value):
-    return str(value or "<missing>")
+    return log_msg_id(value)
 
 
 def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=None, group_name=None, limit=10, chat_id=None):

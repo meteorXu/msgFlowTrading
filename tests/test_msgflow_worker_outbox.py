@@ -17,6 +17,14 @@ class MsgflowWorkerOutboxTests(unittest.TestCase):
         self.assertEqual([entry["imageKey"] for entry in merged], ["img-1", "img-2"])
         self.assertEqual(merged[0]["attempts"], 1)
 
+    def test_ocr_backfill_compatibility_aliases_keep_original_contract(self):
+        self.assertEqual(msgflow_worker._log_msg_id("full-message-id-1234567890"), "full-message-id-1234567890")
+        self.assertEqual(msgflow_worker._log_msg_id(None), "<missing>")
+        self.assertEqual(
+            msgflow_worker._coerce_ingest_images('[{"imageKey":"img-1"},"skip"]'),
+            [{"imageKey": "img-1"}],
+        )
+
     def test_cursor_compatibility_aliases_keep_original_contract(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "cursor.txt"
