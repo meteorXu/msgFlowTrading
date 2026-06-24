@@ -47,6 +47,21 @@ def message_matches_filter_content(content, filter_content):
     return content.startswith(filter_content)
 
 
+def has_structured_message_payload(image_keys, raw_links):
+    """Return true when a message has structured image or link payload."""
+    return bool(image_keys or raw_links)
+
+
+def should_skip_empty_raw_message(final_text, image_keys, raw_links):
+    """Return true when a fetched message has no text, images, or links."""
+    return not final_text and not has_structured_message_payload(image_keys, raw_links)
+
+
+def should_discard_empty_clean_message(clean_text, image_keys, raw_links):
+    """Return true when cleaning removed all text and no structured payload remains."""
+    return not clean_text and not has_structured_message_payload(image_keys, raw_links)
+
+
 def build_final_message_text(raw_text, image_keys, image_ocr_results):
     parts = []
     if raw_text:

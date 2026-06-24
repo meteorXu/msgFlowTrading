@@ -46,8 +46,11 @@ from worker_message_pipeline import (
     build_final_message_text,
     build_message_ingest_payload,
     collect_ingest_links,
+    has_structured_message_payload,
     message_matches_filter_content,
     message_has_time_head,
+    should_discard_empty_clean_message,
+    should_skip_empty_raw_message,
     text_self_sufficient,
 )
 from worker_chat_config import normalize_worker_chat_ids
@@ -546,10 +549,10 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     img_ocr_results[ik] = None
 
             final_text = build_final_message_text(raw_text_for_check, image_keys, img_ocr_results)
-            has_structured_payload = bool(image_keys or raw_links)
+            has_structured_payload = has_structured_message_payload(image_keys, raw_links)
 
             # 没有文字、有效 OCR、图片、链接 → 跳过（不可能正常消息）
-            if not final_text and not has_structured_payload:
+            if should_skip_empty_raw_message(final_text, image_keys, raw_links):
                 body_preview = body_content.replace("\n", "\\n")[:240] if isinstance(body_content, str) else repr(body_content)[:240]
                 print(f"[{tid}] Chat {chat_id} empty message, skipping: msg={msg_id} type={msg_type} body={body_preview!r}")
                 if msg_id:
@@ -581,7 +584,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                                url_pattern_res=url_pattern_res)
 
             # 清理后文本变空但还有结构化图片/链接时仍入库，等待 OCR/链接数据回填。
-            if not clean and not has_structured_payload:
+            if should_discard_empty_clean_message(clean, image_keys, raw_links):
                 print(f"[{tid}] Chat {chat_id} cleaned text empty (filtered URL only), discarding: msg={_log_msg_id(msg_id)}")
                 if msg_id:
                     _write_cursor(cur, msg_id, ct)

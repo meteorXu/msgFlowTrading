@@ -7,8 +7,11 @@ from worker_message_pipeline import (
     build_image_ingest_entries,
     build_message_ingest_payload,
     collect_ingest_links,
+    has_structured_message_payload,
     message_has_time_head,
     message_matches_filter_content,
+    should_discard_empty_clean_message,
+    should_skip_empty_raw_message,
     TEXT_SELF_SUFFICIENT_PATTERNS,
     text_self_sufficient,
 )
@@ -133,6 +136,19 @@ class WorkerMessagePipelineTests(unittest.TestCase):
         self.assertTrue(message_matches_filter_content("XYZ 正文", ["ABC", "XYZ"]))
         self.assertFalse(message_matches_filter_content("", "ABC"))
         self.assertTrue(message_matches_filter_content("", None))
+
+    def test_structured_payload_helpers_match_worker_skip_rules(self):
+        self.assertFalse(has_structured_message_payload([], []))
+        self.assertTrue(has_structured_message_payload(["img-1"], []))
+        self.assertTrue(has_structured_message_payload([], [{"url": "https://example.com"}]))
+
+        self.assertTrue(should_skip_empty_raw_message("", [], []))
+        self.assertFalse(should_skip_empty_raw_message("", ["img-1"], []))
+        self.assertFalse(should_skip_empty_raw_message("正文", [], []))
+
+        self.assertTrue(should_discard_empty_clean_message("", [], []))
+        self.assertFalse(should_discard_empty_clean_message("", [], [{"url": "https://example.com"}]))
+        self.assertFalse(should_discard_empty_clean_message("正文", [], []))
 
     def test_build_failed_ocr_retry_entries_uses_default_text_self_sufficient_rule(self):
         entries, skipped = build_failed_ocr_retry_entries(
