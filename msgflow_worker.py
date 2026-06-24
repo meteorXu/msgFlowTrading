@@ -48,6 +48,7 @@ from worker_message_pipeline import (
     build_final_message_text,
     build_image_ingest_entries,
     collect_ingest_links,
+    message_has_time_head,
     text_self_sufficient,
 )
 from worker_chat_config import normalize_worker_chat_ids
@@ -83,9 +84,6 @@ STATE_DIR.mkdir(exist_ok=True)
 _HTTP = requests.Session()
 _HTTP.mount("http://", requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=50))
 _HTTP.mount("https://", requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=50))
-_TIME_HEAD_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[^\d]\d{2}:\d{2}(?::\d{2})?\b")
-
-
 def _chat_file_lock(chat_id):
     return chat_file_lock(STATE_DIR, chat_id)
 
@@ -645,7 +643,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             for para_idx, para in enumerate(paragraphs):
                 # 判断文本是否已含时间格式（避免重复加时间 head）
                 # 匹配纯时间格式如 2026-05-29 15:24:42 或 2026-05-29 15:24
-                skip_time_head = bool(_TIME_HEAD_RE.search(para))
+                skip_time_head = message_has_time_head(para)
                 if webhooks and _webhook_allowed(group_name):
                     ok = _send_card(para, ymd_hms, webhooks, tid, group_name, header_label=header_label, skip_time_head=skip_time_head)
                     if not ok:

@@ -6,6 +6,7 @@ from worker_message_pipeline import (
     build_final_message_text,
     build_image_ingest_entries,
     collect_ingest_links,
+    message_has_time_head,
     TEXT_SELF_SUFFICIENT_PATTERNS,
     text_self_sufficient,
 )
@@ -82,6 +83,12 @@ class WorkerMessagePipelineTests(unittest.TestCase):
     def test_text_self_sufficient_patterns_are_valid_regexes(self):
         for pattern in TEXT_SELF_SUFFICIENT_PATTERNS:
             re.compile(pattern)
+
+    def test_message_has_time_head_detects_existing_datetime_prefix(self):
+        self.assertTrue(message_has_time_head("2026-06-25 09:30 要点"))
+        self.assertTrue(message_has_time_head("2026-06-25 09:30:12 要点"))
+        self.assertFalse(message_has_time_head("09:30 要点"))
+        self.assertFalse(message_has_time_head(""))
 
     def test_build_failed_ocr_retry_entries_uses_default_text_self_sufficient_rule(self):
         entries, skipped = build_failed_ocr_retry_entries(

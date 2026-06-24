@@ -16,6 +16,7 @@ TEXT_SELF_SUFFICIENT_PATTERNS = (
     r"瀵嗙爜\s*[:锛歖]",
     r"浜岀淮鐮?",
 )
+TIME_HEAD_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[^\d]\d{2}:\d{2}(?::\d{2})?\b")
 
 
 def text_self_sufficient(content):
@@ -25,6 +26,11 @@ def text_self_sufficient(content):
     if len(content) < 15:
         return False
     return any(re.search(pattern, content) for pattern in TEXT_SELF_SUFFICIENT_PATTERNS)
+
+
+def message_has_time_head(content):
+    """Return true when a paragraph already includes a date-time head."""
+    return bool(content and TIME_HEAD_RE.search(content))
 
 
 def build_final_message_text(raw_text, image_keys, image_ocr_results):
