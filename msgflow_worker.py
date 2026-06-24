@@ -8,7 +8,6 @@ import time
 import re
 import requests
 import traceback
-import datetime
 from pathlib import Path
 
 from lark_client import (
@@ -18,7 +17,6 @@ from lark_client import (
     run_lark,
 )
 from content_filter import clean_text, split_paragraphs
-from ingest_contract import build_ingest_message
 from ingest_client import flush_ingest_queue, ingest_to_msgflowweb
 from lease_lock import chat_file_lock
 from link_fetcher import fetch_link_content as _fetch_link_content
@@ -46,7 +44,7 @@ from webhook_sender import (
 from worker_message_pipeline import (
     build_failed_ocr_retry_entries,
     build_final_message_text,
-    build_image_ingest_entries,
+    build_message_ingest_payload,
     collect_ingest_links,
     message_has_time_head,
     text_self_sufficient,
@@ -608,16 +606,16 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
 
             # DB ingest and webhook are independent; store each Feishu message once.
             if ingest_queue is not None and task.get("channelUuid"):
-                ts_sec = int(ct) // 1000 if ct and ct.isdigit() else int(time.time())
-                created_at_iso = datetime.datetime.utcfromtimestamp(ts_sec).strftime("%Y-%m-%dT%H:%M:%SZ")
-                image_entries = build_image_ingest_entries(image_keys, ocr_retry_enabled, img_ocr_results)
-                ingest_queue.append(build_ingest_message(
+                ingest_payload, created_at_iso, image_entries = build_message_ingest_payload(
                     msg_id,
                     clean,
-                    created_at_iso,
-                    images=image_entries,
-                    links=ingest_links if ingest_links else None,
-                ))
+                    ct,
+                    image_keys,
+                    ocr_retry_enabled,
+                    img_ocr_results,
+                    ingest_links,
+                )
+                ingest_queue.append(ingest_payload)
                 update_message_state(
                     task.get("channelUuid"),
                     msg_id,

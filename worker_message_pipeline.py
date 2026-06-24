@@ -1,7 +1,10 @@
 """Pure helpers for per-message processing in msgflow_worker."""
 
+import datetime
 import re
+import time
 
+from ingest_contract import build_ingest_message
 from message_parser import (
     append_link,
     extract_urls,
@@ -78,6 +81,35 @@ def build_image_ingest_entries(image_keys, ocr_retry_enabled, image_ocr_results)
         )
         for image_key in image_keys
     ]
+
+
+def message_created_at_iso(create_time, now_seconds=None):
+    """Convert a Feishu millisecond create_time into the ingest ISO timestamp."""
+    ts_sec = int(create_time) // 1000 if create_time and str(create_time).isdigit() else int(now_seconds or time.time())
+    return datetime.datetime.fromtimestamp(ts_sec, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def build_message_ingest_payload(
+    message_id,
+    content,
+    create_time,
+    image_keys,
+    ocr_retry_enabled,
+    image_ocr_results,
+    ingest_links,
+    now_seconds=None,
+):
+    """Build the structured /api/ingest message payload for one Feishu message."""
+    created_at_iso = message_created_at_iso(create_time, now_seconds=now_seconds)
+    image_entries = build_image_ingest_entries(image_keys, ocr_retry_enabled, image_ocr_results)
+    payload = build_ingest_message(
+        message_id,
+        content,
+        created_at_iso,
+        images=image_entries,
+        links=ingest_links if ingest_links else None,
+    )
+    return payload, created_at_iso, image_entries
 
 
 def build_failed_ocr_retry_entries(

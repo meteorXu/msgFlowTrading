@@ -5,6 +5,7 @@ from worker_message_pipeline import (
     build_failed_ocr_retry_entries,
     build_final_message_text,
     build_image_ingest_entries,
+    build_message_ingest_payload,
     collect_ingest_links,
     message_has_time_head,
     TEXT_SELF_SUFFICIENT_PATTERNS,
@@ -54,6 +55,41 @@ class WorkerMessagePipelineTests(unittest.TestCase):
             build_image_ingest_entries(["img-1"], False, {"img-1": None}),
             [{"imageKey": "img-1", "ocrText": "", "ocrStatus": "failed"}],
         )
+
+    def test_build_message_ingest_payload_uses_feishu_create_time_and_structured_payload(self):
+        payload, created_at_iso, image_entries = build_message_ingest_payload(
+            "msg-1",
+            "正文",
+            "1719123456789",
+            ["img-1"],
+            True,
+            {"img-1": None},
+            [{"url": "https://example.com", "fetchStatus": "skipped"}],
+        )
+
+        self.assertEqual(created_at_iso, "2024-06-23T06:17:36Z")
+        self.assertEqual(image_entries, [{"imageKey": "img-1", "ocrText": "", "ocrStatus": "pending"}])
+        self.assertEqual(payload["feishuMsgId"], "msg-1")
+        self.assertEqual(payload["createdAt"], created_at_iso)
+        self.assertEqual(payload["images"], image_entries)
+        self.assertEqual(payload["links"][0]["url"], "https://example.com")
+
+    def test_build_message_ingest_payload_falls_back_to_now_for_invalid_create_time(self):
+        payload, created_at_iso, _image_entries = build_message_ingest_payload(
+            "msg-1",
+            "正文",
+            "",
+            [],
+            False,
+            {},
+            [],
+            now_seconds=1719123456,
+        )
+
+        self.assertEqual(created_at_iso, "2024-06-23T06:17:36Z")
+        self.assertEqual(payload["createdAt"], created_at_iso)
+        self.assertNotIn("images", payload)
+        self.assertNotIn("links", payload)
 
     def test_image_ingest_entry_treats_legacy_placeholder_as_failed(self):
         self.assertEqual(
