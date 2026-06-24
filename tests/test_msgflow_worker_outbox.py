@@ -1,4 +1,6 @@
 import unittest
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 import msgflow_worker
@@ -37,6 +39,19 @@ class MsgflowWorkerOutboxTests(unittest.TestCase):
 
         self.assertEqual([entry["imageKey"] for entry in saved], ["retry-1", "new-1"])
         self.assertEqual(saved[0]["attempts"], 1)
+
+    def test_cursor_compatibility_aliases_keep_original_contract(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "cursor.txt"
+
+            self.assertEqual(msgflow_worker._parse_cursor(path), (None, None))
+
+            path.write_text("msg-legacy", encoding="utf-8")
+            self.assertEqual(msgflow_worker._parse_cursor(path), ("msg-legacy", ""))
+
+            msgflow_worker._write_cursor(path, "msg-1", "1719123456789")
+            self.assertEqual(path.read_text(encoding="utf-8"), "msg-1|1719123456789")
+            self.assertEqual(msgflow_worker._parse_cursor(path), ("msg-1", "1719123456789"))
 
 
 if __name__ == "__main__":

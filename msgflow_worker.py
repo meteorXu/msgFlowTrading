@@ -52,6 +52,12 @@ from worker_message_pipeline import (
     build_image_ingest_entries,
     collect_ingest_links,
 )
+from worker_cursor import (
+    parse_cursor_file,
+    resume_start_time,
+    write_cursor_file,
+    write_valid_cursor_file,
+)
 from worker_url_seen import load_seen_urls, save_seen_urls
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -349,26 +355,13 @@ def ocr_images_batch(image_key_to_b64, filters, task_tid=None, ctx_by_key=None):
 
 
 def _parse_cursor(cur_path):
-    """
-    解析 cursor 文件，返回 (msg_id, create_time_str) 或 (None, None)。
-    格式：msg_id|create_time（create_time 为 13 位毫秒时间戳字符串）
-    兼容旧格式：纯 msg_id（无 |）时返回 (msg_id, "")
-    """
-    if not cur_path.exists():
-        return None, None
-    content = cur_path.read_text(encoding="utf-8").strip()
-    if not content:
-        return None, None
-    if "|" in content:
-        parts = content.split("|", 1)
-        return parts[0], parts[1] if len(parts) > 1 else ""
-    # 兼容旧格式：纯 msg_id
-    return content, ""
+    """Backward-compatible local alias for cursor reads."""
+    return parse_cursor_file(cur_path)
 
 
 def _write_cursor(cur_path, msg_id, create_time_str):
-    """写入 cursor，格式 msg_id|create_time"""
-    cur_path.write_text(f"{msg_id}|{create_time_str}", encoding="utf-8")
+    """Backward-compatible local alias for cursor writes."""
+    write_cursor_file(cur_path, msg_id, create_time_str)
 
 
 def _normalize_chat_ids(raw_chat_ids):
@@ -456,15 +449,9 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
     tmp = STATE_DIR / f"{chat_id}_processed.tmp"
     url_seen = STATE_DIR / f"{chat_id}_urls.txt"
 
-    last_id, last_ct = "", ""
-    if cur.exists():
-        raw = cur.read_text(encoding="utf-8").strip()
-        if raw:
-            if "|" in raw:
-                last_id, last_ct = raw.split("|", 1)
-            else:
-                # 兼容旧格式：纯 msg_id
-                last_id = raw
+    last_id, last_ct = parse_cursor_file(cur)
+    last_id = last_id or ""
+    last_ct = last_ct or ""
 
     # 全局URL去重集合(跨消息、跨session持久化)
     # 限制最大条数防止 OOM，超出时清理最旧的一半
@@ -488,8 +475,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                 last_ct = items[0].get("create_time", "") or ""
                 print(f"[{tid}] Chat {chat_id} start from init_time: msg_id={last_id}, ct={last_ct}")
                 # 立即写 cursor（只接受数字格式的 create_time，字符串格式跳过）
-                if last_id and last_ct and last_ct.isdigit() and len(last_ct) >= 13:
-                    cur.write_text(f"{last_id}|{last_ct}", encoding="utf-8")
+                if write_valid_cursor_file(cur, last_id, last_ct):
                     print(f"[{tid}] Chat {chat_id} cursor written: {last_id}|{last_ct}")
                 else:
                     print(f"[{tid}] Chat {chat_id} init_time msg has no valid create_time (got: {last_ct!r}), will use page_token later")
@@ -513,8 +499,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                 last_id = latest_item["message_id"]
                 last_ct = latest_item.get("create_time", "")
                 # 立即写入 cursor，防止下次重启再丢失
-                if last_id and last_ct and last_ct.isdigit() and len(last_ct) >= 13:
-                    cur.write_text(f"{last_id}|{last_ct}", encoding="utf-8")
+                if write_valid_cursor_file(cur, last_id, last_ct):
                     print(f"[{tid}] Chat {chat_id} cursor restored: msg_id={last_id}, ct={last_ct}")
                     return 0  # 只建立 cursor，不处理历史消息
             elif check_auth_error(r_latest):
@@ -538,14 +523,9 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
 
     # 续跑：用 cursor 中存储的 create_time（不需要查 API）
     # 只接受数字格式（13 位毫秒时间戳），字符串格式（如 "2026-05-29 15:20"）则降级用 ts 或 start_time
-    if last_ct and last_ct.isdigit() and len(last_ct) >= 13:
-        try:
-            last_ct_sec = int(last_ct[:10])
-            resume_ts = last_ct_sec + 2
-            start_time_str = str(resume_ts)
-            print(f"[{tid}] Chat {chat_id} resume from cursor ct={last_ct}, start_time={start_time_str}")
-        except Exception:
-            start_time_str = None
+    start_time_str = resume_start_time(last_ct)
+    if start_time_str:
+        print(f"[{tid}] Chat {chat_id} resume from cursor ct={last_ct}, start_time={start_time_str}")
     elif ts:
         start_time_str = str(ts)
     else:
