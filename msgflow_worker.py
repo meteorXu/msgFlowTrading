@@ -58,6 +58,12 @@ from worker_cursor import (
     write_cursor_file,
     write_valid_cursor_file,
 )
+from worker_ocr_outbox import (
+    enqueue_ocr_retry_entries,
+    merge_ocr_retry_entries,
+    ocr_retry_entry_key,
+    save_ocr_retry_outbox_preserving_new,
+)
 from worker_url_seen import load_seen_urls, save_seen_urls
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -106,46 +112,22 @@ def _text_self_sufficient(content):
 
 
 def _enqueue_ocr_retry_entries(channel_uuid, entries):
-    if not channel_uuid or not entries:
-        return
-    current = load_ocr_retry_outbox(channel_uuid)
-    by_key = {
-        item.get("imageKey"): item
-        for item in current
-        if isinstance(item, dict) and item.get("imageKey")
-    }
-    added = 0
-    for entry in entries:
-        image_key = entry.get("imageKey")
-        if not image_key:
-            continue
-        if image_key not in by_key:
-            added += 1
-        by_key[image_key] = {**by_key.get(image_key, {}), **entry}
-    merged = list(by_key.values())
-    save_ocr_retry_outbox(channel_uuid, merged)
-    if added:
-        print(f"[OCR][retry] queued {added} image(s), pending={len(merged)}")
+    result = enqueue_ocr_retry_entries(
+        channel_uuid,
+        entries,
+        load_ocr_retry_outbox,
+        save_ocr_retry_outbox,
+    )
+    if result["added"]:
+        print(f"[OCR][retry] queued {result['added']} image(s), pending={result['pending']}")
 
 
 def _ocr_retry_entry_key(entry):
-    if not isinstance(entry, dict):
-        return None
-    return entry.get("imageKey")
+    return ocr_retry_entry_key(entry)
 
 
 def _merge_ocr_retry_entries(*groups):
-    by_key = {}
-    order = []
-    for group in groups:
-        for entry in group or []:
-            key = _ocr_retry_entry_key(entry)
-            if not key:
-                continue
-            if key not in by_key:
-                order.append(key)
-            by_key[key] = {**by_key.get(key, {}), **entry}
-    return [by_key[key] for key in order]
+    return merge_ocr_retry_entries(*groups)
 
 
 def _save_ocr_retry_outbox_preserving_new(channel_uuid, original_queue, desired_entries):
@@ -155,18 +137,15 @@ def _save_ocr_retry_outbox_preserving_new(channel_uuid, original_queue, desired_
     processing an older outbox snapshot. Re-saving that stale snapshot would
     erase the newly queued entries, leaving DB rows stuck at pending.
     """
-    original_keys = {
-        key for key in (_ocr_retry_entry_key(entry) for entry in original_queue or []) if key
-    }
-    latest = load_ocr_retry_outbox(channel_uuid)
-    concurrent_new = [
-        entry for entry in latest
-        if _ocr_retry_entry_key(entry) and _ocr_retry_entry_key(entry) not in original_keys
-    ]
-    merged = _merge_ocr_retry_entries(desired_entries, concurrent_new)
-    if concurrent_new:
-        print(f"[OCR][retry] preserved {len(concurrent_new)} concurrently queued image(s)")
-    save_ocr_retry_outbox(channel_uuid, merged)
+    result = save_ocr_retry_outbox_preserving_new(
+        channel_uuid,
+        original_queue,
+        desired_entries,
+        load_ocr_retry_outbox,
+        save_ocr_retry_outbox,
+    )
+    if result["preserved"]:
+        print(f"[OCR][retry] preserved {result['preserved']} concurrently queued image(s)")
 
 
 def _format_ocr_backfill_time(created_at):
