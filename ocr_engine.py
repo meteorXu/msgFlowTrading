@@ -57,7 +57,7 @@ OCR_MAX_WORKERS = int(os.environ.get("OCR_MAX_WORKERS", "6"))
 OCR_TIMEOUT_SEC = int(os.environ.get("OCR_TIMEOUT_SEC", "90"))
 # 主路(Paddle)业务超时:超过即放弃,转兜底。是"业务阈值"而非"模型判死线"。
 OCR_PRIMARY_TIMEOUT_SEC = int(os.environ.get("OCR_PRIMARY_TIMEOUT_SEC", "5"))
-DEFAULT_MINIMAX_OCR_MODEL = "MiniMax-M2.7"
+DEFAULT_MINIMAX_OCR_MODEL = "MiniMax-M3"
 DEFAULT_SILICONFLOW_OCR_MODEL = "PaddlePaddle/PaddleOCR-VL-1.5"
 SILICONFLOW_URL = os.environ.get("SILICONFLOW_URL", "https://api.siliconflow.cn/v1/chat/completions")
 SILICONFLOW_OCR_MODEL = os.environ.get("SILICONFLOW_OCR_MODEL", DEFAULT_SILICONFLOW_OCR_MODEL)
@@ -512,6 +512,13 @@ def _clean_ocr_text(text):
 
 
 def _parse_minimax_response(response_json):
+    # OpenAI-style response: choices[0].message.content
+    choices = response_json.get("choices", [])
+    if choices:
+        content = choices[0].get("message", {}).get("content", "")
+        if content:
+            return content.strip()
+    # Fallback: legacy MiniMax format with base_resp
     base_resp = response_json.get("base_resp")
     if isinstance(base_resp, dict) and "status_code" in base_resp:
         status_code = base_resp.get("status_code")
@@ -733,7 +740,7 @@ OCR_PROMPT = (
 
 
 def _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid):
-    url = "https://api.minimaxi.com/v1/coding_plan/vlm"
+    url = "http://39.99.128.225:19652/v1/chat/completions"
     model = _get_minimax_ocr_model()
     headers = {
         "Authorization": f"Bearer {_get_minimax_api_key()}",
@@ -741,8 +748,12 @@ def _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid):
     }
     payload = {
         "model": model,
-        "prompt": OCR_PROMPT,
-        "image_url": f"data:image/jpeg;base64,{b64_data}",
+        "messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_data}"}},
+            {"type": "text", "text": OCR_PROMPT},
+        ]}],
+        "max_tokens": 2000,
+        "temperature": 0.3,
     }
     _llm_log(f"{msg_tag} [CALL #{call_num}] POST {url} model={model}", "LLM_CALL", task_tid)
     req_start = _time.perf_counter()
