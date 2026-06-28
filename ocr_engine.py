@@ -30,6 +30,7 @@ from pathlib import Path
 
 import requests
 from ocr_cache import cache_get as _cache_get
+from ocr_image_pipeline import _compress_image
 from ocr_cache import cache_put as _cache_put
 from ocr_cache import image_sha256 as _image_sha256
 from image_meta import image_meta as _image_meta
@@ -739,7 +740,37 @@ OCR_PROMPT = (
 )
 
 
+def _prepare_minimax_m3_image_b64(b64_data, msg_tag):
+    model = _get_minimax_ocr_model()
+    if model != "MiniMax-M3":
+        return b64_data
+    temp_path = STATE_DIR / f"minimax_m3_{threading.get_ident()}_{os.getpid()}.png"
+    try:
+        raw = base64.b64decode(b64_data, validate=False)
+        temp_path.write_bytes(raw)
+        size_bytes, width, height = _image_meta(b64_data)
+        long_side = max(width, height)
+        if long_side <= OCR_PRIMARY_SKIP_DIM:
+            return b64_data
+        before = temp_path.stat().st_size if temp_path.exists() else 0
+        _compress_image(temp_path, str(msg_tag))
+        after = temp_path.stat().st_size if temp_path.exists() else before
+        if after and after < before:
+            _ocr_log(f"{msg_tag} MiniMax-M3 precompress {before//1024}KB -> {after//1024}KB because long_side={long_side}>{OCR_PRIMARY_SKIP_DIM}", task_tid=None)
+        return base64.b64encode(temp_path.read_bytes()).decode("ascii")
+    except Exception as exc:
+        _ocr_log(f"{msg_tag} MiniMax-M3 precompress skipped: {type(exc).__name__}: {exc}", "WARN", task_tid=None)
+        return b64_data
+    finally:
+        try:
+            if temp_path.exists():
+                temp_path.unlink()
+        except Exception:
+            pass
+
+
 def _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid):
+    b64_data = _prepare_minimax_m3_image_b64(b64_data, msg_tag)
     url = "http://39.99.128.225:19652/v1/chat/completions"
     model = _get_minimax_ocr_model()
     headers = {
