@@ -189,7 +189,22 @@ def red_region_crop(image_bytes, image_key=None):
         return None, stats
 
 
-def remove_red_watermark(image_bytes, image_key=None, min_ratio=None):
+def _parse_crop_box(crop_box):
+    if not crop_box:
+        return None
+    try:
+        parts = [int(float(x)) for x in str(crop_box).split(",")]
+    except Exception:
+        return None
+    if len(parts) != 4:
+        return None
+    x0, y0, x1, y1 = parts
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return x0, y0, x1, y1
+
+
+def remove_red_watermark(image_bytes, image_key=None, min_ratio=None, crop_box=None, allow_large=False):
     """返回 (out_bytes, stats)。无红水印/不可用时原样返回。"""
     t0 = _time.perf_counter()
     stats = {
@@ -212,16 +227,31 @@ def remove_red_watermark(image_bytes, image_key=None, min_ratio=None):
             return image_bytes, stats
         h, w = img.shape[:2]
         stats["dims"] = f"{w}x{h}"
+        target_box = _parse_crop_box(crop_box)
         narrow_long = min(w, h) <= WM_MAX_W and (max(w, h) / max(1, min(w, h))) >= 3.5
         # 尺寸门控:宽大图(图表/研报/红标题)跳过,避免抹掉有效红色正文;
         # 窄长聊天截图允许处理,由上层红区关键词判断保护。
-        if (w > WM_MAX_W or h > WM_MAX_H) and not narrow_long:
+        if (w > WM_MAX_W or h > WM_MAX_H) and not narrow_long and not allow_large and not target_box:
             stats["reason"] = f"large_image_skip:{w}x{h}>{WM_MAX_W}x{WM_MAX_H}"
             stats["out_bytes"] = stats["in_bytes"]
             stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
             return image_bytes, stats
         hsv = _cv2.cvtColor(img, _cv2.COLOR_BGR2HSV)
-        mask = _red_mask(hsv)
+        if target_box:
+            x0, y0, x1, y1 = target_box
+            x0, y0 = max(0, x0), max(0, y0)
+            x1, y1 = min(w, x1), min(h, y1)
+            if x1 <= x0 or y1 <= y0:
+                stats["reason"] = "invalid_crop_box"
+                stats["out_bytes"] = stats["in_bytes"]
+                stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+                return image_bytes, stats
+            roi_mask = _red_mask(hsv[y0:y1, x0:x1])
+            mask = _np.zeros((h, w), dtype="uint8")
+            mask[y0:y1, x0:x1] = roi_mask
+            stats["crop_box"] = f"{x0},{y0},{x1},{y1}"
+        else:
+            mask = _red_mask(hsv)
         red_ratio = float(_cv2.countNonZero(mask)) / float(h * w) if h * w else 0.0
         stats["red_ratio"] = round(red_ratio, 5)
 
@@ -245,7 +275,7 @@ def remove_red_watermark(image_bytes, image_key=None, min_ratio=None):
             return image_bytes, stats
         out = enc.tobytes()
         stats["applied"] = True
-        stats["reason"] = "inpainted"
+        stats["reason"] = "inpainted_crop_box" if target_box else "inpainted"
         stats["out_bytes"] = len(out)
         stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
         return out, stats

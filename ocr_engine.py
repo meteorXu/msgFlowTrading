@@ -2,10 +2,9 @@
 ocr_engine.py - 图片 OCR 引擎(双路由 + 兜底 + 熔断 + 缓存 + 结构化日志)
 
 路由策略:
-- 主路(primary,attempts==0):SiliconFlow PaddleOCR-VL-1.5,60s 业务超时 + 质量门控。
-- 兜底(fallback,attempts>=1 或主路触发兜底):MiniMax-M3,只兜底、不重试 Paddle。
-- 触发兜底的条件:超时(>60s)、空结果、重复循环幻觉(LOOP)、接口异常、结果截断。
-- 预判跳过:超大字节图/慢 channel 长图直接跳过 Paddle 走 MiniMax,省一轮等待。
+- 主路:SiliconFlow PaddleOCR-VL-1.5,90s 业务超时 + 质量门控。
+- 兜底:仅 Paddle 已尝试但不可用时走 MiniMax-M3,包括 90s 超时、空/None 结果、结果截断或接口异常。
+- Paddle 重复循环幻觉(LOOP)只拒绝本次结果,不入库、不缓存、不自动转 MiniMax。
 
 可靠性:
 - MiniMax 额度熔断:命中 2056/1033 后全局暂停,按 reset 时间/5h 窗口/日切恢复。
@@ -13,7 +12,7 @@ ocr_engine.py - 图片 OCR 引擎(双路由 + 兜底 + 熔断 + 缓存 + 结构�
 - 内容哈希缓存:同图(image_key 变了也认内容)不重复 OCR。
 - 每次尝试写结构化事件日志 logs/ocr_events_YYYY-MM-DD.jsonl,便于排查与回放。
 
-缺 SiliconFlow key 时自动安全回退到 MiniMax 单路(与历史行为一致)。
+缺 SiliconFlow key 时不自动绕过主路,需先修复 Paddle 配置。
 """
 
 import base64
@@ -57,7 +56,7 @@ STATE_DIR.mkdir(exist_ok=True)
 OCR_MAX_WORKERS = int(os.environ.get("OCR_MAX_WORKERS", "6"))
 OCR_TIMEOUT_SEC = int(os.environ.get("OCR_TIMEOUT_SEC", "90"))
 # 主路(Paddle)业务超时:超过即放弃,转兜底。是"业务阈值"而非"模型判死线"。
-OCR_PRIMARY_TIMEOUT_SEC = int(os.environ.get("OCR_PRIMARY_TIMEOUT_SEC", "60"))
+OCR_PRIMARY_TIMEOUT_SEC = int(os.environ.get("OCR_PRIMARY_TIMEOUT_SEC", "90"))
 DEFAULT_MINIMAX_OCR_MODEL = "MiniMax-M3"
 DEFAULT_SILICONFLOW_OCR_MODEL = "PaddlePaddle/PaddleOCR-VL-1.5"
 SILICONFLOW_URL = os.environ.get("SILICONFLOW_URL", "https://api.siliconflow.cn/v1/chat/completions")
@@ -182,7 +181,7 @@ class _SlidingRateLimiter:
 
 _sf_rate_limiter = _SlidingRateLimiter()
 
-# 预判跳过 Paddle 直接走 MiniMax 的阈值。
+# Legacy thresholds kept for env compatibility. The current OCR route no longer pre-skips Paddle.
 # 注意:worker 在下载阶段已把 >500KB 的图压到 ≤2048px,所以引擎拿到的图很少是绝对大图;
 # "长图"按长宽比界定才有效(细长截图压缩后仍保留比例)。Paddle 主路超时是最终安全网。
 OCR_PRIMARY_SKIP_BYTES = int(os.environ.get("OCR_PRIMARY_SKIP_BYTES", str(1024 * 1024)))   # 压缩后 >1MB = 极密集
@@ -269,6 +268,8 @@ DEFAULT_WATERMARK_KEYWORDS = (
     "加小植物微信",
     "小植物微信",
     "小植物",
+    "小植",
+    "植物",
     "防断更",
     "prp7878",
     "prp78",
@@ -536,6 +537,58 @@ def _get_siliconflow_ocr_model():
     return os.environ.get("SILICONFLOW_OCR_MODEL", DEFAULT_SILICONFLOW_OCR_MODEL).strip() or DEFAULT_SILICONFLOW_OCR_MODEL
 
 
+_STOCK_TABLE_HEADERS = ("代码", "名称", "涨幅", "现价", "总金额")
+_STOCK_TABLE_AMOUNT_HEADERS = {"总金额", "总市值", "总盈额", "成交额"}
+
+
+def _is_stock_pct_cell(value):
+    return bool(re.fullmatch(r"[+-]?\d+(?:\.\d+)?%", str(value or "").strip()))
+
+
+def _looks_like_stock_price_cell(value):
+    return bool(re.fullmatch(r"\d+(?:\.\d+)?", str(value or "").strip()))
+
+
+def _looks_like_stock_amount_cell(value):
+    return bool(re.fullmatch(r"\d+(?:\.\d+)?(?:万|亿)", str(value or "").strip()))
+
+
+def _normalize_vertical_stock_table(lines):
+    """Repair OCR that emits a stock table column-by-column instead of row-by-row."""
+    if len(lines) < 20:
+        return lines
+
+    header_idx = None
+    amount_header = None
+    for i in range(0, len(lines) - 4):
+        window = tuple(lines[i:i + 5])
+        if (window[0], window[1], window[2], window[3]) == _STOCK_TABLE_HEADERS[:4] and window[4] in _STOCK_TABLE_AMOUNT_HEADERS:
+            header_idx = i
+            amount_header = window[4]
+            break
+    if header_idx is None:
+        return lines
+
+    cells = lines[header_idx + 5:]
+    rows = []
+    idx = 0
+    while idx + 4 < len(cells):
+        code, name, pct, price, amount = cells[idx:idx + 5]
+        if not (_is_stock_pct_cell(pct) and _looks_like_stock_price_cell(price) and _looks_like_stock_amount_cell(amount)):
+            break
+        rows.append(f"{code} {name} {pct} {price} {amount}")
+        idx += 5
+
+    if len(rows) < 3:
+        return lines
+
+    prefix = [
+        line for line in lines[:header_idx]
+        if not re.fullmatch(r"\d{1,3}", line)
+    ]
+    return prefix + [f"代码 名称 涨幅 现价 {amount_header}"] + rows + cells[idx:]
+
+
 def _clean_ocr_text(text):
     if not text:
         return text
@@ -560,7 +613,9 @@ def _clean_ocr_text(text):
     for item in noise:
         text = text.replace(item, "")
     lines = [line.strip() for line in text.split("\n")]
-    return "\n".join(line for line in lines if line).strip()
+    lines = [line for line in lines if line]
+    lines = _normalize_vertical_stock_table(lines)
+    return "\n".join(lines).strip()
 
 
 def _parse_minimax_response(response_json):
@@ -837,6 +892,7 @@ def _maybe_remove_watermark_for_ocr(b64_data, msg_tag, image_key, task_tid):
             "wm_detected": True,
             "wm_red_ratio": crop_stats.get("red_ratio"),
             "wm_reason": f"red_crop:{crop_stats.get('reason')}",
+            "wm_crop_box": crop_stats.get("crop_box"),
         }
         try:
             crop_text, finish_reason, _tokens = _call_siliconflow_ocr(
@@ -854,7 +910,13 @@ def _maybe_remove_watermark_for_ocr(b64_data, msg_tag, image_key, task_tid):
         if not hit:
             return b64_data, fields
         wm_min_ratio = getattr(_wm, "WM_RED_PROBE_MIN_RATIO", None)
-        cleaned_img, wm = _wm.remove_red_watermark(raw, image_key=image_key, min_ratio=wm_min_ratio)
+        cleaned_img, wm = _wm.remove_red_watermark(
+            raw,
+            image_key=image_key,
+            min_ratio=wm_min_ratio,
+            crop_box=crop_stats.get("crop_box"),
+            allow_large=True,
+        )
         fields.update({
             "wm_applied": wm.get("applied"),
             "wm_ms": wm.get("elapsed_ms"),
@@ -936,7 +998,7 @@ def _call_siliconflow_ocr(b64_data, model, timeout_sec):
 
 
 def _should_skip_primary(size_bytes, w, h, ctx):
-    """预判:超大字节图/慢 channel 长图 → 跳过 Paddle 直接走 MiniMax。返回 reason 或 None。"""
+    """Legacy pre-skip helper, no longer used by the primary OCR route."""
     if size_bytes > OCR_PRIMARY_SKIP_BYTES:
         return f"big_bytes:{size_bytes}>{OCR_PRIMARY_SKIP_BYTES}"
     long_side, short_side = max(w, h), min(w, h)
@@ -998,17 +1060,17 @@ def _ocr_one(args, task_tid=None, ctx=None):
     sf_available = _has_siliconflow_key_source()
     fallback_reason = None
     watermark_fields = {}
-    if sf_available and attempts == 0:
+    if sf_available:
         b64_data, watermark_fields = _maybe_remove_watermark_for_ocr(b64_data, msg_tag, image_key, task_tid)
 
-    # 1) 主路 Paddle(SiliconFlow):仅 attempts==0、有 key、未被预判跳过、未熔断
-    if sf_available and attempts == 0:
-        skip_reason = _should_skip_primary(size_bytes, w, h, ctx)
+    # 1) 主路 Paddle(SiliconFlow):所有 attempt 都优先跑;仅在 Paddle 已尝试但结果不可用时才允许 MiniMax 兜底。
+    if sf_available:
         sf_pause, sf_pr = _siliconflow_pause_remaining()
-        if skip_reason:
-            fallback_reason = f"skip_primary:{skip_reason}"
-        elif sf_pause > 0:
-            fallback_reason = f"siliconflow_paused:{sf_pause}s"
+        if sf_pause > 0:
+            _ocr_event(base_event(stage="primary", provider="siliconflow", status="paused",
+                                  fallback_reason=f"siliconflow_paused:{sf_pause}s",
+                                  **watermark_fields))
+            return (message_id, None)
         else:
             model = _get_siliconflow_ocr_model()
             b64_for_paddle = b64_data
@@ -1045,9 +1107,20 @@ def _ocr_one(args, task_tid=None, ctx=None):
                     _ocr_log(f"{msg_tag} success provider=siliconflow model={model} "
                              f"len={len(cleaned)} time={latency_ms}ms", task_tid=task_tid)
                     return (message_id, cleaned)
-                # 主路结果不可用
+                # Paddle 重复短句/循环幻觉不是 MiniMax 触发条件,只拒绝本次结果。
+                if verdict == "loop" and not truncated:
+                    _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
+                                          prompt_version=PROMPT_VERSION_SILICONFLOW,
+                                          latency_ms=latency_ms, status="reject", verdict=verdict,
+                                          finish_reason=finish_reason, fallback_reason="loop_rejected",
+                                          output_len=len(cleaned), text_preview=cleaned[:200], **wm_fields))
+                    _ocr_log(f"{msg_tag} primary reject loop provider=siliconflow "
+                             f"time={latency_ms}ms -> no minimax", "WARN", task_tid)
+                    return (message_id, None)
+
+                # 主路结果不可用:受控转 MiniMax,但 MiniMax 结果仍要通过质量门控。
                 fallback_reason = "truncated" if truncated else verdict  # empty|loop|truncated
-                # Paddle 判空:若不做二次确认,直接终态"无文字",省 MiniMax 额度
+                # Paddle 判空:可配置为不二次确认,直接终态"无文字"。
                 if verdict == "empty" and not truncated and not OCR_PRIMARY_EMPTY_FALLBACK:
                     _ocr_event(base_event(
                         stage="primary", provider="siliconflow", model=model,
@@ -1067,7 +1140,7 @@ def _ocr_one(args, task_tid=None, ctx=None):
                                       finish_reason=finish_reason, fallback_reason=fallback_reason,
                                       output_len=len(cleaned), text_preview=cleaned[:200], **wm_fields))
                 _ocr_log(f"{msg_tag} primary reject ({fallback_reason}) provider=siliconflow "
-                         f"time={latency_ms}ms -> fallback", "WARN", task_tid)
+                         f"time={latency_ms}ms -> minimax", "WARN", task_tid)
             except requests.exceptions.Timeout:
                 latency_ms = int((_time.perf_counter() - t0) * 1000)
                 fallback_reason = f"timeout>{OCR_PRIMARY_TIMEOUT_SEC}s"
@@ -1085,14 +1158,16 @@ def _ocr_one(args, task_tid=None, ctx=None):
                                       prompt_version=PROMPT_VERSION_SILICONFLOW, latency_ms=latency_ms,
                                       status="error", error_code=str(exc)[:200],
                                       fallback_reason=fallback_reason, **wm_fields))
-                _ocr_log(f"{msg_tag} primary error {type(exc).__name__}: {exc} -> fallback",
+                _ocr_log(f"{msg_tag} primary error {type(exc).__name__}: {exc} -> minimax",
                          "ERROR", task_tid)
-    elif not sf_available and attempts == 0:
+    elif not sf_available:
         fallback_reason = "no_siliconflow_key"
-    else:
-        fallback_reason = f"backfill_attempts={attempts}"
+        _ocr_event(base_event(stage="primary", provider="siliconflow", status="error",
+                              error_code="SiliconFlow key not configured",
+                              fallback_reason=fallback_reason))
+        return (message_id, None)
 
-    # 2) 兜底 MiniMax(只兜底,不重试 Paddle)
+    # 2) MiniMax:仅 Paddle 已尝试但不可用后的兜底。
     if not _has_minimax_key_source():
         _ocr_event(base_event(stage="fallback", provider="minimax", status="error",
                               error_code="MiniMax key not configured", fallback_reason=fallback_reason))
@@ -1146,15 +1221,24 @@ def _ocr_one(args, task_tid=None, ctx=None):
     if text:
         cleaned = _clean_ocr_text(text)
         verdict = _classify_ocr_text(cleaned)
-        _cache_put(img_hash, cleaned, "minimax", model)
+        if verdict == "good":
+            _cache_put(img_hash, cleaned, "minimax", model)
+            _ocr_event(base_event(stage="fallback", provider="minimax", model=model,
+                                  prompt_version=PROMPT_VERSION_MINIMAX, latency_ms=latency_ms,
+                                  status="success", verdict=verdict, output_len=len(cleaned),
+                                  fallback_reason=fallback_reason, text_preview=cleaned[:200],
+                                  **watermark_fields))
+            _ocr_log(f"{msg_tag} success provider=minimax len={len(cleaned)} time={latency_ms}ms",
+                     task_tid=task_tid)
+            return (message_id, cleaned)
         _ocr_event(base_event(stage="fallback", provider="minimax", model=model,
                               prompt_version=PROMPT_VERSION_MINIMAX, latency_ms=latency_ms,
-                              status="success", verdict=verdict, output_len=len(cleaned),
+                              status="reject", verdict=verdict, output_len=len(cleaned),
                               fallback_reason=fallback_reason, text_preview=cleaned[:200],
                               **watermark_fields))
-        _ocr_log(f"{msg_tag} success provider=minimax len={len(cleaned)} time={latency_ms}ms",
-                 task_tid=task_tid)
-        return (message_id, cleaned)
+        _ocr_log(f"{msg_tag} reject provider=minimax verdict={verdict} len={len(cleaned)} "
+                 f"time={latency_ms}ms", "WARN", task_tid)
+        return (message_id, None)
 
     # MiniMax 也判空 → 终态"无文字",从队列移除,不再churn
     _ocr_event(base_event(stage="fallback", provider="minimax", model=model,

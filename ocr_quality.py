@@ -7,11 +7,20 @@ def _max_consecutive_repeat(tokens):
     return best
 
 
+def _non_empty_lines(text):
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
 def classify_ocr_text(text):
     """返回 'empty' | 'loop' | 'good'。"""
     t = (text or "").strip()
     if not t:
         return "empty"
+    lines = _non_empty_lines(t)
+    if len(lines) >= 3 and len(set(lines)) <= max(1, len(lines) // 3):
+        return "loop"
+    if len(lines) >= 2 and len(set(lines)) == 1:
+        return "loop"
     toks = t.split()
     if _max_consecutive_repeat(toks) >= 15:
         return "loop"
