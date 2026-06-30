@@ -54,3 +54,19 @@ def image_meta(b64_data):
         except Exception:
             pass
     return (len(raw), w, h)
+
+
+def is_extreme_long_image(width, height, aspect=6.0, min_long=3000):
+    """Return True for very tall/wide screenshots that should be OCR-split."""
+    try:
+        width = int(width or 0)
+        height = int(height or 0)
+        aspect = float(aspect)
+        min_long = int(min_long)
+    except Exception:
+        return False
+    if width <= 0 or height <= 0:
+        return False
+    long_side = max(width, height)
+    short_side = min(width, height)
+    return long_side >= min_long and (long_side / max(1, short_side)) >= aspect

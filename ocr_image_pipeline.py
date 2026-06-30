@@ -10,6 +10,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from image_meta import image_dims_from_bytes, is_extreme_long_image
 from lark_client import build_env
 
 
@@ -17,6 +18,8 @@ COMPRESS_THRESHOLD_KB = 500
 JPEG_QUALITY_TEXT = 80
 JPEG_QUALITY_OTHER = 65
 DOWNLOAD_WORKERS = 6
+LONG_IMAGE_SPLIT_ASPECT = 6.0
+LONG_IMAGE_SPLIT_MIN_LONG = 3000
 LEGACY_IMAGE_PLACEHOLDER = "[图片]"
 
 
@@ -116,6 +119,17 @@ def _compress_image(img_path, image_key):
     return img_path
 
 
+def _should_preserve_for_long_split(img_path):
+    try:
+        raw = Path(img_path).read_bytes()
+        w, h = image_dims_from_bytes(raw)
+        if is_extreme_long_image(w, h, aspect=LONG_IMAGE_SPLIT_ASPECT, min_long=LONG_IMAGE_SPLIT_MIN_LONG):
+            return True, w, h
+        return False, w, h
+    except Exception:
+        return False, 0, 0
+
+
 def _download_image_single(base_dir, args):
     image_key, message_id = args
     safe_key = re.sub(r"[^a-zA-Z0-9_-]", "", image_key)
@@ -163,9 +177,16 @@ def _download_image_single(base_dir, args):
 
     img_size = img_path.stat().st_size
     if img_size > COMPRESS_THRESHOLD_KB * 1024:
-        img_type = _classify_image(img_path)
-        print(f"[OCR][compress] {image_key} size={img_size/1024:.1f}KB type={img_type}, compressing...")
-        _compress_image(img_path, image_key)
+        preserve_long, w, h = _should_preserve_for_long_split(img_path)
+        if preserve_long:
+            print(
+                f"[OCR][download] preserve long image for segmented OCR "
+                f"{image_key} size={img_size/1024:.1f}KB dim={w}x{h}"
+            )
+        else:
+            img_type = _classify_image(img_path)
+            print(f"[OCR][compress] {image_key} size={img_size/1024:.1f}KB type={img_type}, compressing...")
+            _compress_image(img_path, image_key)
 
     try:
         b64 = base64.b64encode(img_path.read_bytes()).decode("utf-8")

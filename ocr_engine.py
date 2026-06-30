@@ -32,7 +32,7 @@ from ocr_cache import cache_get as _cache_get
 from ocr_image_pipeline import _compress_image
 from ocr_cache import cache_put as _cache_put
 from ocr_cache import image_sha256 as _image_sha256
-from image_meta import image_meta as _image_meta
+from image_meta import image_meta as _image_meta, is_extreme_long_image as _is_extreme_long_image
 from ocr_logging import (
     get_llm_count_today as _get_llm_count_today,
     increment_llm_count as _increment_llm_count,
@@ -190,6 +190,18 @@ OCR_PRIMARY_SKIP_ASPECT = float(os.environ.get("OCR_PRIMARY_SKIP_ASPECT", "3.5")
 OCR_PRIMARY_SKIP_ASPECT_MIN_LONG = int(os.environ.get("OCR_PRIMARY_SKIP_ASPECT_MIN_LONG", "1800"))  # 且长边 ≥1800px
 # 慢 channel 名单(channel_uuid 或 channel_name,逗号分隔):这些频道**只跳过长图**走 MiniMax,
 # 小图仍走 Paddle(避免把整频道的小图也推给 MiniMax)。
+OCR_LONG_SPLIT_ENABLED = os.environ.get("OCR_LONG_SPLIT_ENABLED", "1") not in ("0", "false", "False", "")
+OCR_LONG_SPLIT_ASPECT = float(os.environ.get("OCR_LONG_SPLIT_ASPECT", "6"))
+OCR_LONG_SPLIT_MIN_LONG = int(os.environ.get("OCR_LONG_SPLIT_MIN_LONG", "3000"))
+OCR_LONG_SPLIT_SEG_HEIGHT = int(os.environ.get("OCR_LONG_SPLIT_SEG_HEIGHT", "1200"))
+OCR_LONG_SPLIT_OVERLAP = int(os.environ.get("OCR_LONG_SPLIT_OVERLAP", "100"))
+OCR_LONG_SPLIT_TARGET_WIDTH = int(os.environ.get("OCR_LONG_SPLIT_TARGET_WIDTH", "1100"))
+OCR_LONG_SPLIT_MAX_SCALE = float(os.environ.get("OCR_LONG_SPLIT_MAX_SCALE", "3"))
+OCR_LONG_SPLIT_MAX_SEGMENTS = int(os.environ.get("OCR_LONG_SPLIT_MAX_SEGMENTS", "16"))
+OCR_LONG_SPLIT_MIN_SUB_HEIGHT = int(os.environ.get("OCR_LONG_SPLIT_MIN_SUB_HEIGHT", "450"))
+OCR_LONG_SPLIT_MAX_DEPTH = int(os.environ.get("OCR_LONG_SPLIT_MAX_DEPTH", "3"))
+OCR_LONG_SPLIT_SUB_OVERLAP = int(os.environ.get("OCR_LONG_SPLIT_SUB_OVERLAP", "40"))
+
 OCR_PADDLE_SKIP_CHANNELS = {
     s.strip() for s in os.environ.get("OCR_PADDLE_SKIP_CHANNELS", "").split(",") if s.strip()
 }
@@ -205,6 +217,7 @@ PROMPT_VERSION_MINIMAX = "mm-verbose-v1"
 # 终态"无文字"哨兵:区别于 None(瞬时失败需重试)。worker 见到它=该图确实无字,
 # 从队列移除、不再重试、不入正文,避免无字图无限消耗 MiniMax 额度。
 NO_TEXT = "\x00__OCR_NO_TEXT__\x00"
+_LONG_SPLIT_TRUNCATED = "\x00__OCR_LONG_SPLIT_TRUNCATED__\x00"
 # Paddle 返回空时是否再让 MiniMax 给二次意见(默认 是:防 Paddle 误判,且只调一次后即终态)
 OCR_PRIMARY_EMPTY_FALLBACK = os.environ.get("OCR_PRIMARY_EMPTY_FALLBACK", "1") not in ("0", "false", "False", "")
 
@@ -251,6 +264,17 @@ _ENV_KEYS_TO_IMPORT = {
     "OCR_PRIMARY_SKIP_DIM",
     "OCR_PRIMARY_SKIP_ASPECT",
     "OCR_PRIMARY_SKIP_ASPECT_MIN_LONG",
+    "OCR_LONG_SPLIT_ENABLED",
+    "OCR_LONG_SPLIT_ASPECT",
+    "OCR_LONG_SPLIT_MIN_LONG",
+    "OCR_LONG_SPLIT_SEG_HEIGHT",
+    "OCR_LONG_SPLIT_OVERLAP",
+    "OCR_LONG_SPLIT_TARGET_WIDTH",
+    "OCR_LONG_SPLIT_MAX_SCALE",
+    "OCR_LONG_SPLIT_MAX_SEGMENTS",
+    "OCR_LONG_SPLIT_MIN_SUB_HEIGHT",
+    "OCR_LONG_SPLIT_MAX_DEPTH",
+    "OCR_LONG_SPLIT_SUB_OVERLAP",
     "OCR_PADDLE_SKIP_CHANNELS",
     "OCR_SLOW_CHANNEL_MAX_LONG",
     "OCR_MINIMAX_QUOTA_PROBE_SEC",
@@ -266,7 +290,9 @@ _ENV_KEYS_TO_IMPORT = {
 
 DEFAULT_WATERMARK_KEYWORDS = (
     "加小植物微信",
+    "大小植物微信",
     "小植物微信",
+    "植物微信",
     "小植物",
     "小植",
     "植物",
@@ -293,6 +319,10 @@ def _load_runtime_tunables():
     global OCR_PRIMARY_TIMEOUT_SEC, OCR_PRIMARY_EMPTY_FALLBACK
     global OCR_PRIMARY_SKIP_BYTES, OCR_PRIMARY_SKIP_DIM
     global OCR_PRIMARY_SKIP_ASPECT, OCR_PRIMARY_SKIP_ASPECT_MIN_LONG
+    global OCR_LONG_SPLIT_ENABLED, OCR_LONG_SPLIT_ASPECT, OCR_LONG_SPLIT_MIN_LONG
+    global OCR_LONG_SPLIT_SEG_HEIGHT, OCR_LONG_SPLIT_OVERLAP, OCR_LONG_SPLIT_TARGET_WIDTH
+    global OCR_LONG_SPLIT_MAX_SCALE, OCR_LONG_SPLIT_MAX_SEGMENTS
+    global OCR_LONG_SPLIT_MIN_SUB_HEIGHT, OCR_LONG_SPLIT_MAX_DEPTH, OCR_LONG_SPLIT_SUB_OVERLAP
     global OCR_PADDLE_SKIP_CHANNELS, SILICONFLOW_OCR_PROMPT, OCR_SLOW_CHANNEL_MAX_LONG
     global OCR_MINIMAX_QUOTA_PROBE_SEC, OCR_MINIMAX_QUOTA_MAX_SEC
     global OCR_MINIMAX_NET_PAUSE_SEC, OCR_MINIMAX_CONNECT_TIMEOUT
@@ -320,6 +350,19 @@ def _load_runtime_tunables():
     OCR_PRIMARY_SKIP_DIM = _i("OCR_PRIMARY_SKIP_DIM", OCR_PRIMARY_SKIP_DIM)
     OCR_PRIMARY_SKIP_ASPECT = _f("OCR_PRIMARY_SKIP_ASPECT", OCR_PRIMARY_SKIP_ASPECT)
     OCR_PRIMARY_SKIP_ASPECT_MIN_LONG = _i("OCR_PRIMARY_SKIP_ASPECT_MIN_LONG", OCR_PRIMARY_SKIP_ASPECT_MIN_LONG)
+    OCR_LONG_SPLIT_ENABLED = os.environ.get(
+        "OCR_LONG_SPLIT_ENABLED", "1" if OCR_LONG_SPLIT_ENABLED else "0"
+    ) not in ("0", "false", "False", "")
+    OCR_LONG_SPLIT_ASPECT = _f("OCR_LONG_SPLIT_ASPECT", OCR_LONG_SPLIT_ASPECT)
+    OCR_LONG_SPLIT_MIN_LONG = _i("OCR_LONG_SPLIT_MIN_LONG", OCR_LONG_SPLIT_MIN_LONG)
+    OCR_LONG_SPLIT_SEG_HEIGHT = _i("OCR_LONG_SPLIT_SEG_HEIGHT", OCR_LONG_SPLIT_SEG_HEIGHT)
+    OCR_LONG_SPLIT_OVERLAP = _i("OCR_LONG_SPLIT_OVERLAP", OCR_LONG_SPLIT_OVERLAP)
+    OCR_LONG_SPLIT_TARGET_WIDTH = _i("OCR_LONG_SPLIT_TARGET_WIDTH", OCR_LONG_SPLIT_TARGET_WIDTH)
+    OCR_LONG_SPLIT_MAX_SCALE = _f("OCR_LONG_SPLIT_MAX_SCALE", OCR_LONG_SPLIT_MAX_SCALE)
+    OCR_LONG_SPLIT_MAX_SEGMENTS = _i("OCR_LONG_SPLIT_MAX_SEGMENTS", OCR_LONG_SPLIT_MAX_SEGMENTS)
+    OCR_LONG_SPLIT_MIN_SUB_HEIGHT = _i("OCR_LONG_SPLIT_MIN_SUB_HEIGHT", OCR_LONG_SPLIT_MIN_SUB_HEIGHT)
+    OCR_LONG_SPLIT_MAX_DEPTH = _i("OCR_LONG_SPLIT_MAX_DEPTH", OCR_LONG_SPLIT_MAX_DEPTH)
+    OCR_LONG_SPLIT_SUB_OVERLAP = _i("OCR_LONG_SPLIT_SUB_OVERLAP", OCR_LONG_SPLIT_SUB_OVERLAP)
     OCR_MINIMAX_QUOTA_PROBE_SEC = _i("OCR_MINIMAX_QUOTA_PROBE_SEC", OCR_MINIMAX_QUOTA_PROBE_SEC)
     OCR_MINIMAX_QUOTA_MAX_SEC = _i("OCR_MINIMAX_QUOTA_MAX_SEC", OCR_MINIMAX_QUOTA_MAX_SEC)
     OCR_SLOW_CHANNEL_MAX_LONG = _i("OCR_SLOW_CHANNEL_MAX_LONG", OCR_SLOW_CHANNEL_MAX_LONG)
@@ -875,6 +918,211 @@ def _prepare_minimax_m3_image_b64(b64_data, msg_tag):
             pass
 
 
+def _should_split_long_image(width, height, ctx):
+    if not OCR_LONG_SPLIT_ENABLED or ctx.get("long_split_segment"):
+        return False
+    return _is_extreme_long_image(
+        width,
+        height,
+        aspect=OCR_LONG_SPLIT_ASPECT,
+        min_long=OCR_LONG_SPLIT_MIN_LONG,
+    )
+
+
+def _encode_long_segment_b64(image, box, scale):
+    try:
+        import cv2
+    except Exception:
+        return None, None
+    left, top, right, bottom = box
+    crop = image[top:bottom, left:right]
+    if crop.size == 0:
+        return None, None
+    if scale > 1.01:
+        new_size = (max(1, int(crop.shape[1] * scale)), max(1, int(crop.shape[0] * scale)))
+        crop = cv2.resize(crop, new_size, interpolation=cv2.INTER_CUBIC)
+    ok, buf = cv2.imencode(".jpg", crop, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+    if not ok:
+        return None, None
+    raw = buf.tobytes()
+    return base64.b64encode(raw).decode("ascii"), (crop.shape[1], crop.shape[0], len(raw))
+
+
+def _decode_long_image(b64_data):
+    try:
+        import cv2
+        import numpy as np
+    except Exception as exc:
+        raise RuntimeError(f"OpenCV unavailable for long split: {exc}") from exc
+    raw = base64.b64decode(b64_data, validate=False)
+    arr = np.frombuffer(raw, dtype=np.uint8)
+    image = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if image is None:
+        raise RuntimeError("OpenCV failed to decode image for long split")
+    return image
+
+
+def _iter_long_image_segments(b64_data):
+    image = _decode_long_image(b64_data)
+    h, w = image.shape[:2]
+    vertical = h >= w
+    long_side = h if vertical else w
+    short_side = w if vertical else h
+    seg_len = max(400, min(OCR_LONG_SPLIT_SEG_HEIGHT, long_side))
+    overlap = max(0, min(OCR_LONG_SPLIT_OVERLAP, seg_len // 3))
+    step = max(1, seg_len - overlap)
+    scale = min(OCR_LONG_SPLIT_MAX_SCALE, max(1.0, OCR_LONG_SPLIT_TARGET_WIDTH / max(1, short_side)))
+    segments = []
+    start = 0
+    idx = 0
+    while start < long_side and idx < OCR_LONG_SPLIT_MAX_SEGMENTS:
+        end = min(long_side, start + seg_len)
+        if vertical:
+            box = (0, start, w, end)
+        else:
+            box = (start, 0, end, h)
+        seg_b64, meta = _encode_long_segment_b64(image, box, scale)
+        if seg_b64:
+            segments.append((seg_b64, box, meta))
+        idx += 1
+        if end >= long_side:
+            break
+        start += step
+    return segments
+
+
+def _merge_segment_texts(parts):
+    merged = []
+    seen = set()
+    for part in parts:
+        text = _clean_ocr_text(part)
+        if not text or text == NO_TEXT:
+            continue
+        lines = []
+        for line in text.splitlines():
+            s = line.strip()
+            if not s:
+                if lines and lines[-1] != "":
+                    lines.append("")
+                continue
+            key = re.sub(r"\s+", "", s)
+            if len(key) >= 8 and key in seen:
+                continue
+            seen.add(key)
+            lines.append(line.rstrip())
+        cleaned = "\n".join(lines).strip()
+        if cleaned:
+            merged.append(cleaned)
+    return "\n\n".join(merged).strip()
+
+
+def _split_box_for_truncated_retry(box, vertical):
+    left, top, right, bottom = box
+    length = (bottom - top) if vertical else (right - left)
+    if length <= max(1, OCR_LONG_SPLIT_MIN_SUB_HEIGHT):
+        return []
+    overlap = max(0, min(OCR_LONG_SPLIT_SUB_OVERLAP, length // 5))
+    mid = (top + bottom) // 2 if vertical else (left + right) // 2
+    if vertical:
+        first = (left, top, right, min(bottom, mid + overlap))
+        second = (left, max(top, mid - overlap), right, bottom)
+    else:
+        first = (left, top, min(right, mid + overlap), bottom)
+        second = (max(left, mid - overlap), top, right, bottom)
+    return [b for b in (first, second) if b[2] > b[0] and b[3] > b[1]]
+
+
+def _ocr_long_segment_with_retry(image, box, idx_tag, message_id, task_tid, ctx, base_event, image_key, depth=0):
+    vertical = (box[3] - box[1]) >= (box[2] - box[0])
+    short_side = (box[2] - box[0]) if vertical else (box[3] - box[1])
+    scale = min(OCR_LONG_SPLIT_MAX_SCALE, max(1.0, OCR_LONG_SPLIT_TARGET_WIDTH / max(1, short_side)))
+    seg_b64, meta = _encode_long_segment_b64(image, box, scale)
+    if not seg_b64:
+        return []
+
+    seg_ctx = dict(ctx)
+    seg_ctx["long_split_segment"] = True
+    seg_ctx["long_split_parent"] = image_key
+    seg_ctx["long_split_retry_truncate"] = True
+    seg_ctx["long_split_no_cache"] = True
+    seg_ctx["image_key"] = f"{image_key or message_id}#{idx_tag}"
+    seg_ctx["segment_index"] = idx_tag
+    seg_ctx["segment_box"] = box
+    seg_message_id = f"{message_id}#{idx_tag}" if message_id else idx_tag
+    _ocr_event(base_event(stage="preprocess", provider="long_split", status="segment",
+                          segment_index=idx_tag, segment_box=list(box), segment_depth=depth,
+                          segment_dimensions=f"{meta[0]}x{meta[1]}" if meta else None,
+                          segment_size=meta[2] if meta else None))
+    _, text = _ocr_one((seg_b64, seg_message_id), task_tid=task_tid, ctx=seg_ctx)
+    if text == _LONG_SPLIT_TRUNCATED:
+        children = _split_box_for_truncated_retry(box, vertical)
+        if depth >= OCR_LONG_SPLIT_MAX_DEPTH or not children:
+            _ocr_event(base_event(stage="preprocess", provider="long_split", status="fallback_segment",
+                                  segment_index=idx_tag, segment_box=list(box),
+                                  segment_depth=depth, fallback_reason="min_sub_height_or_depth"))
+            fallback_ctx = dict(seg_ctx)
+            fallback_ctx["long_split_retry_truncate"] = False
+            _, fallback_text = _ocr_one((seg_b64, f"{seg_message_id}#fallback"),
+                                        task_tid=task_tid, ctx=fallback_ctx)
+            return [fallback_text] if fallback_text and fallback_text != NO_TEXT else []
+        _ocr_event(base_event(stage="preprocess", provider="long_split", status="subsplit",
+                              segment_index=idx_tag, segment_box=list(box),
+                              segment_depth=depth, children=len(children)))
+        parts = []
+        for sub_idx, child in enumerate(children, 1):
+            parts.extend(_ocr_long_segment_with_retry(
+                image,
+                child,
+                f"{idx_tag}.{sub_idx}",
+                message_id,
+                task_tid,
+                ctx,
+                base_event,
+                image_key,
+                depth + 1,
+            ))
+        return parts
+    return [text] if text and text != NO_TEXT else []
+
+
+def _ocr_long_image_segments(b64_data, message_id, task_tid, ctx, base_event, img_hash, w, h):
+    image = _decode_long_image(b64_data)
+    segments = _iter_long_image_segments(b64_data)
+    if not segments:
+        return None
+    image_key = ctx.get("image_key")
+    _ocr_event(base_event(stage="preprocess", provider="long_split", status="split",
+                          segments=len(segments), dimensions=f"{w}x{h}"))
+    _ocr_log(
+        f"[msg_id={message_id}] long image split dim={w}x{h} segments={len(segments)} "
+        f"seg_height={OCR_LONG_SPLIT_SEG_HEIGHT} overlap={OCR_LONG_SPLIT_OVERLAP}",
+        task_tid=task_tid,
+    )
+    parts = []
+    for idx, (seg_b64, box, meta) in enumerate(segments, 1):
+        parts.extend(_ocr_long_segment_with_retry(
+            image,
+            box,
+            f"seg{idx}",
+            message_id,
+            task_tid,
+            ctx,
+            base_event,
+            image_key,
+            depth=0,
+        ))
+    merged = _merge_segment_texts(parts)
+    if not merged:
+        _ocr_event(base_event(stage="preprocess", provider="long_split", status="no_text",
+                              segments=len(segments), output_len=0))
+        return None
+    _cache_put(img_hash, merged, "long_split", "paddle-first")
+    _ocr_event(base_event(stage="preprocess", provider="long_split", status="success",
+                          segments=len(segments), output_len=len(merged),
+                          text_preview=merged[:200]))
+    return merged
+
+
 def _maybe_remove_watermark_for_ocr(b64_data, msg_tag, image_key, task_tid):
     if _wm is None:
         return b64_data, {}
@@ -1050,12 +1298,23 @@ def _ocr_one(args, task_tid=None, ctx=None):
         return ev
 
     # 0) 缓存命中
-    cached = _cache_get(img_hash)
+    cached = None if ctx.get("long_split_no_cache") else _cache_get(img_hash)
     if cached:
         _ocr_event(base_event(stage="cache", provider="cache", status="hit",
                               output_len=len(cached)))
         _ocr_log(f"{msg_tag} cache hit hash={img_hash[:12]} len={len(cached)}", task_tid=task_tid)
         return (message_id, cached)
+
+    if _should_split_long_image(w, h, ctx):
+        try:
+            merged = _ocr_long_image_segments(b64_data, message_id, task_tid, ctx, base_event, img_hash, w, h)
+            if merged:
+                return (message_id, merged)
+        except Exception as exc:
+            _ocr_event(base_event(stage="preprocess", provider="long_split", status="error",
+                                  error_code=f"{type(exc).__name__}: {exc}"[:200]))
+            _ocr_log(f"{msg_tag} long image split failed: {type(exc).__name__}: {exc}",
+                     "ERROR", task_tid)
 
     sf_available = _has_siliconflow_key_source()
     fallback_reason = None
@@ -1120,6 +1379,16 @@ def _ocr_one(args, task_tid=None, ctx=None):
 
                 # 主路结果不可用:受控转 MiniMax,但 MiniMax 结果仍要通过质量门控。
                 fallback_reason = "truncated" if truncated else verdict  # empty|loop|truncated
+                if truncated and ctx.get("long_split_segment") and ctx.get("long_split_retry_truncate"):
+                    _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
+                                          prompt_version=PROMPT_VERSION_SILICONFLOW,
+                                          latency_ms=latency_ms, status="retry_split",
+                                          verdict=verdict, finish_reason=finish_reason,
+                                          fallback_reason="truncated_retry_split",
+                                          output_len=len(cleaned), text_preview=cleaned[:200], **wm_fields))
+                    _ocr_log(f"{msg_tag} primary truncated -> retry smaller split",
+                             "WARN", task_tid)
+                    return (message_id, _LONG_SPLIT_TRUNCATED)
                 # Paddle 判空:可配置为不二次确认,直接终态"无文字"。
                 if verdict == "empty" and not truncated and not OCR_PRIMARY_EMPTY_FALLBACK:
                     _ocr_event(base_event(

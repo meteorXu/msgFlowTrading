@@ -13,3 +13,7 @@ def test_clean_text_removes_plant_vx_promo_before_keyword_fragments():
         "\u9632\u65ad\u66f4+\u5c0f\u690d\u7269VX\uff1aprp7878",
         kws=["prp7878", "\u9632\u65ad\u66f4\\+\u5c0f\u690d\u7269VX\uff1aprp7878"],
     ) == ""
+
+
+def test_clean_text_removes_misread_plant_wechat_promo():
+    assert clean_text("大小植物微信：\n大家好") == "大家好"

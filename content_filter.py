@@ -12,7 +12,7 @@ PHONE_RE = re.compile(r"\b1[3-9]\d{9}\b")
 PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n+")
 QUOTE_SEPARATOR_RE = re.compile(r"(\n|\r\n|\r)\s*-{3,}\s*(\n|\r\n|\r)")
 PROMO_PLANT_ACCOUNT_RE = re.compile(
-    r"(?:加|添加|联系|防断更\s*\+?)\s*(?:小植物)?\s*(?:微信|vx|v信|VX|V信)\s*[：:]?\s*[A-Za-z0-9_-]*",
+    r"(?:加|添加|联系|防断更\s*\+?)?\s*(?:大小植物|小植物|植物)\s*(?:微信|vx|v信|VX|V信)\s*[：:]?\s*[A-Za-z0-9_-]*",
     re.IGNORECASE,
 )
 PROMO_ACCOUNT_RE = re.compile(
