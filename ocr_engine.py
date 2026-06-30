@@ -2,10 +2,10 @@
 ocr_engine.py - 图片 OCR 引擎(双路由 + 兜底 + 熔断 + 缓存 + 结构化日志)
 
 路由策略:
-- 主路(primary,attempts==0):SiliconFlow PaddleOCR-VL-1.5,5s 业务超时 + 质量门控。
-- 兜底(fallback,attempts>=1 或主路触发兜底):MiniMax-M2.7,只兜底、不重试 Paddle。
-- 触发兜底的条件:超时(>5s)、空结果、重复循环幻觉(LOOP)、接口异常、结果截断。
-- 预判跳过:超大图/超长图/慢 channel 直接跳过 Paddle 走 MiniMax,省一轮等待。
+- 主路(primary,attempts==0):SiliconFlow PaddleOCR-VL-1.5,60s 业务超时 + 质量门控。
+- 兜底(fallback,attempts>=1 或主路触发兜底):MiniMax-M3,只兜底、不重试 Paddle。
+- 触发兜底的条件:超时(>60s)、空结果、重复循环幻觉(LOOP)、接口异常、结果截断。
+- 预判跳过:超大字节图/慢 channel 长图直接跳过 Paddle 走 MiniMax,省一轮等待。
 
 可靠性:
 - MiniMax 额度熔断:命中 2056/1033 后全局暂停,按 reset 时间/5h 窗口/日切恢复。
@@ -57,7 +57,7 @@ STATE_DIR.mkdir(exist_ok=True)
 OCR_MAX_WORKERS = int(os.environ.get("OCR_MAX_WORKERS", "6"))
 OCR_TIMEOUT_SEC = int(os.environ.get("OCR_TIMEOUT_SEC", "90"))
 # 主路(Paddle)业务超时:超过即放弃,转兜底。是"业务阈值"而非"模型判死线"。
-OCR_PRIMARY_TIMEOUT_SEC = int(os.environ.get("OCR_PRIMARY_TIMEOUT_SEC", "5"))
+OCR_PRIMARY_TIMEOUT_SEC = int(os.environ.get("OCR_PRIMARY_TIMEOUT_SEC", "60"))
 DEFAULT_MINIMAX_OCR_MODEL = "MiniMax-M3"
 DEFAULT_SILICONFLOW_OCR_MODEL = "PaddlePaddle/PaddleOCR-VL-1.5"
 SILICONFLOW_URL = os.environ.get("SILICONFLOW_URL", "https://api.siliconflow.cn/v1/chat/completions")
@@ -184,7 +184,7 @@ _sf_rate_limiter = _SlidingRateLimiter()
 
 # 预判跳过 Paddle 直接走 MiniMax 的阈值。
 # 注意:worker 在下载阶段已把 >500KB 的图压到 ≤2048px,所以引擎拿到的图很少是绝对大图;
-# "长图"按长宽比界定才有效(细长截图压缩后仍保留比例)。5s 超时是最终安全网。
+# "长图"按长宽比界定才有效(细长截图压缩后仍保留比例)。Paddle 主路超时是最终安全网。
 OCR_PRIMARY_SKIP_BYTES = int(os.environ.get("OCR_PRIMARY_SKIP_BYTES", str(1024 * 1024)))   # 压缩后 >1MB = 极密集
 OCR_PRIMARY_SKIP_DIM = int(os.environ.get("OCR_PRIMARY_SKIP_DIM", "2400"))                  # 长边 >2400px(抓未压缩大图)
 OCR_PRIMARY_SKIP_ASPECT = float(os.environ.get("OCR_PRIMARY_SKIP_ASPECT", "3.5"))           # 长宽比 ≥3.5 = 长图
@@ -262,7 +262,24 @@ _ENV_KEYS_TO_IMPORT = {
     "OCR_SF_TPM_LIMIT",
     "OCR_SF_TOKEN_RESERVE",
     "OCR_SF_RATE_MAX_WAIT",
+    "OCR_WATERMARK_PROBE_TIMEOUT_SEC",
 }
+
+DEFAULT_WATERMARK_KEYWORDS = (
+    "加小植物微信",
+    "小植物微信",
+    "小植物",
+    "防断更",
+    "prp7878",
+    "prp78",
+    "id:100079",
+    "100079",
+    "id:100189",
+    "100189",
+    "红色水印",
+)
+_watermark_keywords = None
+OCR_WATERMARK_PROBE_TIMEOUT_SEC = int(os.environ.get("OCR_WATERMARK_PROBE_TIMEOUT_SEC", "60"))
 
 # 这些路由调参在 import 时用默认值;真正生效前(首次 OCR)再用 .env.local 覆盖一次。
 # 原因:build_env()/msgflowtrading.py 都不把 .env.local 注入进程环境,.env.local 只靠
@@ -278,6 +295,7 @@ def _load_runtime_tunables():
     global OCR_PADDLE_SKIP_CHANNELS, SILICONFLOW_OCR_PROMPT, OCR_SLOW_CHANNEL_MAX_LONG
     global OCR_MINIMAX_QUOTA_PROBE_SEC, OCR_MINIMAX_QUOTA_MAX_SEC
     global OCR_MINIMAX_NET_PAUSE_SEC, OCR_MINIMAX_CONNECT_TIMEOUT
+    global OCR_WATERMARK_PROBE_TIMEOUT_SEC
     global OCR_SF_RPM_LIMIT, OCR_SF_TPM_LIMIT, OCR_SF_TOKEN_RESERVE, OCR_SF_RATE_MAX_WAIT
     if _tunables_loaded:
         return
@@ -306,6 +324,7 @@ def _load_runtime_tunables():
     OCR_SLOW_CHANNEL_MAX_LONG = _i("OCR_SLOW_CHANNEL_MAX_LONG", OCR_SLOW_CHANNEL_MAX_LONG)
     OCR_MINIMAX_NET_PAUSE_SEC = _i("OCR_MINIMAX_NET_PAUSE_SEC", OCR_MINIMAX_NET_PAUSE_SEC)
     OCR_MINIMAX_CONNECT_TIMEOUT = _i("OCR_MINIMAX_CONNECT_TIMEOUT", OCR_MINIMAX_CONNECT_TIMEOUT)
+    OCR_WATERMARK_PROBE_TIMEOUT_SEC = _i("OCR_WATERMARK_PROBE_TIMEOUT_SEC", OCR_WATERMARK_PROBE_TIMEOUT_SEC)
     OCR_SF_RPM_LIMIT = _i("OCR_SF_RPM_LIMIT", OCR_SF_RPM_LIMIT)
     OCR_SF_TPM_LIMIT = _i("OCR_SF_TPM_LIMIT", OCR_SF_TPM_LIMIT)
     OCR_SF_TOKEN_RESERVE = _i("OCR_SF_TOKEN_RESERVE", OCR_SF_TOKEN_RESERVE)
@@ -324,6 +343,38 @@ def _candidate_env_paths():
         for name in _ENV_FILE_NAMES:
             paths.append(root / name)
     return paths
+
+
+def _load_watermark_keywords():
+    global _watermark_keywords
+    if _watermark_keywords is not None:
+        return _watermark_keywords
+    keywords = list(DEFAULT_WATERMARK_KEYWORDS)
+    cfg_path = BASE_DIR / "sync_config.json"
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        filter_blocks = []
+        if isinstance(cfg, dict):
+            for block_key in ("filters", "global_filters"):
+                block = cfg.get(block_key)
+                if isinstance(block, dict):
+                    filter_blocks.append(block)
+        for filters in filter_blocks:
+            for key in ("watermark_keywords", "keywords"):
+                values = filters.get(key)
+                if isinstance(values, list):
+                    keywords.extend(str(v) for v in values if v)
+    except Exception:
+        pass
+    seen = set()
+    result = []
+    for kw in keywords:
+        normalized = _wm.normalize_keyword_text(kw) if _wm is not None and hasattr(_wm, "normalize_keyword_text") else str(kw)
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            result.append(str(kw))
+    _watermark_keywords = result
+    return result
 
 
 def _parse_env_line(line: str):
@@ -769,6 +820,54 @@ def _prepare_minimax_m3_image_b64(b64_data, msg_tag):
             pass
 
 
+def _maybe_remove_watermark_for_ocr(b64_data, msg_tag, image_key, task_tid):
+    if _wm is None:
+        return b64_data, {}
+    try:
+        raw = base64.b64decode(b64_data, validate=False)
+        crop_bytes, crop_stats = _wm.red_region_crop(raw, image_key=image_key)
+        if not crop_bytes:
+            return b64_data, {
+                "wm_detected": False,
+                "wm_red_ratio": crop_stats.get("red_ratio"),
+                "wm_reason": crop_stats.get("reason"),
+            }
+        crop_b64 = base64.b64encode(crop_bytes).decode("ascii")
+        fields = {
+            "wm_detected": True,
+            "wm_red_ratio": crop_stats.get("red_ratio"),
+            "wm_reason": f"red_crop:{crop_stats.get('reason')}",
+        }
+        try:
+            crop_text, finish_reason, _tokens = _call_siliconflow_ocr(
+                crop_b64,
+                _get_siliconflow_ocr_model(),
+                OCR_WATERMARK_PROBE_TIMEOUT_SEC,
+            )
+        except Exception as exc:
+            fields["wm_reason"] = f"red_crop:{crop_stats.get('reason')};probe_error:{type(exc).__name__}"
+            return b64_data, fields
+        cleaned_crop = _clean_ocr_text(crop_text)
+        keywords = _load_watermark_keywords()
+        hit = _wm.keyword_hit(cleaned_crop, keywords) if hasattr(_wm, "keyword_hit") else None
+        fields.update({"wm_crop_text": cleaned_crop[:80], "wm_keyword": hit})
+        if not hit:
+            return b64_data, fields
+        wm_min_ratio = getattr(_wm, "WM_RED_PROBE_MIN_RATIO", None)
+        cleaned_img, wm = _wm.remove_red_watermark(raw, image_key=image_key, min_ratio=wm_min_ratio)
+        fields.update({
+            "wm_applied": wm.get("applied"),
+            "wm_ms": wm.get("elapsed_ms"),
+            "wm_reason": f"keyword:{hit};{wm.get('reason')}",
+        })
+        if wm.get("applied"):
+            _ocr_log(f"{msg_tag} red watermark removed keyword={hit} crop={cleaned_crop[:60]!r}", task_tid=task_tid)
+            return base64.b64encode(cleaned_img).decode("ascii"), fields
+        return b64_data, fields
+    except Exception as exc:
+        return b64_data, {"wm_applied": False, "wm_reason": f"wm_probe_error:{type(exc).__name__}"}
+
+
 def _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid):
     b64_data = _prepare_minimax_m3_image_b64(b64_data, msg_tag)
     url = "http://39.99.128.225:19652/v1/chat/completions"
@@ -837,16 +936,10 @@ def _call_siliconflow_ocr(b64_data, model, timeout_sec):
 
 
 def _should_skip_primary(size_bytes, w, h, ctx):
-    """预判:超大图/长图(高长宽比)/慢 channel → 跳过 Paddle 直接走 MiniMax。返回 reason 或 None。"""
+    """预判:超大字节图/慢 channel 长图 → 跳过 Paddle 直接走 MiniMax。返回 reason 或 None。"""
     if size_bytes > OCR_PRIMARY_SKIP_BYTES:
         return f"big_bytes:{size_bytes}>{OCR_PRIMARY_SKIP_BYTES}"
     long_side, short_side = max(w, h), min(w, h)
-    if long_side > OCR_PRIMARY_SKIP_DIM:
-        return f"big_dim:{w}x{h}>{OCR_PRIMARY_SKIP_DIM}"
-    if short_side > 0:
-        aspect = long_side / short_side
-        if aspect >= OCR_PRIMARY_SKIP_ASPECT and long_side >= OCR_PRIMARY_SKIP_ASPECT_MIN_LONG:
-            return f"long_image:aspect={aspect:.1f},{w}x{h}"
     if OCR_PADDLE_SKIP_CHANNELS:
         if (ctx.get("channel_uuid") in OCR_PADDLE_SKIP_CHANNELS
                 or ctx.get("channel_name") in OCR_PADDLE_SKIP_CHANNELS):
@@ -904,6 +997,9 @@ def _ocr_one(args, task_tid=None, ctx=None):
 
     sf_available = _has_siliconflow_key_source()
     fallback_reason = None
+    watermark_fields = {}
+    if sf_available and attempts == 0:
+        b64_data, watermark_fields = _maybe_remove_watermark_for_ocr(b64_data, msg_tag, image_key, task_tid)
 
     # 1) 主路 Paddle(SiliconFlow):仅 attempts==0、有 key、未被预判跳过、未熔断
     if sf_available and attempts == 0:
@@ -915,19 +1011,8 @@ def _ocr_one(args, task_tid=None, ctx=None):
             fallback_reason = f"siliconflow_paused:{sf_pause}s"
         else:
             model = _get_siliconflow_ocr_model()
-            # 去红水印:仅"小聊天图"(红=水印盖文字);大图/无红/缺 cv2 自动跳过,返回原图。
             b64_for_paddle = b64_data
-            wm = {}
-            if _wm is not None:
-                try:
-                    _cleaned_img, wm = _wm.remove_red_watermark(
-                        base64.b64decode(b64_data, validate=False), image_key=image_key)
-                    if wm.get("applied"):
-                        b64_for_paddle = base64.b64encode(_cleaned_img).decode("ascii")
-                except Exception as _wexc:
-                    wm = {"applied": False, "reason": f"wm_error:{type(_wexc).__name__}"}
-            wm_fields = {"wm_applied": wm.get("applied"), "wm_red_ratio": wm.get("red_ratio"),
-                         "wm_ms": wm.get("elapsed_ms"), "wm_reason": wm.get("reason")} if wm else {}
+            wm_fields = watermark_fields
             # 客户端限流:撞 RPM/TPM 前主动等待。限流器是非关键优化,任何异常都不得打断 OCR。
             try:
                 rl_handle, rl_waited = _sf_rate_limiter.acquire(OCR_SF_TOKEN_RESERVE)
@@ -1065,7 +1150,8 @@ def _ocr_one(args, task_tid=None, ctx=None):
         _ocr_event(base_event(stage="fallback", provider="minimax", model=model,
                               prompt_version=PROMPT_VERSION_MINIMAX, latency_ms=latency_ms,
                               status="success", verdict=verdict, output_len=len(cleaned),
-                              fallback_reason=fallback_reason, text_preview=cleaned[:200]))
+                              fallback_reason=fallback_reason, text_preview=cleaned[:200],
+                              **watermark_fields))
         _ocr_log(f"{msg_tag} success provider=minimax len={len(cleaned)} time={latency_ms}ms",
                  task_tid=task_tid)
         return (message_id, cleaned)
