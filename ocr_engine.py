@@ -57,6 +57,9 @@ OCR_MAX_WORKERS = int(os.environ.get("OCR_MAX_WORKERS", "6"))
 OCR_TIMEOUT_SEC = int(os.environ.get("OCR_TIMEOUT_SEC", "90"))
 # 主路(Paddle)业务超时:超过即放弃,转兜底。是"业务阈值"而非"模型判死线"。
 OCR_PRIMARY_TIMEOUT_SEC = int(os.environ.get("OCR_PRIMARY_TIMEOUT_SEC", "90"))
+OCR_MINIMAX_FALLBACK_ENABLED = os.environ.get(
+    "OCR_MINIMAX_FALLBACK_ENABLED", "0"
+) not in ("0", "false", "False", "")
 DEFAULT_MINIMAX_OCR_MODEL = "MiniMax-M3"
 DEFAULT_SILICONFLOW_OCR_MODEL = "PaddlePaddle/PaddleOCR-VL-1.5"
 SILICONFLOW_URL = os.environ.get("SILICONFLOW_URL", "https://api.siliconflow.cn/v1/chat/completions")
@@ -259,6 +262,7 @@ _ENV_KEYS_TO_IMPORT = {
     "SILICONFLOW_URL",
     "SILICONFLOW_OCR_PROMPT",
     "OCR_PRIMARY_TIMEOUT_SEC",
+    "OCR_MINIMAX_FALLBACK_ENABLED",
     "OCR_PRIMARY_EMPTY_FALLBACK",
     "OCR_PRIMARY_SKIP_BYTES",
     "OCR_PRIMARY_SKIP_DIM",
@@ -286,6 +290,7 @@ _ENV_KEYS_TO_IMPORT = {
     "OCR_SF_TOKEN_RESERVE",
     "OCR_SF_RATE_MAX_WAIT",
     "OCR_WATERMARK_PROBE_TIMEOUT_SEC",
+    "OCR_PADDLE_SHORT_MAX_TOKENS",
 }
 
 DEFAULT_WATERMARK_KEYWORDS = (
@@ -316,7 +321,7 @@ _tunables_loaded = False
 
 def _load_runtime_tunables():
     global _tunables_loaded
-    global OCR_PRIMARY_TIMEOUT_SEC, OCR_PRIMARY_EMPTY_FALLBACK
+    global OCR_PRIMARY_TIMEOUT_SEC, OCR_PRIMARY_EMPTY_FALLBACK, OCR_MINIMAX_FALLBACK_ENABLED
     global OCR_PRIMARY_SKIP_BYTES, OCR_PRIMARY_SKIP_DIM
     global OCR_PRIMARY_SKIP_ASPECT, OCR_PRIMARY_SKIP_ASPECT_MIN_LONG
     global OCR_LONG_SPLIT_ENABLED, OCR_LONG_SPLIT_ASPECT, OCR_LONG_SPLIT_MIN_LONG
@@ -328,6 +333,7 @@ def _load_runtime_tunables():
     global OCR_MINIMAX_NET_PAUSE_SEC, OCR_MINIMAX_CONNECT_TIMEOUT
     global OCR_WATERMARK_PROBE_TIMEOUT_SEC
     global OCR_SF_RPM_LIMIT, OCR_SF_TPM_LIMIT, OCR_SF_TOKEN_RESERVE, OCR_SF_RATE_MAX_WAIT
+    global OCR_PADDLE_SHORT_MAX_TOKENS
     if _tunables_loaded:
         return
     _load_env_files_once()
@@ -346,6 +352,10 @@ def _load_runtime_tunables():
             return cur
 
     OCR_PRIMARY_TIMEOUT_SEC = _i("OCR_PRIMARY_TIMEOUT_SEC", OCR_PRIMARY_TIMEOUT_SEC)
+    OCR_MINIMAX_FALLBACK_ENABLED = os.environ.get(
+        "OCR_MINIMAX_FALLBACK_ENABLED",
+        "1" if OCR_MINIMAX_FALLBACK_ENABLED else "0",
+    ) not in ("0", "false", "False", "")
     OCR_PRIMARY_SKIP_BYTES = _i("OCR_PRIMARY_SKIP_BYTES", OCR_PRIMARY_SKIP_BYTES)
     OCR_PRIMARY_SKIP_DIM = _i("OCR_PRIMARY_SKIP_DIM", OCR_PRIMARY_SKIP_DIM)
     OCR_PRIMARY_SKIP_ASPECT = _f("OCR_PRIMARY_SKIP_ASPECT", OCR_PRIMARY_SKIP_ASPECT)
@@ -373,6 +383,7 @@ def _load_runtime_tunables():
     OCR_SF_TPM_LIMIT = _i("OCR_SF_TPM_LIMIT", OCR_SF_TPM_LIMIT)
     OCR_SF_TOKEN_RESERVE = _i("OCR_SF_TOKEN_RESERVE", OCR_SF_TOKEN_RESERVE)
     OCR_SF_RATE_MAX_WAIT = _i("OCR_SF_RATE_MAX_WAIT", OCR_SF_RATE_MAX_WAIT)
+    OCR_PADDLE_SHORT_MAX_TOKENS = _i("OCR_PADDLE_SHORT_MAX_TOKENS", OCR_PADDLE_SHORT_MAX_TOKENS)
     SILICONFLOW_OCR_PROMPT = os.environ.get("SILICONFLOW_OCR_PROMPT", SILICONFLOW_OCR_PROMPT) or SILICONFLOW_OCR_PROMPT
     OCR_PRIMARY_EMPTY_FALLBACK = os.environ.get("OCR_PRIMARY_EMPTY_FALLBACK",
                                                "1" if OCR_PRIMARY_EMPTY_FALLBACK else "0") not in ("0", "false", "False", "")
@@ -1123,6 +1134,36 @@ def _ocr_long_image_segments(b64_data, message_id, task_tid, ctx, base_event, im
     return merged
 
 
+def _retry_paddle_after_primary_failure(b64_data, message_id, task_tid, ctx, base_event,
+                                        img_hash, w, h, reason):
+    if ctx.get("long_split_segment") or ctx.get("paddle_retry_active"):
+        return None
+    retry_ctx = dict(ctx)
+    retry_ctx["paddle_retry_active"] = True
+    retry_ctx["paddle_retry_reason"] = reason
+    _ocr_event(base_event(stage="preprocess", provider="paddle_retry", status="start",
+                          fallback_reason=reason, dimensions=f"{w}x{h}"))
+    try:
+        merged = _ocr_long_image_segments(
+            b64_data, message_id, task_tid, retry_ctx, base_event, img_hash, w, h
+        )
+    except Exception as exc:
+        _ocr_event(base_event(stage="preprocess", provider="paddle_retry", status="error",
+                              fallback_reason=reason,
+                              error_code=f"{type(exc).__name__}: {exc}"[:200]))
+        _ocr_log(f"[msg_id={message_id}] paddle retry failed: {type(exc).__name__}: {exc}",
+                 "ERROR", task_tid)
+        return None
+    if merged:
+        _ocr_event(base_event(stage="preprocess", provider="paddle_retry", status="success",
+                              fallback_reason=reason, output_len=len(merged),
+                              text_preview=merged[:200]))
+        return merged
+    _ocr_event(base_event(stage="preprocess", provider="paddle_retry", status="no_text",
+                          fallback_reason=reason, output_len=0))
+    return None
+
+
 def _maybe_remove_watermark_for_ocr(b64_data, msg_tag, image_key, task_tid):
     if _wm is None:
         return b64_data, {}
@@ -1250,9 +1291,21 @@ _SF_MAX_TOKENS = {
     "PaddlePaddle/PaddleOCR-VL-1.5": 8000,
     "deepseek-ai/DeepSeek-OCR": 4096,
 }
+OCR_PADDLE_SHORT_MAX_TOKENS = int(os.environ.get("OCR_PADDLE_SHORT_MAX_TOKENS", "512"))
 
 
-def _call_siliconflow_ocr(b64_data, model, timeout_sec):
+def _is_short_text_image(width, height):
+    long_side, short_side = max(width, height), min(width, height)
+    return short_side <= 220 and long_side / max(1, short_side) >= 2.5
+
+
+def _siliconflow_max_tokens_for_image(model, width, height):
+    if _is_short_text_image(width, height):
+        return min(OCR_PADDLE_SHORT_MAX_TOKENS, _SF_MAX_TOKENS.get(model, 4096))
+    return _SF_MAX_TOKENS.get(model, 4096)
+
+
+def _call_siliconflow_ocr(b64_data, model, timeout_sec, max_tokens=None):
     """调用 SiliconFlow OpenAI 兼容接口。返回 (text, finish_reason)。"""
     headers = {
         "Authorization": f"Bearer {_get_siliconflow_api_key()}",
@@ -1261,7 +1314,7 @@ def _call_siliconflow_ocr(b64_data, model, timeout_sec):
     payload = {
         "model": model,
         "temperature": 0,
-        "max_tokens": _SF_MAX_TOKENS.get(model, 4096),
+        "max_tokens": max_tokens or _SF_MAX_TOKENS.get(model, 4096),
         "messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_data}"}},
             {"type": "text", "text": SILICONFLOW_OCR_PROMPT},
@@ -1379,7 +1432,10 @@ def _ocr_one(args, task_tid=None, ctx=None):
             try:
                 try:
                     with _paddle_semaphore:
-                        text, finish_reason, sf_tokens = _call_siliconflow_ocr(b64_for_paddle, model, OCR_PRIMARY_TIMEOUT_SEC)
+                        max_tokens = _siliconflow_max_tokens_for_image(model, w, h)
+                        text, finish_reason, sf_tokens = _call_siliconflow_ocr(
+                            b64_for_paddle, model, OCR_PRIMARY_TIMEOUT_SEC, max_tokens=max_tokens
+                        )
                 finally:
                     try:
                         _sf_rate_limiter.reconcile(rl_handle, sf_tokens)
@@ -1406,8 +1462,13 @@ def _ocr_one(args, task_tid=None, ctx=None):
                                           latency_ms=latency_ms, status="reject", verdict=verdict,
                                           finish_reason=finish_reason, fallback_reason="loop_rejected",
                                           output_len=len(cleaned), text_preview=cleaned[:200], **wm_fields))
+                    retry_text = _retry_paddle_after_primary_failure(
+                        b64_data, message_id, task_tid, ctx, base_event, img_hash, w, h, "loop_rejected"
+                    )
+                    if retry_text:
+                        return (message_id, retry_text)
                     _ocr_log(f"{msg_tag} primary reject loop provider=siliconflow "
-                             f"time={latency_ms}ms -> no minimax", "WARN", task_tid)
+                             f"time={latency_ms}ms -> no usable paddle retry", "WARN", task_tid)
                     return (message_id, None)
 
                 # 主路结果不可用:受控转 MiniMax,但 MiniMax 结果仍要通过质量门控。
@@ -1441,15 +1502,25 @@ def _ocr_one(args, task_tid=None, ctx=None):
                                       latency_ms=latency_ms, status="reject", verdict=verdict,
                                       finish_reason=finish_reason, fallback_reason=fallback_reason,
                                       output_len=len(cleaned), text_preview=cleaned[:200], **wm_fields))
+                retry_text = _retry_paddle_after_primary_failure(
+                    b64_data, message_id, task_tid, ctx, base_event, img_hash, w, h, fallback_reason
+                )
+                if retry_text:
+                    return (message_id, retry_text)
                 _ocr_log(f"{msg_tag} primary reject ({fallback_reason}) provider=siliconflow "
-                         f"time={latency_ms}ms -> minimax", "WARN", task_tid)
+                         f"time={latency_ms}ms -> paddle retry exhausted", "WARN", task_tid)
             except requests.exceptions.Timeout:
                 latency_ms = int((_time.perf_counter() - t0) * 1000)
                 fallback_reason = f"timeout>{OCR_PRIMARY_TIMEOUT_SEC}s"
                 _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
                                       prompt_version=PROMPT_VERSION_SILICONFLOW, latency_ms=latency_ms,
                                       status="timeout", fallback_reason=fallback_reason, **wm_fields))
-                _ocr_log(f"{msg_tag} primary TIMEOUT>{OCR_PRIMARY_TIMEOUT_SEC}s -> fallback",
+                retry_text = _retry_paddle_after_primary_failure(
+                    b64_data, message_id, task_tid, ctx, base_event, img_hash, w, h, fallback_reason
+                )
+                if retry_text:
+                    return (message_id, retry_text)
+                _ocr_log(f"{msg_tag} primary TIMEOUT>{OCR_PRIMARY_TIMEOUT_SEC}s -> paddle retry exhausted",
                          "WARN", task_tid)
             except Exception as exc:
                 latency_ms = int((_time.perf_counter() - t0) * 1000)
@@ -1460,7 +1531,12 @@ def _ocr_one(args, task_tid=None, ctx=None):
                                       prompt_version=PROMPT_VERSION_SILICONFLOW, latency_ms=latency_ms,
                                       status="error", error_code=str(exc)[:200],
                                       fallback_reason=fallback_reason, **wm_fields))
-                _ocr_log(f"{msg_tag} primary error {type(exc).__name__}: {exc} -> minimax",
+                retry_text = _retry_paddle_after_primary_failure(
+                    b64_data, message_id, task_tid, ctx, base_event, img_hash, w, h, fallback_reason
+                )
+                if retry_text:
+                    return (message_id, retry_text)
+                _ocr_log(f"{msg_tag} primary error {type(exc).__name__}: {exc} -> paddle retry exhausted",
                          "ERROR", task_tid)
     elif not sf_available:
         fallback_reason = "no_siliconflow_key"
@@ -1469,7 +1545,18 @@ def _ocr_one(args, task_tid=None, ctx=None):
                               fallback_reason=fallback_reason))
         return (message_id, None)
 
-    # 2) MiniMax:仅 Paddle 已尝试但不可用后的兜底。
+    # 2) MiniMax: optional emergency fallback after Paddle retry is exhausted.
+    if not OCR_MINIMAX_FALLBACK_ENABLED:
+        if fallback_reason == "empty":
+            _ocr_event(base_event(stage="primary", provider="siliconflow", status="no_text",
+                                  fallback_reason=fallback_reason,
+                                  drop_reason="paddle_empty_after_retry_no_minimax",
+                                  output_len=0))
+            return (message_id, NO_TEXT)
+        _ocr_event(base_event(stage="fallback", provider="minimax", status="disabled",
+                              fallback_reason=fallback_reason,
+                              error_code="OCR_MINIMAX_FALLBACK_ENABLED=0"))
+        return (message_id, None)
     if not _has_minimax_key_source():
         _ocr_event(base_event(stage="fallback", provider="minimax", status="error",
                               error_code="MiniMax key not configured", fallback_reason=fallback_reason))
