@@ -34,6 +34,7 @@ WM_CROP_PAD = int(os.environ.get("WM_CROP_PAD", "24"))
 WM_CROP_MAX_SIDE = int(os.environ.get("WM_CROP_MAX_SIDE", "900"))
 WM_CROP_MIN_COMPONENT_AREA = int(os.environ.get("WM_CROP_MIN_COMPONENT_AREA", "8"))
 WM_CROP_BAND_HEIGHT = int(os.environ.get("WM_CROP_BAND_HEIGHT", "220"))
+WM_SHORT_STRIP_SCALE = int(os.environ.get("WM_SHORT_STRIP_SCALE", "3"))
 
 _cv2 = None
 _np = None
@@ -279,6 +280,58 @@ def remove_red_watermark(image_bytes, image_key=None, min_ratio=None, crop_box=N
         stats["out_bytes"] = len(out)
         stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
         return out, stats
+    except Exception as exc:
+        stats["reason"] = f"error:{type(exc).__name__}:{exc}"[:160]
+        stats["out_bytes"] = stats["in_bytes"]
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return image_bytes, stats
+
+
+def prepare_short_text_strip(image_bytes, image_key=None, scale=None):
+    """Preprocess tiny text strips where a red watermark overlaps black text."""
+    t0 = _time.perf_counter()
+    stats = {
+        "image_key": image_key, "applied": False,
+        "in_bytes": len(image_bytes) if image_bytes else 0, "out_bytes": 0,
+        "dims": "0x0", "elapsed_ms": 0, "reason": "",
+    }
+    if not _ensure_cv2():
+        stats["reason"] = f"cv2_unavailable:{_import_err}"
+        stats["out_bytes"] = stats["in_bytes"]
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return image_bytes, stats
+    try:
+        buf = _np.frombuffer(image_bytes, dtype="uint8")
+        img = _cv2.imdecode(buf, _cv2.IMREAD_COLOR)
+        if img is None:
+            stats["reason"] = "decode_failed"
+            stats["out_bytes"] = stats["in_bytes"]
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return image_bytes, stats
+        h, w = img.shape[:2]
+        stats["dims"] = f"{w}x{h}"
+        gray = _np.min(img, axis=2).astype("uint8")
+        gray = _cv2.normalize(gray, None, 0, 255, _cv2.NORM_MINMAX)
+        out = _cv2.cvtColor(gray, _cv2.COLOR_GRAY2BGR)
+        resize_scale = max(1, int(scale or WM_SHORT_STRIP_SCALE))
+        if resize_scale > 1:
+            out = _cv2.resize(
+                out,
+                (max(1, w * resize_scale), max(1, h * resize_scale)),
+                interpolation=_cv2.INTER_CUBIC,
+            )
+        ok, enc = _cv2.imencode(".jpg", out, [int(_cv2.IMWRITE_JPEG_QUALITY), 95])
+        if not ok:
+            stats["reason"] = "encode_failed"
+            stats["out_bytes"] = stats["in_bytes"]
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return image_bytes, stats
+        result = enc.tobytes()
+        stats["applied"] = True
+        stats["out_bytes"] = len(result)
+        stats["reason"] = f"min_channel_x{resize_scale}"
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return result, stats
     except Exception as exc:
         stats["reason"] = f"error:{type(exc).__name__}:{exc}"[:160]
         stats["out_bytes"] = stats["in_bytes"]

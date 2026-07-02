@@ -1157,6 +1157,39 @@ def _maybe_remove_watermark_for_ocr(b64_data, msg_tag, image_key, task_tid):
         fields.update({"wm_crop_text": cleaned_crop[:80], "wm_keyword": hit})
         if not hit:
             return b64_data, fields
+        crop_box = crop_stats.get("crop_box")
+        crop_rect = _wm._parse_crop_box(crop_box) if hasattr(_wm, "_parse_crop_box") else None
+        if crop_rect:
+            x0, y0, x1, y1 = crop_rect
+            dims = str(crop_stats.get("dims") or "0x0").lower().split("x", 1)
+            try:
+                w, h = int(dims[0]), int(dims[1])
+            except Exception:
+                w, h = 0, 0
+            crop_h_ratio = (y1 - y0) / max(1, h)
+            crop_area_ratio = ((x1 - x0) * (y1 - y0)) / max(1, w * h)
+            short_text_strip = (
+                h <= 180
+                and w / max(1, h) >= 3.0
+                and crop_h_ratio >= 0.80
+                and crop_area_ratio >= 0.25
+            )
+            if short_text_strip:
+                strip_img, strip_stats = _wm.prepare_short_text_strip(
+                    raw,
+                    image_key=image_key,
+                ) if hasattr(_wm, "prepare_short_text_strip") else (raw, {"applied": False, "reason": "unavailable"})
+                fields.update({
+                    "wm_applied": strip_stats.get("applied"),
+                    "wm_ms": strip_stats.get("elapsed_ms"),
+                    "wm_reason": f"keyword:{hit};short_text_strip:{strip_stats.get('reason')}",
+                })
+                _ocr_log(
+                    f"{msg_tag} red watermark short text strip prepared "
+                    f"keyword={hit} method={strip_stats.get('reason')} crop={cleaned_crop[:60]!r}",
+                    task_tid=task_tid,
+                )
+                return base64.b64encode(strip_img).decode("ascii"), fields
         wm_min_ratio = getattr(_wm, "WM_RED_PROBE_MIN_RATIO", None)
         cleaned_img, wm = _wm.remove_red_watermark(
             raw,

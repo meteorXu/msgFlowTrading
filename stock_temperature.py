@@ -18,6 +18,15 @@ CONFIG_FILE = os.path.join(BASE_DIR, "sync_config.json")
 _HTTP = requests.Session()
 _HTTP.mount("http://", requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=16))
 _HTTP.mount("https://", requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=16))
+SINA_HQ_URL = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData"
+SINA_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    "Referer": "https://finance.sina.com.cn",
+}
+SINA_PAGE_SIZE = 100
+SINA_MAX_PAGES = 60
+SINA_PAGE_RETRIES = 3
+SINA_MIN_STOCKS = 4500
 
 
 def score01(value, min_value, max_value):
@@ -87,42 +96,65 @@ def load_config():
         return None
 
 
-def get_stock_temperature_sina():
-    """使用 Sina 批量行情 API 获取 A 股市场温度"""
-    try:
-        all_stocks = []
-        for page in range(1, 60):
+def fetch_sina_page(page, retries=SINA_PAGE_RETRIES):
+    """Fetch one Sina quote page with short retry/backoff."""
+    last_error = None
+    for attempt in range(1, retries + 1):
+        try:
             r = _HTTP.get(
-                "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData",
+                SINA_HQ_URL,
                 params={
                     "page": page,
-                    "num": 100,
+                    "num": SINA_PAGE_SIZE,
                     "sort": "changepercent",
                     "asc": 0,
                     "node": "hs_a",
                     "symbol": "",
                     "_s_r_a": "page",
                 },
-                timeout=15,
-                headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                    "Referer": "https://finance.sina.com.cn",
-                },
+                timeout=(5, 20),
+                headers=SINA_HEADERS,
             )
             if r.status_code != 200:
-                break
+                last_error = f"HTTP {r.status_code}"
+                raise RuntimeError(last_error)
             data = r.json()
+            if not isinstance(data, list):
+                last_error = f"unexpected_payload:{type(data).__name__}"
+                raise RuntimeError(last_error)
+            return data
+        except Exception as e:
+            last_error = str(e)
+            if attempt < retries:
+                wait = 0.8 * attempt
+                print(f"[WARN] Sina page {page} attempt {attempt}/{retries} failed: {last_error}; retry in {wait:.1f}s")
+                time.sleep(wait)
+    print(f"[ERROR] Sina page {page} failed after {retries} attempts: {last_error}")
+    return None
+
+
+def get_stock_temperature_sina():
+    """使用 Sina 批量行情 API 获取 A 股市场温度"""
+    try:
+        all_stocks = []
+        for page in range(1, SINA_MAX_PAGES):
+            data = fetch_sina_page(page)
+            if data is None:
+                return None
             if not data:
                 break
             all_stocks.extend(data)
             if page % 10 == 0:
                 print(f"[INFO] Sina page {page}: fetched {len(all_stocks)} so far...")
             # Stop if we got fewer than 100 (last page)
-            if len(data) < 100:
+            if len(data) < SINA_PAGE_SIZE:
                 break
 
         if not all_stocks:
             print("[WARN] No data from Sina API")
+            return None
+        if len(all_stocks) < SINA_MIN_STOCKS:
+            print(f"[WARN] Sina API returned too few stocks: {len(all_stocks)} < {SINA_MIN_STOCKS}")
             return None
 
         changes = [float(s.get("changepercent", 0)) for s in all_stocks]
