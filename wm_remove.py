@@ -35,6 +35,21 @@ WM_CROP_MAX_SIDE = int(os.environ.get("WM_CROP_MAX_SIDE", "900"))
 WM_CROP_MIN_COMPONENT_AREA = int(os.environ.get("WM_CROP_MIN_COMPONENT_AREA", "8"))
 WM_CROP_BAND_HEIGHT = int(os.environ.get("WM_CROP_BAND_HEIGHT", "220"))
 WM_SHORT_STRIP_SCALE = int(os.environ.get("WM_SHORT_STRIP_SCALE", "3"))
+WM_DYNAMIC_MAX_CANDIDATES = int(os.environ.get("WM_DYNAMIC_MAX_CANDIDATES", "20"))
+WM_DYNAMIC_CROP_PAD = int(os.environ.get("WM_DYNAMIC_CROP_PAD", "28"))
+WM_DYNAMIC_MAX_CROP_SIDE = int(os.environ.get("WM_DYNAMIC_MAX_CROP_SIDE", "960"))
+WM_DYNAMIC_MIN_COMPONENT_AREA = int(os.environ.get("WM_DYNAMIC_MIN_COMPONENT_AREA", "6"))
+WM_DYNAMIC_MIN_CLUSTER_AREA = int(os.environ.get("WM_DYNAMIC_MIN_CLUSTER_AREA", "30"))
+WM_DYNAMIC_COLOR_DELTA = int(os.environ.get("WM_DYNAMIC_COLOR_DELTA", "42"))
+WM_DYNAMIC_HUE_DELTA = int(os.environ.get("WM_DYNAMIC_HUE_DELTA", "9"))
+WM_DYNAMIC_S_DELTA = int(os.environ.get("WM_DYNAMIC_S_DELTA", "58"))
+WM_DYNAMIC_V_DELTA = int(os.environ.get("WM_DYNAMIC_V_DELTA", "70"))
+WM_DYNAMIC_OUTLINE_HUE_DELTA = int(os.environ.get("WM_DYNAMIC_OUTLINE_HUE_DELTA", "14"))
+WM_DYNAMIC_OUTLINE_S_DELTA = int(os.environ.get("WM_DYNAMIC_OUTLINE_S_DELTA", "78"))
+WM_DYNAMIC_OUTLINE_V_DELTA = int(os.environ.get("WM_DYNAMIC_OUTLINE_V_DELTA", "108"))
+WM_DYNAMIC_OUTLINE_BIAS = int(os.environ.get("WM_DYNAMIC_OUTLINE_BIAS", "26"))
+WM_DYNAMIC_COMPONENT_MIN_PIXELS = int(os.environ.get("WM_DYNAMIC_COMPONENT_MIN_PIXELS", "10"))
+WM_DYNAMIC_MAX_PALETTE = int(os.environ.get("WM_DYNAMIC_MAX_PALETTE", "4"))
 
 _cv2 = None
 _np = None
@@ -64,6 +79,824 @@ def _red_mask(hsv):
     m1 = _cv2.inRange(hsv, lower1, upper1)
     m2 = _cv2.inRange(hsv, lower2, upper2)
     return _cv2.bitwise_or(m1, m2)
+
+
+def _promotional_color_mask(hsv, gray):
+    """Loose full-image mask for colored promotional text, independent of position."""
+    hue = hsv[:, :, 0]
+    sat = hsv[:, :, 1]
+    val = hsv[:, :, 2]
+    red = (((hue <= 24) | (hue >= 166)) & (sat >= 18) & (val >= 85))
+    purple = ((hue >= 105) & (hue <= 158) & (sat >= 14) & (val >= 80))
+    orange = ((hue >= 8) & (hue <= 34) & (sat >= 28) & (val >= 95))
+    pink = (((hue <= 8) | (hue >= 156)) & (sat >= 10) & (val >= 118))
+    dark_colored = (sat >= 35) & (gray <= 150) & (val >= 45)
+    return (red | purple | orange | pink | dark_colored).astype("uint8") * 255
+
+
+def _edge_weak_promotional_components(hsv, bgr_img):
+    h, w = hsv.shape[:2]
+    b = bgr_img[:, :, 0].astype("int16")
+    g = bgr_img[:, :, 1].astype("int16")
+    r = bgr_img[:, :, 2].astype("int16")
+    hue = hsv[:, :, 0]
+    sat = hsv[:, :, 1]
+    val = hsv[:, :, 2]
+    top_h = min(h, max(80, int(h * 0.18)))
+    bottom_h = min(h, max(80, int(h * 0.16)))
+    band = _np.zeros((h, w), dtype="uint8")
+    band[:top_h, :] = 255
+    band[max(0, h - bottom_h):, :] = 255
+    pale_warm = (
+        (((hue <= 26) | (hue >= 160)) & (sat >= 5) & (val >= 150) & ((r - g) >= 5))
+        | (((hue <= 18) | (hue >= 168)) & (sat >= 3) & (val >= 175) & ((r - b) >= 3))
+        | (((r - g) >= 8) & (r >= 150) & (val >= 135))
+    )
+    mask = (pale_warm & (band > 0)).astype("uint8") * 255
+    if _cv2.countNonZero(mask) == 0:
+        return []
+    mask = _cv2.medianBlur(mask, 3)
+    mask = _cv2.dilate(mask, _cv2.getStructuringElement(_cv2.MORPH_RECT, (3, 3)), iterations=1)
+    comps = _components_from_mask(mask, 4)
+    filtered = []
+    for x, y, bw, bh, area in comps:
+        if area > 5200:
+            continue
+        if bh > max(72, int(h * 0.16)):
+            continue
+        if bw < 8 or bh < 3:
+            continue
+        density = area / max(1.0, float(bw * bh))
+        if density >= 0.95:
+            continue
+        filtered.append((x, y, bw, bh, area))
+    return filtered
+
+
+def _edge_weak_candidate_clusters(hsv, bgr_img, w, h):
+    components = _edge_weak_promotional_components(hsv, bgr_img)
+    if not components:
+        return []
+    clusters = []
+    for x, y, bw, bh, area in components:
+        edge_dist = min(x, y, max(0, w - (x + bw)), max(0, h - (y + bh)))
+        edge_bonus = 180 if edge_dist <= max(18, int(min(w, h) * 0.08)) else 80
+        aspect = bw / max(1.0, float(bh))
+        strip_bonus = 120 if aspect >= 1.8 else 40
+        score = area * 1.6 + edge_bonus + strip_bonus
+        clusters.append((score, area, x, y, x + bw, y + bh, 1))
+    return clusters
+
+
+def _watermark_seed_mask(hsv, bgr_img):
+    hue = hsv[:, :, 0]
+    sat = hsv[:, :, 1]
+    val = hsv[:, :, 2]
+    b = bgr_img[:, :, 0].astype("int16")
+    g = bgr_img[:, :, 1].astype("int16")
+    r = bgr_img[:, :, 2].astype("int16")
+    delta = _np.max(bgr_img.astype("int16"), axis=2) - _np.min(bgr_img.astype("int16"), axis=2)
+    warm = (((hue <= 24) | (hue >= 166) | ((hue >= 8) & (hue <= 34))) & (sat >= 18) & (val >= 80))
+    purple = ((hue >= 105) & (hue <= 165) & (sat >= 18) & (val >= 78))
+    green = ((hue >= 35) & (hue <= 95) & (sat >= 22) & (val >= 70))
+    rgb_bias = (((r - g) >= 10) & (r >= 95)) | (((b - g) >= 10) & (b >= 95)) | (((g - r) >= 10) & (g >= 95))
+    colored = (delta >= 20) & (val >= 65)
+    return (warm | purple | green | (rgb_bias & colored)).astype("uint8") * 255
+
+
+def _clip_box(x0, y0, x1, y1, w, h):
+    return max(0, int(x0)), max(0, int(y0)), min(w, int(x1)), min(h, int(y1))
+
+
+def _encode_crop(img, box):
+    x0, y0, x1, y1 = box
+    crop = img[y0:y1, x0:x1]
+    if crop.size == 0:
+        return None
+    ch, cw = crop.shape[:2]
+    if max(cw, ch) > WM_DYNAMIC_MAX_CROP_SIDE:
+        ratio = float(WM_DYNAMIC_MAX_CROP_SIDE) / float(max(cw, ch))
+        crop = _cv2.resize(
+            crop,
+            (max(1, int(cw * ratio)), max(1, int(ch * ratio))),
+            interpolation=_cv2.INTER_AREA,
+        )
+    ok, enc = _cv2.imencode(".jpg", crop, [int(_cv2.IMWRITE_JPEG_QUALITY), 92])
+    return enc.tobytes() if ok else None
+
+
+def probe_subcrops(image_bytes, crop_box):
+    """Generate smaller OCR probe crops from one candidate box."""
+    if not _ensure_cv2():
+        return []
+    box = _parse_crop_box(crop_box)
+    if not box:
+        return []
+    try:
+        buf = _np.frombuffer(image_bytes, dtype="uint8")
+        img = _cv2.imdecode(buf, _cv2.IMREAD_COLOR)
+        if img is None:
+            return []
+        h, w = img.shape[:2]
+        x0, y0, x1, y1 = _clip_box(*box, w, h)
+        bw, bh = x1 - x0, y1 - y0
+        if bw <= 0 or bh <= 0:
+            return []
+        boxes = []
+        if bw >= 260:
+            step = max(80, int(bw * 0.34))
+            win = max(140, int(bw * 0.46))
+            cur = x0
+            while cur < x1:
+                boxes.append(_clip_box(cur, y0, min(x1, cur + win), y1, w, h))
+                if cur + win >= x1:
+                    break
+                cur += step
+        if bh >= 100:
+            step = max(36, int(bh * 0.38))
+            win = max(80, int(bh * 0.62))
+            cur = y0
+            while cur < y1:
+                boxes.append(_clip_box(x0, cur, x1, min(y1, cur + win), w, h))
+                if cur + win >= y1:
+                    break
+                cur += step
+        if bw >= 220 and bh >= 80:
+            mid_x = (x0 + x1) // 2
+            mid_y = (y0 + y1) // 2
+            boxes.extend([
+                _clip_box(x0, y0, mid_x + 24, mid_y + 18, w, h),
+                _clip_box(mid_x - 24, y0, x1, mid_y + 18, w, h),
+                _clip_box(x0, mid_y - 18, mid_x + 24, y1, w, h),
+                _clip_box(mid_x - 24, mid_y - 18, x1, y1, w, h),
+            ])
+        unique = []
+        seen = set()
+        for b in boxes:
+            if b[2] - b[0] < 60 or b[3] - b[1] < 24:
+                continue
+            if b in seen or b == (x0, y0, x1, y1):
+                continue
+            seen.add(b)
+            crop_bytes = _encode_crop(img, b)
+            if not crop_bytes:
+                continue
+            unique.append({
+                "crop_box": f"{b[0]},{b[1]},{b[2]},{b[3]}",
+                "crop_bytes": crop_bytes,
+                "crop_bytes_len": len(crop_bytes),
+            })
+        return unique
+    except Exception:
+        return []
+
+
+def _components_from_mask(mask, min_area):
+    num_labels, labels, comp_stats, _centroids = _cv2.connectedComponentsWithStats(mask, 8)
+    comps = []
+    for idx in range(1, num_labels):
+        x, y, bw, bh, area = [int(v) for v in comp_stats[idx]]
+        if area >= min_area:
+            comps.append((x, y, bw, bh, area))
+    return comps
+
+
+def _cluster_components(components, w, h):
+    if not components:
+        return []
+    centers = [(x + bw / 2.0, y + bh / 2.0) for x, y, bw, bh, _area in components]
+    used = [False] * len(components)
+    clusters = []
+    x_gap = max(42, int(w * 0.08))
+    y_gap = max(22, int(h * 0.035))
+    for i, comp in enumerate(components):
+        if used[i]:
+            continue
+        queue = [i]
+        used[i] = True
+        group = []
+        while queue:
+            cur = queue.pop()
+            group.append(components[cur])
+            cx, cy = centers[cur]
+            for j, other in enumerate(components):
+                if used[j]:
+                    continue
+                ox, oy = centers[j]
+                if abs(ox - cx) <= x_gap and abs(oy - cy) <= y_gap:
+                    used[j] = True
+                    queue.append(j)
+        area = sum(c[4] for c in group)
+        if area < WM_DYNAMIC_MIN_CLUSTER_AREA:
+            continue
+        x0 = min(c[0] for c in group)
+        y0 = min(c[1] for c in group)
+        x1 = max(c[0] + c[2] for c in group)
+        y1 = max(c[1] + c[3] for c in group)
+        bw, bh = x1 - x0, y1 - y0
+        if bw < 18 or bh < 8:
+            continue
+        if bw * bh > max(1, int(w * h * 0.42)):
+            continue
+        area_ratio = (bw * bh) / max(1.0, float(w * h))
+        density = area / max(1.0, float(bw * bh))
+        aspect = bw / max(1.0, float(bh))
+        if len(group) <= 2 and area_ratio >= 0.08 and density >= 0.42:
+            continue
+        if len(group) == 1 and bw >= int(w * 0.48) and bh >= int(h * 0.16):
+            continue
+        if bw >= int(w * 0.72) and bh >= int(h * 0.28):
+            continue
+        edge_dist = min(x0, y0, max(0, w - x1), max(0, h - y1))
+        edge_bonus = 120 if edge_dist <= max(18, int(min(w, h) * 0.06)) else 0
+        strip_bonus = 0
+        if 10 <= bh <= 120:
+            strip_bonus += 90
+        if 1.8 <= aspect <= 18:
+            strip_bonus += 70
+        if 0.01 <= density <= 0.65:
+            strip_bonus += 50
+        huge_penalty = 0
+        if area_ratio > 0.12:
+            huge_penalty += int(area_ratio * 3000)
+        if bh > max(140, int(h * 0.18)):
+            huge_penalty += 220
+        score = area * 0.8 + len(group) * 45 + strip_bonus + edge_bonus - huge_penalty
+        clusters.append((score, area, x0, y0, x1, y1, len(group)))
+    clusters.sort(reverse=True)
+    return clusters
+
+
+def watermark_candidate_crops(image_bytes, image_key=None, max_candidates=None):
+    """Return OCR crops for possible promotional watermarks anywhere in the image."""
+    t0 = _time.perf_counter()
+    base = {
+        "image_key": image_key,
+        "applied": False,
+        "in_bytes": len(image_bytes) if image_bytes else 0,
+        "dims": "0x0",
+        "elapsed_ms": 0,
+        "reason": "",
+    }
+    if not _ensure_cv2():
+        base["reason"] = f"cv2_unavailable:{_import_err}"
+        base["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return [], base
+    try:
+        buf = _np.frombuffer(image_bytes, dtype="uint8")
+        img = _cv2.imdecode(buf, _cv2.IMREAD_COLOR)
+        if img is None:
+            base["reason"] = "decode_failed"
+            base["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return [], base
+        h, w = img.shape[:2]
+        base["dims"] = f"{w}x{h}"
+        hsv = _cv2.cvtColor(img, _cv2.COLOR_BGR2HSV)
+        gray = _cv2.cvtColor(img, _cv2.COLOR_BGR2GRAY)
+        mask = _promotional_color_mask(hsv, gray)
+        mask = _cv2.medianBlur(mask, 3)
+        mask = _cv2.dilate(mask, _cv2.getStructuringElement(_cv2.MORPH_RECT, (3, 3)), iterations=1)
+        comps = _components_from_mask(mask, WM_DYNAMIC_MIN_COMPONENT_AREA)
+        clusters = _cluster_components(comps, w, h)
+        weak_edge_clusters = _edge_weak_candidate_clusters(hsv, img, w, h)
+        if weak_edge_clusters:
+            clusters.extend(weak_edge_clusters)
+            clusters.sort(reverse=True)
+        limit = max(1, int(max_candidates or WM_DYNAMIC_MAX_CANDIDATES))
+        pad = max(0, WM_DYNAMIC_CROP_PAD)
+        crops = []
+        seen = set()
+        for rank, (_score, area, x0, y0, x1, y1, comp_count) in enumerate(clusters[:limit * 2], 1):
+            box = _clip_box(x0 - pad, y0 - pad, x1 + pad, y1 + pad, w, h)
+            if box in seen:
+                continue
+            seen.add(box)
+            crop_bytes = _encode_crop(img, box)
+            if not crop_bytes:
+                continue
+            crops.append({
+                "crop_bytes": crop_bytes,
+                "crop_box": f"{box[0]},{box[1]},{box[2]},{box[3]}",
+                "rank": rank,
+                "component_area": int(area),
+                "component_count": int(comp_count),
+                "crop_bytes_len": len(crop_bytes),
+            })
+            if len(crops) >= limit:
+                break
+        base.update({
+            "applied": bool(crops),
+            "candidate_count": len(crops),
+            "component_count": len(comps),
+            "reason": "dynamic_candidates" if crops else "no_dynamic_candidates",
+            "elapsed_ms": int((_time.perf_counter() - t0) * 1000),
+        })
+        return crops, base
+    except Exception as exc:
+        base["reason"] = f"error:{type(exc).__name__}:{exc}"[:160]
+        base["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return [], base
+
+
+def _dynamic_color_mask(hsv, bgr_img, base_mask, crop_box):
+    x0, y0, x1, y1 = crop_box
+    roi_mask = base_mask[y0:y1, x0:x1]
+    if roi_mask.size == 0 or _cv2.countNonZero(roi_mask) == 0:
+        return base_mask
+    roi_hsv = hsv[y0:y1, x0:x1]
+    roi_bgr = bgr_img[y0:y1, x0:x1]
+    px_hsv = roi_hsv[roi_mask > 0]
+    px_bgr = roi_bgr[roi_mask > 0]
+    if len(px_hsv) == 0:
+        return base_mask
+
+    med_h, med_s, med_v = [int(v) for v in _np.median(px_hsv, axis=0)]
+    med_bgr = _np.median(px_bgr.astype("int16"), axis=0).astype("int16")
+    hue = hsv[:, :, 0].astype("int16")
+    sat = hsv[:, :, 1].astype("int16")
+    val = hsv[:, :, 2].astype("int16")
+    hue_dist = _np.minimum(_np.abs(hue - med_h), 180 - _np.abs(hue - med_h))
+    hsv_close = (
+        (hue_dist <= WM_DYNAMIC_HUE_DELTA)
+        & (_np.abs(sat - med_s) <= WM_DYNAMIC_S_DELTA)
+        & (_np.abs(val - med_v) <= WM_DYNAMIC_V_DELTA)
+    )
+    bgr_delta = _np.max(_np.abs(bgr_img.astype("int16") - med_bgr), axis=2)
+    bgr_close = bgr_delta <= WM_DYNAMIC_COLOR_DELTA
+    local = _np.zeros(base_mask.shape, dtype="uint8")
+    local[y0:y1, x0:x1] = 255
+    expanded = ((hsv_close | bgr_close) & (local > 0)).astype("uint8") * 255
+    return _cv2.bitwise_or(base_mask, expanded)
+
+
+def _palette_entries_from_seed(hsv, bgr_img, seed_mask, crop_box):
+    x0, y0, x1, y1 = crop_box
+    roi_mask = seed_mask[y0:y1, x0:x1] > 0
+    if not roi_mask.any():
+        return []
+    roi_hsv = hsv[y0:y1, x0:x1]
+    roi_bgr = bgr_img[y0:y1, x0:x1]
+    px_hsv = roi_hsv[roi_mask]
+    px_bgr = roi_bgr[roi_mask]
+    if px_hsv.size == 0 or px_bgr.size == 0:
+        return []
+    quant = (px_bgr.astype("int16") // 12).clip(0, 21)
+    packed = (quant[:, 0] * 22 * 22) + (quant[:, 1] * 22) + quant[:, 2]
+    values, counts = _np.unique(packed, return_counts=True)
+    order = _np.argsort(counts)[::-1]
+    entries = []
+    for idx in order[: max(1, WM_DYNAMIC_MAX_PALETTE)]:
+        packed_val = values[idx]
+        cluster_mask = packed == packed_val
+        cluster_hsv = px_hsv[cluster_mask]
+        cluster_bgr = px_bgr[cluster_mask].astype("int16")
+        if cluster_hsv.size == 0:
+            continue
+        entries.append({
+            "h": int(_np.median(cluster_hsv[:, 0])),
+            "s": int(_np.median(cluster_hsv[:, 1])),
+            "v": int(_np.median(cluster_hsv[:, 2])),
+            "bgr": _np.median(cluster_bgr, axis=0).astype("int16"),
+            "count": int(cluster_hsv.shape[0]),
+        })
+    return entries
+
+
+def _mask_from_palette(hsv, bgr_img, crop_box, palette_entries):
+    x0, y0, x1, y1 = crop_box
+    if not palette_entries:
+        return _np.zeros(hsv.shape[:2], dtype="uint8")
+    hue = hsv[:, :, 0].astype("int16")
+    sat = hsv[:, :, 1].astype("int16")
+    val = hsv[:, :, 2].astype("int16")
+    bgr_int = bgr_img.astype("int16")
+    local = _np.zeros(hsv.shape[:2], dtype="uint8")
+    local[y0:y1, x0:x1] = 255
+    combined = _np.zeros(hsv.shape[:2], dtype="uint8")
+    for entry in palette_entries:
+        med_h = int(entry["h"])
+        med_s = int(entry["s"])
+        med_v = int(entry["v"])
+        med_bgr = entry["bgr"]
+        hue_dist = _np.minimum(_np.abs(hue - med_h), 180 - _np.abs(hue - med_h))
+        core_hsv = (
+            (hue_dist <= WM_DYNAMIC_HUE_DELTA)
+            & (_np.abs(sat - med_s) <= WM_DYNAMIC_S_DELTA)
+            & (_np.abs(val - med_v) <= WM_DYNAMIC_V_DELTA)
+        )
+        outline_hsv = (
+            (hue_dist <= WM_DYNAMIC_OUTLINE_HUE_DELTA)
+            & (_np.abs(sat - med_s) <= WM_DYNAMIC_OUTLINE_S_DELTA)
+            & (_np.abs(val - med_v) <= WM_DYNAMIC_OUTLINE_V_DELTA)
+        )
+        bgr_delta = _np.max(_np.abs(bgr_int - med_bgr), axis=2)
+        core_bgr = bgr_delta <= WM_DYNAMIC_COLOR_DELTA
+        outline_bgr = bgr_delta <= (WM_DYNAMIC_COLOR_DELTA + WM_DYNAMIC_OUTLINE_BIAS)
+        candidate = ((core_hsv | core_bgr | (outline_hsv & outline_bgr)) & (local > 0)).astype("uint8") * 255
+        combined = _cv2.bitwise_or(combined, candidate)
+    return combined
+
+
+def _component_mask_near_seed(candidate_mask, seed_mask, crop_box):
+    x0, y0, x1, y1 = crop_box
+    roi = candidate_mask[y0:y1, x0:x1]
+    seed_roi = seed_mask[y0:y1, x0:x1]
+    if roi.size == 0 or _cv2.countNonZero(roi) == 0:
+        return _np.zeros(candidate_mask.shape, dtype="uint8")
+    seed_points = _np.column_stack(_np.where(seed_roi > 0))
+    if seed_points.size > 0:
+        sy0 = int(seed_points[:, 0].min())
+        sy1 = int(seed_points[:, 0].max()) + 1
+        sx0 = int(seed_points[:, 1].min())
+        sx1 = int(seed_points[:, 1].max()) + 1
+        seed_bw = max(1, sx1 - sx0)
+        seed_bh = max(1, sy1 - sy0)
+        seed_pixels = int(seed_points.shape[0])
+    else:
+        seed_bw = max(1, x1 - x0)
+        seed_bh = max(1, y1 - y0)
+        seed_pixels = max(1, int(_cv2.countNonZero(seed_roi)))
+    seed_kernel = _cv2.getStructuringElement(_cv2.MORPH_ELLIPSE, (9, 9))
+    seed_near = _cv2.dilate(seed_roi, seed_kernel, iterations=1)
+    num_labels, labels, stats, _ = _cv2.connectedComponentsWithStats(roi, 8)
+    kept = _np.zeros_like(roi)
+    for idx in range(1, num_labels):
+        _x, _y, _bw, _bh, area = [int(v) for v in stats[idx]]
+        if area < WM_DYNAMIC_COMPONENT_MIN_PIXELS:
+            continue
+        if _bw > max(220, int(seed_bw * 3.5)):
+            continue
+        if _bh > max(90, int(seed_bh * 2.8)):
+            continue
+        if area > max(6000, int(seed_pixels * 5)):
+            continue
+        density = area / max(1.0, float(_bw * _bh))
+        if density > 0.72:
+            continue
+        comp = labels == idx
+        if _np.any(seed_near[comp] > 0):
+            kept[comp] = 255
+    if _cv2.countNonZero(kept) == 0 and _cv2.countNonZero(seed_roi) > 0:
+        inv_seed = _cv2.threshold(seed_roi, 0, 255, _cv2.THRESH_BINARY_INV)[1]
+        dist = _cv2.distanceTransform(inv_seed, _cv2.DIST_L2, 3)
+        limit = float(max(18, min(46, int(max(seed_bw, seed_bh) * 0.18))))
+        kept[(roi > 0) & (dist <= limit)] = 255
+    full = _np.zeros(candidate_mask.shape, dtype="uint8")
+    full[y0:y1, x0:x1] = kept
+    return full
+
+
+def _cleanup_upper_right_residuals(restored_img, crop_box):
+    x0, y0, x1, y1 = crop_box
+    if x1 <= x0 or y1 <= y0:
+        return restored_img, 0
+    roi = restored_img[y0:y1, x0:x1]
+    if roi.size == 0:
+        return restored_img, 0
+    lab = _cv2.cvtColor(roi, _cv2.COLOR_BGR2LAB)
+    b_chan, g_chan, r_chan = _cv2.split(roi)
+    a_chan = lab[:, :, 1]
+    weak = (
+        (((r_chan.astype("int16") - g_chan.astype("int16")) >= 8) & (r_chan >= 70))
+        | (((b_chan.astype("int16") - g_chan.astype("int16")) >= 8) & (b_chan >= 70))
+        | (a_chan >= 150)
+    ).astype("uint8") * 255
+    h, w = weak.shape[:2]
+    region = _np.zeros_like(weak)
+    mid_x = max(0, int(w * 0.5))
+    upper_y = min(h, max(1, int(h * 0.75)))
+    region[:upper_y, mid_x:] = 255
+    weak = _cv2.bitwise_and(weak, region)
+    num_labels, labels, stats, _ = _cv2.connectedComponentsWithStats(weak, 8)
+    keep = _np.zeros_like(weak)
+    for idx in range(1, num_labels):
+        cx, cy, bw, bh, area = [int(v) for v in stats[idx]]
+        if 2 <= area <= 180:
+            keep[labels == idx] = 255
+    if _cv2.countNonZero(keep) == 0:
+        return restored_img, 0
+    keep = _cv2.dilate(keep, _cv2.getStructuringElement(_cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
+    out = restored_img.copy()
+    out[y0:y1, x0:x1] = _cv2.inpaint(roi, keep, 3, _cv2.INPAINT_TELEA)
+    return out, int(_cv2.countNonZero(keep))
+
+
+def _cleanup_small_colored_residuals(restored_img, crop_box):
+    x0, y0, x1, y1 = crop_box
+    if x1 <= x0 or y1 <= y0:
+        return restored_img, 0
+    roi = restored_img[y0:y1, x0:x1]
+    if roi.size == 0:
+        return restored_img, 0
+    hsv = _cv2.cvtColor(roi, _cv2.COLOR_BGR2HSV)
+    b_chan, g_chan, r_chan = _cv2.split(roi)
+    hue = hsv[:, :, 0]
+    sat = hsv[:, :, 1]
+    val = hsv[:, :, 2]
+    weak = (
+        ((((hue <= 26) | (hue >= 160)) & (sat >= 16) & (val >= 36)))
+        | (((hue >= 95) & (hue <= 160) & (sat >= 16) & (val >= 28)))
+        | (((r_chan.astype("int16") - g_chan.astype("int16")) >= 3) & (r_chan >= 38))
+        | (((b_chan.astype("int16") - g_chan.astype("int16")) >= 3) & (b_chan >= 34))
+    ).astype("uint8") * 255
+    num_labels, labels, stats, _ = _cv2.connectedComponentsWithStats(weak, 8)
+    keep = _np.zeros_like(weak)
+    hot_boxes = []
+    for idx in range(1, num_labels):
+        cx, cy, bw, bh, area = [int(v) for v in stats[idx]]
+        if not (2 <= area <= 260):
+            continue
+        if bw > max(44, int((x1 - x0) * 0.22)) or bh > max(26, int((y1 - y0) * 0.22)):
+            continue
+        density = area / max(1.0, float(bw * bh))
+        if density >= 0.92:
+            continue
+        comp = labels == idx
+        keep[comp] = 255
+        comp_sat = float(sat[comp].mean()) if comp.any() else 0.0
+        comp_red = float((r_chan[comp].astype("int16") - g_chan[comp].astype("int16")).mean()) if comp.any() else 0.0
+        comp_blue = float((b_chan[comp].astype("int16") - g_chan[comp].astype("int16")).mean()) if comp.any() else 0.0
+        if comp_sat >= 48 and max(comp_red, comp_blue) >= 10:
+            hot_boxes.append((cx, cy, bw, bh, area))
+    best_right = None
+    roi_h, roi_w = weak.shape[:2]
+    for idx in range(1, num_labels):
+        cx, cy, bw, bh, area = [int(v) for v in stats[idx]]
+        if not (2 <= area <= 1200):
+            continue
+        if cx + bw < int(roi_w * 0.52):
+            continue
+        if bw > max(54, int(roi_w * 0.26)) or bh > max(32, int(roi_h * 0.28)):
+            continue
+        score = (cx + bw) * 3 + area
+        if best_right is None or score > best_right[0]:
+            best_right = (score, cx, cy, bw, bh)
+    if best_right is not None:
+        _score, cx, cy, bw, bh = best_right
+        ex0 = max(0, cx - 12)
+        ey0 = max(0, cy - 8)
+        ex1 = min(roi_w, cx + bw + 12)
+        ey1 = min(roi_h, cy + bh + 8)
+        keep[ey0:ey1, ex0:ex1] = 255
+    for cx, cy, bw, bh, _area in hot_boxes:
+        ex0 = max(0, cx - 14)
+        ey0 = max(0, cy - 10)
+        ex1 = min(roi_w, cx + bw + 14)
+        ey1 = min(roi_h, cy + bh + 10)
+        keep[ey0:ey1, ex0:ex1] = 255
+    if _cv2.countNonZero(keep) == 0:
+        return restored_img, 0
+    keep = _cv2.dilate(keep, _cv2.getStructuringElement(_cv2.MORPH_ELLIPSE, (7, 7)), iterations=1)
+    out = restored_img.copy()
+    cleaned_roi = _cv2.inpaint(roi, keep, 3, _cv2.INPAINT_TELEA)
+    if hot_boxes:
+        min_chan = _np.min(cleaned_roi, axis=2).astype("uint8")
+        neutral = _cv2.cvtColor(min_chan, _cv2.COLOR_GRAY2BGR)
+        for cx, cy, bw, bh, area in hot_boxes:
+            if area > 40:
+                continue
+            ex0 = max(0, cx - 12)
+            ey0 = max(0, cy - 8)
+            ex1 = min(roi_w, cx + bw + 12)
+            ey1 = min(roi_h, cy + bh + 8)
+            cleaned_roi[ey0:ey1, ex0:ex1] = neutral[ey0:ey1, ex0:ex1]
+    out[y0:y1, x0:x1] = cleaned_roi
+    return out, int(_cv2.countNonZero(keep))
+
+
+def _broad_residual_mask(hsv, bgr_img):
+    hue = hsv[:, :, 0]
+    sat = hsv[:, :, 1]
+    val = hsv[:, :, 2]
+    b = bgr_img[:, :, 0].astype("int16")
+    g = bgr_img[:, :, 1].astype("int16")
+    r = bgr_img[:, :, 2].astype("int16")
+    delta = _np.max(bgr_img.astype("int16"), axis=2) - _np.min(bgr_img.astype("int16"), axis=2)
+    red = (((r - g) >= 2) & (r >= 44)) | (((r - b) >= -2) & (sat >= 26) & (val >= 52) & ((hue <= 24) | (hue >= 166)))
+    blue = (((b - g) >= 4) & (b >= 44)) | (((hue >= 95) & (hue <= 150)) & (sat >= 18) & (val >= 35))
+    green = (((g - r) >= 6) & (g >= 52) & (sat >= 22))
+    colored = (delta >= 14) & (val >= 34)
+    return ((red | blue | green) & colored).astype("uint8") * 255
+
+
+def remove_watermark_by_dynamic_color(image_bytes, crop_box, image_key=None, mode="auto", seed_box=None):
+    """Remove a keyword-confirmed watermark by sampling its real color in the OCR crop."""
+    t0 = _time.perf_counter()
+    stats = {
+        "image_key": image_key,
+        "applied": False,
+        "in_bytes": len(image_bytes) if image_bytes else 0,
+        "out_bytes": 0,
+        "dims": "0x0",
+        "crop_box": crop_box or "",
+        "mask_pixels": 0,
+        "elapsed_ms": 0,
+        "reason": "",
+    }
+    if not _ensure_cv2():
+        stats["reason"] = f"cv2_unavailable:{_import_err}"
+        stats["out_bytes"] = stats["in_bytes"]
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return image_bytes, stats
+    try:
+        hard_mode = False
+        base_mode = str(mode or "auto")
+        if base_mode.endswith("_hard"):
+            hard_mode = True
+            base_mode = base_mode[:-5] or "auto"
+        box = _parse_crop_box(crop_box)
+        if not box:
+            stats["reason"] = "invalid_crop_box"
+            stats["out_bytes"] = stats["in_bytes"]
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return image_bytes, stats
+        buf = _np.frombuffer(image_bytes, dtype="uint8")
+        img = _cv2.imdecode(buf, _cv2.IMREAD_COLOR)
+        if img is None:
+            stats["reason"] = "decode_failed"
+            stats["out_bytes"] = stats["in_bytes"]
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return image_bytes, stats
+        h, w = img.shape[:2]
+        stats["dims"] = f"{w}x{h}"
+        x0, y0, x1, y1 = _clip_box(*box, w, h)
+        if x1 <= x0 or y1 <= y0:
+            stats["reason"] = "empty_crop_box"
+            stats["out_bytes"] = stats["in_bytes"]
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return image_bytes, stats
+        hsv = _cv2.cvtColor(img, _cv2.COLOR_BGR2HSV)
+        gray = _cv2.cvtColor(img, _cv2.COLOR_BGR2GRAY)
+        sx0, sy0, sx1, sy1 = x0, y0, x1, y1
+        if seed_box:
+            parsed_seed = _parse_crop_box(seed_box)
+            if parsed_seed:
+                sx0, sy0, sx1, sy1 = _clip_box(*parsed_seed, w, h)
+                if sx1 <= sx0 or sy1 <= sy0:
+                    sx0, sy0, sx1, sy1 = x0, y0, x1, y1
+        full_color = _watermark_seed_mask(hsv, img)
+        seed_mask = _np.zeros((h, w), dtype="uint8")
+        seed_mask[sy0:sy1, sx0:sx1] = full_color[sy0:sy1, sx0:sx1]
+        if _cv2.countNonZero(seed_mask) == 0:
+            seed_mask[sy0:sy1, sx0:sx1] = _red_mask(hsv[sy0:sy1, sx0:sx1])
+        seed_kernel_size = 7 if hard_mode else 5
+        seed_kernel = _cv2.getStructuringElement(_cv2.MORPH_ELLIPSE, (seed_kernel_size, seed_kernel_size))
+        seed_mask = _cv2.morphologyEx(seed_mask, _cv2.MORPH_CLOSE, seed_kernel, iterations=1)
+        compact_box = _clip_box(sx0 - 6, sy0 - 6, sx1 + 6, sy1 + 6, w, h)
+        band_size = 15 if hard_mode else 11
+        band_kernel = _cv2.getStructuringElement(_cv2.MORPH_ELLIPSE, (band_size, band_size))
+        band_mask = _cv2.dilate(seed_mask, band_kernel, iterations=1)
+        lab = _cv2.cvtColor(img, _cv2.COLOR_BGR2LAB)
+        b_chan, g_chan, r_chan = _cv2.split(img)
+        a_chan = lab[:, :, 1]
+        weak_residual = (
+            (((r_chan.astype("int16") - g_chan.astype("int16")) >= (1 if hard_mode else 2)) & (r_chan >= (38 if hard_mode else 44)))
+            | (((r_chan.astype("int16") - b_chan.astype("int16")) >= (-4 if hard_mode else -2)) & (a_chan >= (124 if hard_mode else 130)))
+            | (((b_chan.astype("int16") - g_chan.astype("int16")) >= (2 if hard_mode else 4)) & (b_chan >= (34 if hard_mode else 40)))
+        ).astype("uint8") * 255
+        mask = _np.zeros((h, w), dtype="uint8")
+        mask[(band_mask > 0) & (weak_residual > 0)] = 255
+        mask = _component_mask_near_seed(mask, seed_mask, compact_box)
+        palette_entries = _palette_entries_from_seed(hsv, img, seed_mask, (x0, y0, x1, y1))
+        palette_mask = _dynamic_color_mask(hsv, img, seed_mask, (x0, y0, x1, y1))
+        palette_mask = _cv2.bitwise_or(palette_mask, _mask_from_palette(hsv, img, (x0, y0, x1, y1), palette_entries))
+        broad_mask = _broad_residual_mask(hsv, img)
+        palette_mask = _cv2.bitwise_or(palette_mask, broad_mask)
+        palette_mask = _component_mask_near_seed(palette_mask, seed_mask, (x0, y0, x1, y1))
+        if hard_mode and _cv2.countNonZero(palette_mask) > 0:
+            hard_kernel = _cv2.getStructuringElement(_cv2.MORPH_ELLIPSE, (5, 5))
+            palette_mask = _cv2.dilate(palette_mask, hard_kernel, iterations=1)
+        if _cv2.countNonZero(mask) < 32:
+            mask = palette_mask
+        else:
+            mask = _cv2.bitwise_or(mask, palette_mask)
+        mask = _cv2.medianBlur(mask, 3)
+        close_size = 7 if hard_mode else 5
+        close_kernel = _cv2.getStructuringElement(_cv2.MORPH_ELLIPSE, (close_size, close_size))
+        mask = _cv2.morphologyEx(mask, _cv2.MORPH_CLOSE, close_kernel, iterations=1)
+        strip_mask = mask.copy()
+        dilate = max(2, min(5 if hard_mode else 4, WM_DILATE + (2 if hard_mode else 1)))
+        kernel = _cv2.getStructuringElement(_cv2.MORPH_ELLIPSE, (dilate * 2 + 1, dilate * 2 + 1))
+        mask = _cv2.dilate(mask, kernel, iterations=1)
+        mask_pixels = int(_cv2.countNonZero(mask))
+        stats["mask_pixels"] = mask_pixels
+        if mask_pixels < 8:
+            stats["reason"] = "empty_mask"
+            stats["out_bytes"] = stats["in_bytes"]
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return image_bytes, stats
+        crop_gray = gray[y0:y1, x0:x1]
+        dark_ratio = float((crop_gray <= 110).sum()) / float(max(1, crop_gray.size))
+        use_strip = False
+        if base_mode == "strip":
+            use_strip = _cv2.countNonZero(strip_mask) > 0
+        elif base_mode == "inpaint":
+            use_strip = False
+        else:
+            use_strip = dark_ratio >= 0.16 and _cv2.countNonZero(strip_mask) > 0
+        if use_strip:
+            min_chan = _np.min(img, axis=2).astype("uint8")
+            neutral = _cv2.cvtColor(min_chan, _cv2.COLOR_GRAY2BGR)
+            restored = img.copy()
+            restored[strip_mask > 0] = neutral[strip_mask > 0]
+            reason = "dynamic_color_strip"
+        else:
+            radius = max(WM_INPAINT_RADIUS, 5 if hard_mode else 4)
+            if (x1 - x0) >= 140 or (y1 - y0) >= 46:
+                radius = max(radius, 6 if hard_mode else 5)
+            restored = _cv2.inpaint(img, mask, radius, _cv2.INPAINT_TELEA)
+            reason = "dynamic_color_inpaint_hard" if hard_mode else "dynamic_color_inpaint"
+            restored, residual_pixels = _cleanup_upper_right_residuals(restored, (x0, y0, x1, y1))
+            if residual_pixels > 0:
+                stats["mask_pixels"] += residual_pixels
+                reason += "+residual"
+            if hard_mode:
+                restored, tiny_pixels = _cleanup_small_colored_residuals(restored, (x0, y0, x1, y1))
+                if tiny_pixels > 0:
+                    stats["mask_pixels"] += tiny_pixels
+                    reason += "+tiny"
+        ok, enc = _cv2.imencode(".jpg", restored, [int(_cv2.IMWRITE_JPEG_QUALITY), 92])
+        if not ok:
+            stats["reason"] = "encode_failed"
+            stats["out_bytes"] = stats["in_bytes"]
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return image_bytes, stats
+        out = enc.tobytes()
+        stats["applied"] = True
+        stats["out_bytes"] = len(out)
+        stats["crop_box"] = f"{x0},{y0},{x1},{y1}"
+        stats["reason"] = reason
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return out, stats
+    except Exception as exc:
+        stats["reason"] = f"error:{type(exc).__name__}:{exc}"[:160]
+        stats["out_bytes"] = stats["in_bytes"]
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return image_bytes, stats
+
+
+def wipe_box_full_rect(image_bytes, crop_box, image_key=None):
+    t0 = _time.perf_counter()
+    stats = {
+        "image_key": image_key,
+        "applied": False,
+        "in_bytes": len(image_bytes) if image_bytes else 0,
+        "out_bytes": 0,
+        "dims": "0x0",
+        "crop_box": crop_box or "",
+        "mask_pixels": 0,
+        "elapsed_ms": 0,
+        "reason": "",
+    }
+    if not _ensure_cv2():
+        stats["reason"] = f"cv2_unavailable:{_import_err}"
+        stats["out_bytes"] = stats["in_bytes"]
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return image_bytes, stats
+    try:
+        box = _parse_crop_box(crop_box)
+        if not box:
+            stats["reason"] = "invalid_crop_box"
+            stats["out_bytes"] = stats["in_bytes"]
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return image_bytes, stats
+        buf = _np.frombuffer(image_bytes, dtype="uint8")
+        img = _cv2.imdecode(buf, _cv2.IMREAD_COLOR)
+        if img is None:
+            stats["reason"] = "decode_failed"
+            stats["out_bytes"] = stats["in_bytes"]
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return image_bytes, stats
+        h, w = img.shape[:2]
+        stats["dims"] = f"{w}x{h}"
+        x0, y0, x1, y1 = _clip_box(*box, w, h)
+        if x1 <= x0 or y1 <= y0:
+            stats["reason"] = "empty_crop_box"
+            stats["out_bytes"] = stats["in_bytes"]
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return image_bytes, stats
+        mask = _np.zeros((h, w), dtype="uint8")
+        mask[y0:y1, x0:x1] = 255
+        restored = _cv2.inpaint(img, mask, 5, _cv2.INPAINT_TELEA)
+        ok, enc = _cv2.imencode(".jpg", restored, [int(_cv2.IMWRITE_JPEG_QUALITY), 92])
+        if not ok:
+            stats["reason"] = "encode_failed"
+            stats["out_bytes"] = stats["in_bytes"]
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return image_bytes, stats
+        out = enc.tobytes()
+        stats["applied"] = True
+        stats["out_bytes"] = len(out)
+        stats["mask_pixels"] = int((y1 - y0) * (x1 - x0))
+        stats["crop_box"] = f"{x0},{y0},{x1},{y1}"
+        stats["reason"] = "full_rect_inpaint"
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return out, stats
+    except Exception as exc:
+        stats["reason"] = f"error:{type(exc).__name__}:{exc}"[:160]
+        stats["out_bytes"] = stats["in_bytes"]
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return image_bytes, stats
 
 
 def normalize_keyword_text(value):

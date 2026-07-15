@@ -4,6 +4,11 @@
 import re
 
 
+SYR_PNG_NOISE_RE = re.compile(
+    r"[A-Za-z]:[\\/]+Users[\\/]+Administrator[\\/]+Desktop[\\/]+syr\.png",
+    re.IGNORECASE,
+)
+
 OCR_NOISE_RE = re.compile(r"图片中没有文字|该图片中没有文字")
 SHORT_LINK_RE = re.compile(
     r"https?://(?:curl\.so|t\.co|bit\.ly|tinyurl\.com|goo\.gl)/[^\s]*"
@@ -19,10 +24,15 @@ PROMO_ACCOUNT_RE = re.compile(
     r"(?:加|添加|联系)\s*(?:微信|vx|v信|VX|V信)\s*[：:]?\s*[A-Za-z0-9_-]{4,}",
     re.IGNORECASE,
 )
+PROMO_ID_RE = re.compile(r"(?i)\b[1I]D\s*[：:]?\s*\d{4,}\b")
 PROMO_PRP_RE = re.compile(r"prp\d*", re.IGNORECASE)
+PROMO_FRAGMENT_RE = re.compile(
+    r"(?:加|添加)?(?:大小植物|小植物|大植物|植物)?微(?:信|微)?(?=$|[\s：:，,。.!?？；;、])"
+)
 PROMO_PLANT_RE = re.compile(r"(?:大小植物|小植物|大植物|植物)微(?:信|微)?\s*[：:]?")
 PROMO_WX_RE = re.compile(r"微信\s*[：:][A-Za-z0-9]*")
 PROMO_VX_RE = re.compile(r"(?i)(?:vx|v信)\s*[：:]")
+NOISE_ONLY_LINE_RE = re.compile(r"(?i)^\s*(?:加|添加|[1I]D\s*[：:]?)\s*$")
 
 
 def _is_regex(s):
@@ -45,10 +55,13 @@ def _keyword_variants(keyword):
 def clean_text(content, kws=None, url_patterns=None, url_pattern_res=None):
     """过滤关键词、URL、OCR 失效提示和手机号,返回干净文本"""
     content = OCR_NOISE_RE.sub("", content)
+    content = SYR_PNG_NOISE_RE.sub("", content)
     content = PROMO_PLANT_ACCOUNT_RE.sub("", content)
     content = PROMO_ACCOUNT_RE.sub("", content)
+    content = PROMO_ID_RE.sub("", content)
     content = PROMO_PRP_RE.sub("", content)
     content = PROMO_VX_RE.sub("", content)
+    content = PROMO_FRAGMENT_RE.sub("", content)
     content = PROMO_PLANT_RE.sub("", content)
     content = PROMO_WX_RE.sub("", content)
 
@@ -74,6 +87,9 @@ def clean_text(content, kws=None, url_patterns=None, url_pattern_res=None):
 
     content = SHORT_LINK_RE.sub("", content)
     content = PHONE_RE.sub("****_mask****", content)
+    content = "\n".join(
+        line for line in content.splitlines() if not NOISE_ONLY_LINE_RE.fullmatch(line)
+    )
     return content.strip()
 
 

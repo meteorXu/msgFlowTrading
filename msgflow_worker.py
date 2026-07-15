@@ -42,9 +42,12 @@ from webhook_sender import (
     webhook_allowed as _webhook_allowed,
 )
 from worker_message_pipeline import (
+    build_baidu_pan_notify_text,
     build_failed_ocr_retry_entries,
     build_final_message_text,
     build_message_ingest_payload,
+    contains_baidu_pan_content,
+    contains_vip_publish_group_content,
     collect_ingest_links,
     has_structured_message_payload,
     message_matches_filter_content,
@@ -161,7 +164,7 @@ def _log_msg_id(value):
     return log_msg_id(value)
 
 
-def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=None, group_name=None, limit=10, chat_id=None):
+def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=None, group_name=None, limit=10, chat_id=None, notify_ids=None):
     queue = load_ocr_retry_outbox(channel_uuid)
     if not queue:
         return
@@ -213,8 +216,38 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
     import ocr_engine as _ocr_eng
     _NO_TEXT = getattr(_ocr_eng, "NO_TEXT", None)
 
-    entry_by_key = {entry.get("imageKey"): entry for entry in batch if entry.get("imageKey")}
-    retry_decision = process_ocr_retry_results(batch, retry_results, filters, no_text_marker=_NO_TEXT)
+    pan_notify_only_entries = []
+    retry_batch = []
+    retry_results_for_ingest = {}
+    for entry in batch:
+        image_key = entry.get("imageKey")
+        raw = retry_results.get(image_key)
+        if has_ocr_text(raw) and contains_baidu_pan_content(raw):
+            pan_notify_only_entries.append((entry, raw))
+            continue
+        retry_batch.append(entry)
+        if image_key:
+            retry_results_for_ingest[image_key] = raw
+
+    for entry, raw in pan_notify_only_entries:
+        update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
+        print(
+            f"[OCR][retry] DROP pan_notify_only channel={group_name} "
+            f"msg={_log_msg_id(entry.get('feishuMsgId'))} image_key={entry.get('imageKey')}"
+        )
+        send_notify(
+            build_baidu_pan_notify_text(
+                group_name or channel_uuid or "OCR retry",
+                entry.get("feishuMsgId"),
+                content=entry.get("content"),
+                image_key=entry.get("imageKey"),
+                ocr_text=raw,
+            ),
+            notify_ids=notify_ids,
+        )
+
+    entry_by_key = {entry.get("imageKey"): entry for entry in retry_batch if entry.get("imageKey")}
+    retry_decision = process_ocr_retry_results(retry_batch, retry_results_for_ingest, filters, no_text_marker=_NO_TEXT)
     for entry in retry_decision["no_text_entries"]:
         update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
         print(f"[OCR][retry] DROP no_text channel={group_name} channel_uuid={channel_uuid} "
@@ -226,12 +259,12 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
         update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
         print(f"[OCR][retry] DROP filtered_empty channel={group_name} "
               f"msg={_log_msg_id(entry.get('feishuMsgId'))} image_key={entry.get('imageKey')} "
-              f"(OCR 原文清洗后全为噪声)")
-
+              f"(OCR raw cleaned to noise only)")
     no_text_count = len(retry_decision["no_text_entries"])
     filtered_count = len(retry_decision["filtered_entries"])
-    if no_text_count or filtered_count:
-        print(f"[OCR][retry] dropped no_text={no_text_count} filtered_empty={filtered_count} from queue")
+    pan_count = len(pan_notify_only_entries)
+    if no_text_count or filtered_count or pan_count:
+        print(f"[OCR][retry] dropped no_text={no_text_count} filtered_empty={filtered_count} pan_notify_only={pan_count} from queue")
 
     ingest_messages = retry_decision["successful_messages"]
     successful_ocr_texts = retry_decision["successful_ocr_texts"]
@@ -375,7 +408,7 @@ def process_task(tid, task, filters, notify_ids=None, cfg=None):
             if ocr_acquired:
                 _ocr_chat_id = normalized[0].get("chat_id") if normalized else None
                 _process_ocr_retry_outbox(channel_uuid, cfg, filters, tid, webhooks=webhooks,
-                                          group_name=group_name, chat_id=_ocr_chat_id)
+                                          group_name=group_name, chat_id=_ocr_chat_id, notify_ids=notify_ids)
             else:
                 print(f"[OCR][retry] channel OCR busy, skip channel={channel_uuid}")
 
@@ -565,14 +598,36 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     continue
 
             # ============================================================
-            # 清理、去重、发送卡片
+            # ??????????
             # ============================================================
             clean = clean_text(final_text,
                                kws=filters.get("keywords"),
                                url_patterns=url_patterns,
                                url_pattern_res=url_pattern_res)
 
-            # 清理后文本变空但还有结构化图片/链接时仍入库，等待 OCR/链接数据回填。
+            if contains_baidu_pan_content(final_text, raw_links):
+                print(f"[{tid}] Chat {chat_id} pan.baidu.com notify-only skip: msg={_log_msg_id(msg_id)}")
+                send_notify(
+                    build_baidu_pan_notify_text(
+                        group_name,
+                        msg_id,
+                        content=final_text,
+                        raw_links=raw_links,
+                    ),
+                    notify_ids=notify_ids,
+                )
+                if msg_id:
+                    _write_cursor(cur, msg_id, ct)
+                continue
+
+            skip_ingest_only = contains_vip_publish_group_content(clean)
+            if skip_ingest_only:
+                print(
+                    f"[{tid}] Chat {chat_id} VIP????? skip ingest only: "
+                    f"msg={_log_msg_id(msg_id)}"
+                )
+
+            # ???????????????/????????? OCR/???????
             if should_discard_empty_clean_message(clean, image_keys, raw_links):
                 print(f"[{tid}] Chat {chat_id} cleaned text empty (filtered URL only), discarding: msg={_log_msg_id(msg_id)}")
                 if msg_id:
@@ -593,7 +648,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                 )
 
             # DB ingest and webhook are independent; store each Feishu message once.
-            if ingest_queue is not None and task.get("channelUuid"):
+            if ingest_queue is not None and task.get("channelUuid") and not skip_ingest_only:
                 ingest_payload, created_at_iso, image_entries = build_message_ingest_payload(
                     msg_id,
                     clean,
@@ -688,4 +743,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

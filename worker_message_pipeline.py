@@ -20,6 +20,8 @@ TEXT_SELF_SUFFICIENT_PATTERNS = (
     r"浜岀淮鐮?",
 )
 TIME_HEAD_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[^\d]\d{2}:\d{2}(?::\d{2})?\b")
+BAIDU_PAN_RE = re.compile(r"(?:https?://)?pan\.baidu\.com/[^\s]*", re.IGNORECASE)
+VIP_PUBLISH_GROUP_RE = re.compile("VIP\u4fe1\u606f\u53d1\u5e03\u7fa4", re.IGNORECASE)
 
 
 def text_self_sufficient(content):
@@ -45,6 +47,45 @@ def message_matches_filter_content(content, filter_content):
     if isinstance(filter_content, list):
         return any(content.startswith(prefix) for prefix in filter_content)
     return content.startswith(filter_content)
+
+
+def contains_baidu_pan_content(content, raw_links=None):
+    """Return true when message text or raw link payload contains pan.baidu.com."""
+    if content and BAIDU_PAN_RE.search(str(content)):
+        return True
+    for entry in raw_links or []:
+        url = entry.get("url") if isinstance(entry, dict) else entry
+        if url and BAIDU_PAN_RE.search(str(url)):
+            return True
+    return False
+
+
+def build_baidu_pan_notify_text(group_name, msg_id, content=None, raw_links=None, image_key=None, ocr_text=None):
+    """Build the notify-only message for pan.baidu.com content."""
+    parts = [
+        "pan.baidu.com notify-only",
+        group_name or "unknown",
+        f"msg_id={msg_id}",
+    ]
+    if image_key:
+        parts.append(f"image_key={image_key}")
+    if content:
+        parts.append(f"content:\n{content}")
+    link_urls = []
+    for entry in raw_links or []:
+        url = entry.get("url") if isinstance(entry, dict) else entry
+        if url:
+            link_urls.append(str(url).strip())
+    if link_urls:
+        parts.append("raw_links:\n" + "\n".join(link_urls))
+    if ocr_text:
+        parts.append(f"ocr_text:\n{ocr_text}")
+    return "\n\n".join(parts)
+
+
+def contains_vip_publish_group_content(content):
+    """Return true when cleaned text contains the configured VIP publish-group marker."""
+    return bool(content and VIP_PUBLISH_GROUP_RE.search(str(content)))
 
 
 def has_structured_message_payload(image_keys, raw_links):

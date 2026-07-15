@@ -18,6 +18,7 @@ ocr_engine.py - 图片 OCR 引擎(双路由 + 兜底 + 熔断 + 缓存 + 结构�
 import base64
 import concurrent.futures
 import datetime
+import difflib
 import json
 import os
 import re
@@ -25,6 +26,8 @@ import sys
 import threading
 import time as _time
 import traceback
+import unicodedata
+from collections import deque
 from pathlib import Path
 
 import requests
@@ -40,7 +43,10 @@ from ocr_logging import (
     ocr_event as _ocr_event,
     ocr_log as _ocr_log,
 )
-from ocr_quality import classify_ocr_text as _classify_ocr_text
+from ocr_quality import (
+    classify_ocr_text as _classify_ocr_text,
+    collapse_repeated_lines as _collapse_repeated_lines,
+)
 
 try:
     import wm_remove as _wm  # OpenCV 去红水印(仅小聊天图;缺 cv2 时下方自动降级)
@@ -74,8 +80,8 @@ _minimax_semaphore = threading.Semaphore(OCR_MINIMAX_MAX_WORKERS)
 # SiliconFlow 客户端限流(RPM + TPM)。官方上限:RPM≤1000、TPM≤80000。
 # 因为 worker 的全局 OCR 租约(__ocr_global_minimax__)保证任意时刻只有一个进程在跑 OCR,
 # 所以"进程内"滑动窗口即可约束"全局"速率。留 10%+ 余量,撞限前主动等待,把 429 熔断降为兜底。
-OCR_SF_RPM_LIMIT = int(os.environ.get("OCR_SF_RPM_LIMIT", "900"))
-OCR_SF_TPM_LIMIT = int(os.environ.get("OCR_SF_TPM_LIMIT", "72000"))
+OCR_SF_RPM_LIMIT = int(os.environ.get("OCR_SF_RPM_LIMIT", "800"))
+OCR_SF_TPM_LIMIT = int(os.environ.get("OCR_SF_TPM_LIMIT", "64000"))
 OCR_SF_TOKEN_RESERVE = int(os.environ.get("OCR_SF_TOKEN_RESERVE", "2500"))  # 调用前预占,响应后按实际 usage 校正
 OCR_SF_RATE_MAX_WAIT = int(os.environ.get("OCR_SF_RATE_MAX_WAIT", "20"))    # 等待上限,超过则放行(交给 429 熔断兜底)
 
@@ -204,6 +210,19 @@ OCR_LONG_SPLIT_MAX_SEGMENTS = int(os.environ.get("OCR_LONG_SPLIT_MAX_SEGMENTS", 
 OCR_LONG_SPLIT_MIN_SUB_HEIGHT = int(os.environ.get("OCR_LONG_SPLIT_MIN_SUB_HEIGHT", "450"))
 OCR_LONG_SPLIT_MAX_DEPTH = int(os.environ.get("OCR_LONG_SPLIT_MAX_DEPTH", "3"))
 OCR_LONG_SPLIT_SUB_OVERLAP = int(os.environ.get("OCR_LONG_SPLIT_SUB_OVERLAP", "40"))
+OCR_LONG_SPLIT_BOUNDARY_RESCUE_PAD = int(os.environ.get("OCR_LONG_SPLIT_BOUNDARY_RESCUE_PAD", "220"))
+OCR_LONG_JOB_MAX_WORKERS = int(os.environ.get("OCR_LONG_JOB_MAX_WORKERS", "1"))
+
+_long_image_job_limit = max(1, OCR_LONG_JOB_MAX_WORKERS)
+_long_image_job_semaphore = threading.Semaphore(_long_image_job_limit)
+
+
+def _sync_long_job_scheduler():
+    global _long_image_job_limit, _long_image_job_semaphore
+    new_limit = max(1, OCR_LONG_JOB_MAX_WORKERS)
+    if new_limit != _long_image_job_limit:
+        _long_image_job_limit = new_limit
+        _long_image_job_semaphore = threading.Semaphore(new_limit)
 
 OCR_PADDLE_SKIP_CHANNELS = {
     s.strip() for s in os.environ.get("OCR_PADDLE_SKIP_CHANNELS", "").split(",") if s.strip()
@@ -221,8 +240,15 @@ PROMPT_VERSION_MINIMAX = "mm-verbose-v1"
 # 从队列移除、不再重试、不入正文,避免无字图无限消耗 MiniMax 额度。
 NO_TEXT = "\x00__OCR_NO_TEXT__\x00"
 _LONG_SPLIT_TRUNCATED = "\x00__OCR_LONG_SPLIT_TRUNCATED__\x00"
+_OCR_RETRY_LATER = "\x00__OCR_RETRY_LATER__\x00"
 # Paddle 返回空时是否再让 MiniMax 给二次意见(默认 是:防 Paddle 误判,且只调一次后即终态)
 OCR_PRIMARY_EMPTY_FALLBACK = os.environ.get("OCR_PRIMARY_EMPTY_FALLBACK", "1") not in ("0", "false", "False", "")
+
+
+class _LongSplitRetryLater(Exception):
+    def __init__(self, segment_index):
+        super().__init__(segment_index)
+        self.segment_index = segment_index
 
 _minimax_api_key = None
 _siliconflow_api_key = None
@@ -236,6 +262,7 @@ _siliconflow_pause_until_ts = 0.0
 _siliconflow_pause_reason = None
 _MINIMAX_QUOTA_STATE_FILE = STATE_DIR / "minimax_ocr_quota_state.json"
 _SILICONFLOW_PAUSE_STATE_FILE = STATE_DIR / "siliconflow_ocr_pause_state.json"
+_SILICONFLOW_BREAKER_STATE_FILE = STATE_DIR / "siliconflow_ocr_breaker_state.json"
 _MINIMAX_KEY_ENV_NAMES = (
     "MINIMAX_API_KEY",
     "MiniMax_API_KEY",
@@ -279,6 +306,7 @@ _ENV_KEYS_TO_IMPORT = {
     "OCR_LONG_SPLIT_MIN_SUB_HEIGHT",
     "OCR_LONG_SPLIT_MAX_DEPTH",
     "OCR_LONG_SPLIT_SUB_OVERLAP",
+    "OCR_LONG_JOB_MAX_WORKERS",
     "OCR_PADDLE_SKIP_CHANNELS",
     "OCR_SLOW_CHANNEL_MAX_LONG",
     "OCR_MINIMAX_QUOTA_PROBE_SEC",
@@ -328,6 +356,7 @@ def _load_runtime_tunables():
     global OCR_LONG_SPLIT_SEG_HEIGHT, OCR_LONG_SPLIT_OVERLAP, OCR_LONG_SPLIT_TARGET_WIDTH
     global OCR_LONG_SPLIT_MAX_SCALE, OCR_LONG_SPLIT_MAX_SEGMENTS
     global OCR_LONG_SPLIT_MIN_SUB_HEIGHT, OCR_LONG_SPLIT_MAX_DEPTH, OCR_LONG_SPLIT_SUB_OVERLAP
+    global OCR_LONG_JOB_MAX_WORKERS
     global OCR_PADDLE_SKIP_CHANNELS, SILICONFLOW_OCR_PROMPT, OCR_SLOW_CHANNEL_MAX_LONG
     global OCR_MINIMAX_QUOTA_PROBE_SEC, OCR_MINIMAX_QUOTA_MAX_SEC
     global OCR_MINIMAX_NET_PAUSE_SEC, OCR_MINIMAX_CONNECT_TIMEOUT
@@ -373,6 +402,7 @@ def _load_runtime_tunables():
     OCR_LONG_SPLIT_MIN_SUB_HEIGHT = _i("OCR_LONG_SPLIT_MIN_SUB_HEIGHT", OCR_LONG_SPLIT_MIN_SUB_HEIGHT)
     OCR_LONG_SPLIT_MAX_DEPTH = _i("OCR_LONG_SPLIT_MAX_DEPTH", OCR_LONG_SPLIT_MAX_DEPTH)
     OCR_LONG_SPLIT_SUB_OVERLAP = _i("OCR_LONG_SPLIT_SUB_OVERLAP", OCR_LONG_SPLIT_SUB_OVERLAP)
+    OCR_LONG_JOB_MAX_WORKERS = max(1, _i("OCR_LONG_JOB_MAX_WORKERS", OCR_LONG_JOB_MAX_WORKERS))
     OCR_MINIMAX_QUOTA_PROBE_SEC = _i("OCR_MINIMAX_QUOTA_PROBE_SEC", OCR_MINIMAX_QUOTA_PROBE_SEC)
     OCR_MINIMAX_QUOTA_MAX_SEC = _i("OCR_MINIMAX_QUOTA_MAX_SEC", OCR_MINIMAX_QUOTA_MAX_SEC)
     OCR_SLOW_CHANNEL_MAX_LONG = _i("OCR_SLOW_CHANNEL_MAX_LONG", OCR_SLOW_CHANNEL_MAX_LONG)
@@ -384,6 +414,7 @@ def _load_runtime_tunables():
     OCR_SF_TOKEN_RESERVE = _i("OCR_SF_TOKEN_RESERVE", OCR_SF_TOKEN_RESERVE)
     OCR_SF_RATE_MAX_WAIT = _i("OCR_SF_RATE_MAX_WAIT", OCR_SF_RATE_MAX_WAIT)
     OCR_PADDLE_SHORT_MAX_TOKENS = _i("OCR_PADDLE_SHORT_MAX_TOKENS", OCR_PADDLE_SHORT_MAX_TOKENS)
+    _sync_long_job_scheduler()
     SILICONFLOW_OCR_PROMPT = os.environ.get("SILICONFLOW_OCR_PROMPT", SILICONFLOW_OCR_PROMPT) or SILICONFLOW_OCR_PROMPT
     OCR_PRIMARY_EMPTY_FALLBACK = os.environ.get("OCR_PRIMARY_EMPTY_FALLBACK",
                                                "1" if OCR_PRIMARY_EMPTY_FALLBACK else "0") not in ("0", "false", "False", "")
@@ -607,9 +638,31 @@ def _looks_like_stock_amount_cell(value):
     return bool(re.fullmatch(r"\d+(?:\.\d+)?(?:万|亿)", str(value or "").strip()))
 
 
+def _looks_like_stock_code_cell(value):
+    return bool(re.fullmatch(r"\d{5,8}", str(value or "").strip()))
+
+
+def _extract_vertical_stock_rows(cells):
+    rows = []
+    idx = 0
+    while idx + 4 < len(cells):
+        code, name, pct, price, amount = cells[idx:idx + 5]
+        if not (
+            _looks_like_stock_code_cell(code)
+            and bool(str(name or "").strip())
+            and _is_stock_pct_cell(pct)
+            and _looks_like_stock_price_cell(price)
+            and _looks_like_stock_amount_cell(amount)
+        ):
+            break
+        rows.append(f"{code} {name} {pct} {price} {amount}")
+        idx += 5
+    return rows, idx
+
+
 def _normalize_vertical_stock_table(lines):
     """Repair OCR that emits a stock table column-by-column instead of row-by-row."""
-    if len(lines) < 20:
+    if len(lines) < 16:
         return lines
 
     header_idx = None
@@ -621,18 +674,22 @@ def _normalize_vertical_stock_table(lines):
             amount_header = window[4]
             break
     if header_idx is None:
+        for i in range(0, len(lines) - 15):
+            if lines[i] != "代码":
+                continue
+            cells = lines[i + 1:]
+            rows, idx = _extract_vertical_stock_rows(cells)
+            if len(rows) < 3:
+                continue
+            prefix = [
+                line for line in lines[:i]
+                if not re.fullmatch(r"\d{1,3}", line)
+            ]
+            return prefix + ["代码 名称 涨幅 现价 总金额"] + rows + cells[idx:]
         return lines
 
     cells = lines[header_idx + 5:]
-    rows = []
-    idx = 0
-    while idx + 4 < len(cells):
-        code, name, pct, price, amount = cells[idx:idx + 5]
-        if not (_is_stock_pct_cell(pct) and _looks_like_stock_price_cell(price) and _looks_like_stock_amount_cell(amount)):
-            break
-        rows.append(f"{code} {name} {pct} {price} {amount}")
-        idx += 5
-
+    rows, idx = _extract_vertical_stock_rows(cells)
     if len(rows) < 3:
         return lines
 
@@ -669,7 +726,7 @@ def _clean_ocr_text(text):
     lines = [line.strip() for line in text.split("\n")]
     lines = [line for line in lines if line]
     lines = _normalize_vertical_stock_table(lines)
-    return "\n".join(lines).strip()
+    return _collapse_repeated_lines("\n".join(lines).strip())
 
 
 def _parse_minimax_response(response_json):
@@ -788,6 +845,55 @@ def _quota_pause_seconds(reason):
 
 # ---- SiliconFlow(Paddle)轻量熔断:连续上游 5xx/429 后短暂暂停,避免硬刚 ----
 OCR_SILICONFLOW_PAUSE_SEC = int(os.environ.get("OCR_SILICONFLOW_PAUSE_SEC", "120"))
+OCR_SILICONFLOW_BREAKER_THRESHOLD = int(os.environ.get("OCR_SILICONFLOW_BREAKER_THRESHOLD", "3"))
+OCR_SILICONFLOW_BREAKER_WINDOW_SEC = int(os.environ.get("OCR_SILICONFLOW_BREAKER_WINDOW_SEC", "30"))
+
+
+def _read_siliconflow_breaker_state():
+    try:
+        data = json.loads(_SILICONFLOW_BREAKER_STATE_FILE.read_text(encoding="utf-8-sig"))
+        return int(data.get("count") or 0), float(data.get("lastErrorTs") or 0), data.get("reason")
+    except Exception:
+        return 0, 0.0, None
+
+
+def _write_siliconflow_breaker_state(count, last_error_ts, reason):
+    tmp = _SILICONFLOW_BREAKER_STATE_FILE.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps({
+            "count": int(count or 0),
+            "lastErrorTs": float(last_error_ts or 0),
+            "lastErrorIso": datetime.datetime.fromtimestamp(last_error_ts).isoformat() if last_error_ts else None,
+            "reason": str(reason) if reason else None,
+        }, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(_SILICONFLOW_BREAKER_STATE_FILE)
+    except Exception:
+        pass
+
+
+def _reset_siliconflow_breaker():
+    try:
+        if _SILICONFLOW_BREAKER_STATE_FILE.exists():
+            _SILICONFLOW_BREAKER_STATE_FILE.unlink()
+    except Exception:
+        pass
+
+
+def _register_siliconflow_breaker_error(reason):
+    now = _time.time()
+    with _provider_state_lock:
+        count, last_error_ts, _ = _read_siliconflow_breaker_state()
+        if (now - last_error_ts) > OCR_SILICONFLOW_BREAKER_WINDOW_SEC:
+            count = 0
+        count += 1
+        _write_siliconflow_breaker_state(count, now, reason)
+        should_pause = count >= max(1, OCR_SILICONFLOW_BREAKER_THRESHOLD)
+        if should_pause:
+            _reset_siliconflow_breaker()
+    if should_pause:
+        _pause_siliconflow(reason)
+        return True, count
+    return False, count
 
 
 def _read_siliconflow_pause_state():
@@ -940,6 +1046,29 @@ def _should_split_long_image(width, height, ctx):
     )
 
 
+def _is_long_job_batch_item(image_path_or_base64, ctx):
+    if not OCR_LONG_SPLIT_ENABLED or (ctx or {}).get("long_split_segment"):
+        return False
+    try:
+        b64_data = _resolve_b64(image_path_or_base64)
+        _size_bytes, width, height = _image_meta(b64_data)
+        return _should_split_long_image(width, height, ctx or {})
+    except Exception:
+        return False
+
+
+def _run_with_long_job_slot(fn, msg_tag, task_tid):
+    started = _time.perf_counter()
+    _long_image_job_semaphore.acquire()
+    waited_ms = int((_time.perf_counter() - started) * 1000)
+    try:
+        if waited_ms >= 500:
+            _ocr_log(f"{msg_tag} long image job waited {waited_ms}ms for slot", task_tid=task_tid)
+        return fn()
+    finally:
+        _long_image_job_semaphore.release()
+
+
 def _encode_long_segment_b64(image, box, scale):
     try:
         import cv2
@@ -1004,27 +1133,445 @@ def _iter_long_image_segments(b64_data):
 
 def _merge_segment_texts(parts):
     merged = []
-    seen = set()
     for part in parts:
         text = _clean_ocr_text(part)
         if not text or text == NO_TEXT:
             continue
-        lines = []
-        for line in text.splitlines():
+        if merged:
+            prev_text, text = _dedupe_adjacent_segment_boundary(merged[-1], text)
+            merged[-1] = prev_text
+        if text:
+            merged.append(text)
+    return _collapse_merged_segment_duplicates(merged)
+
+
+def _looks_like_open_boundary(text, from_tail=True):
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    if not lines:
+        return False
+    sample = lines[-1] if from_tail else lines[0]
+    if len(_normalize_boundary_compare_text(sample)) < 10:
+        return False
+    return not sample.endswith(("。", "！", "？", ".", "!", "?", "”", '"', "’", "'", "：", ":"))
+
+
+def _normalize_boundary_compare_text(text):
+    value = unicodedata.normalize("NFKC", (text or "").strip()).lower()
+    value = re.sub(r"[\s\u3000]+", "", value)
+    value = value.replace("“", '"').replace("”", '"').replace("‘", "'").replace("’", "'")
+    value = value.replace("，", ",").replace("。", ".").replace("：", ":").replace("；", ";")
+    value = value.replace("！", "!").replace("？", "?").replace("（", "(").replace("）", ")")
+    return value
+
+
+def _boundary_similarity(left, right):
+    left_norm = _normalize_boundary_compare_text(left)
+    right_norm = _normalize_boundary_compare_text(right)
+    if not left_norm or not right_norm:
+        return 0.0
+    if left_norm == right_norm:
+        return 1.0
+    shorter, longer = (left_norm, right_norm) if len(left_norm) <= len(right_norm) else (right_norm, left_norm)
+    contains_ratio = (len(shorter) / len(longer)) if shorter and shorter in longer else 0.0
+    ratio = difflib.SequenceMatcher(None, left_norm, right_norm).ratio()
+    overlap_ratio = 0.0
+    max_overlap = min(len(left_norm), len(right_norm), 160)
+    min_overlap = min(max_overlap, 24)
+    for size in range(max_overlap, 0, -8):
+        if size < min_overlap and max_overlap >= 24:
+            break
+        overlap_ratio = max(
+            overlap_ratio,
+            difflib.SequenceMatcher(None, left_norm[-size:], right_norm[:size]).ratio(),
+        )
+        if overlap_ratio >= 0.96:
+            break
+    return max(ratio, contains_ratio, overlap_ratio)
+
+
+def _boundary_text_quality(text):
+    norm = _normalize_boundary_compare_text(text)
+    if not norm:
+        return 0
+    bonus = 0
+    stripped = (text or "").rstrip()
+    if stripped.endswith(("。", "！", "？", ".", "!", "?", "”", '"', "’", "'")):
+        bonus += 12
+    if stripped.startswith(("-", "•", "1.", "2.", "3.")):
+        bonus += 4
+    return len(norm) + bonus
+
+
+def _find_boundary_overlap(prev_lines, next_lines):
+    best = None
+    max_prev = min(4, len(prev_lines))
+    max_next = min(4, len(next_lines))
+    for prev_count in range(1, max_prev + 1):
+        prev_group = "\n".join(prev_lines[-prev_count:]).strip()
+        prev_norm = _normalize_boundary_compare_text(prev_group)
+        if len(prev_norm) < 4:
+            continue
+        for next_count in range(1, max_next + 1):
+            next_group = "\n".join(next_lines[:next_count]).strip()
+            next_norm = _normalize_boundary_compare_text(next_group)
+            min_len = min(len(prev_norm), len(next_norm))
+            max_len = max(len(prev_norm), len(next_norm))
+            if min_len < 4:
+                continue
+            similarity = _boundary_similarity(prev_group, next_group)
+            strong_exact = similarity >= 0.97 and min_len >= 4
+            strong_fuzzy = similarity >= 0.90 and min_len >= 18
+            fragment_full = similarity >= 0.78 and min_len >= 30 and (max_len - min_len) >= 10
+            if not (strong_exact or strong_fuzzy or fragment_full):
+                continue
+            candidate = {
+                "prev_count": prev_count,
+                "next_count": next_count,
+                "similarity": similarity,
+                "min_len": min_len,
+                "score": (similarity * 1000) + min_len,
+                "prev_text": prev_group,
+                "next_text": next_group,
+            }
+            if best is None or candidate["score"] > best["score"]:
+                best = candidate
+    return best
+
+
+def _dedupe_adjacent_segment_boundary(prev_text, next_text):
+    prev_clean = (prev_text or "").strip()
+    next_clean = (next_text or "").strip()
+    if not prev_clean or not next_clean:
+        return prev_clean, next_clean
+    prev_lines = [line.rstrip() for line in prev_clean.splitlines() if line.strip()]
+    next_lines = [line.rstrip() for line in next_clean.splitlines() if line.strip()]
+    if not prev_lines or not next_lines:
+        return prev_clean, next_clean
+
+    overlap = _find_boundary_overlap(prev_lines, next_lines)
+    if not overlap:
+        return prev_clean, next_clean
+
+    prev_quality = _boundary_text_quality(overlap["prev_text"])
+    next_quality = _boundary_text_quality(overlap["next_text"])
+    trim_prev = next_quality >= (prev_quality + 8)
+    if trim_prev:
+        prev_lines = prev_lines[:-overlap["prev_count"]]
+    else:
+        next_lines = next_lines[overlap["next_count"]:]
+
+    return "\n".join(prev_lines).strip(), "\n".join(next_lines).strip()
+
+
+def _combine_boxes(first_box, second_box):
+    return (
+        min(first_box[0], second_box[0]),
+        min(first_box[1], second_box[1]),
+        max(first_box[2], second_box[2]),
+        max(first_box[3], second_box[3]),
+    )
+
+
+def _should_attempt_boundary_rescue(overlap, prev_text, next_text):
+    if not overlap:
+        return False
+    if overlap["similarity"] >= 0.97 and overlap["min_len"] <= 24:
+        return False
+    if overlap["similarity"] < 0.90:
+        return True
+    if _looks_like_open_boundary(prev_text, from_tail=True):
+        return True
+    if _looks_like_open_boundary(next_text, from_tail=False):
+        return True
+    prev_quality = _boundary_text_quality(overlap["prev_text"])
+    next_quality = _boundary_text_quality(overlap["next_text"])
+    return abs(prev_quality - next_quality) >= 10
+
+
+def _build_boundary_rescue_box(prev_box, next_box):
+    prev_w = max(1, prev_box[2] - prev_box[0])
+    prev_h = max(1, prev_box[3] - prev_box[1])
+    next_w = max(1, next_box[2] - next_box[0])
+    next_h = max(1, next_box[3] - next_box[1])
+    vertical = max(prev_h, next_h) >= max(prev_w, next_w)
+    pad = max(80, OCR_LONG_SPLIT_BOUNDARY_RESCUE_PAD)
+    if vertical:
+        return (
+            min(prev_box[0], next_box[0]),
+            max(min(prev_box[1], next_box[1]), next_box[1] - pad),
+            max(prev_box[2], next_box[2]),
+            min(max(prev_box[3], next_box[3]), prev_box[3] + pad),
+        )
+    return (
+        max(min(prev_box[0], next_box[0]), next_box[0] - pad),
+        min(prev_box[1], next_box[1]),
+        min(max(prev_box[2], next_box[2]), prev_box[2] + pad),
+        max(prev_box[3], next_box[3]),
+    )
+
+
+def _ocr_long_boundary_rescue_text(image, prev_box, next_box, pair_index, message_id, task_tid, ctx, base_event, image_key):
+    rescue_box = _build_boundary_rescue_box(prev_box, next_box)
+    if rescue_box[2] <= rescue_box[0] or rescue_box[3] <= rescue_box[1]:
+        return ""
+    _ocr_event(base_event(stage="preprocess", provider="long_split", status="boundary_rescue_start",
+                          segment_index=f"boundary{pair_index}", segment_box=list(rescue_box)))
+    try:
+        parts = _ocr_long_segment_with_retry(
+            image,
+            rescue_box,
+            f"boundary{pair_index}",
+            message_id,
+            task_tid,
+            ctx,
+            base_event,
+            image_key,
+            depth=0,
+        )
+    except _LongSplitRetryLater:
+        return ""
+    rescued = _merge_segment_texts(parts)
+    if rescued:
+        _ocr_event(base_event(stage="preprocess", provider="long_split", status="boundary_rescue_success",
+                              segment_index=f"boundary{pair_index}", segment_box=list(rescue_box),
+                              output_len=len(rescued), text_preview=rescued[:160]))
+    return rescued
+
+
+def _merge_adjacent_segment_pair(prev_text, next_text, prev_box, next_box, image, pair_index,
+                                 message_id, task_tid, ctx, base_event, image_key):
+    prev_clean = (prev_text or "").strip()
+    next_clean = (next_text or "").strip()
+    if not prev_clean or not next_clean:
+        return None
+    prev_lines = [line.rstrip() for line in prev_clean.splitlines() if line.strip()]
+    next_lines = [line.rstrip() for line in next_clean.splitlines() if line.strip()]
+    if not prev_lines or not next_lines:
+        return None
+    overlap = _find_boundary_overlap(prev_lines, next_lines)
+    if not overlap:
+        return None
+
+    prefix_prev = prev_lines[:-overlap["prev_count"]]
+    suffix_next = next_lines[overlap["next_count"]:]
+    prev_quality = _boundary_text_quality(overlap["prev_text"])
+    next_quality = _boundary_text_quality(overlap["next_text"])
+    boundary_text = ""
+    rescued = ""
+    if _should_attempt_boundary_rescue(overlap, prev_clean, next_clean):
+        rescued = _clean_ocr_text(_ocr_long_boundary_rescue_text(
+            image, prev_box, next_box, pair_index, message_id, task_tid, ctx, base_event, image_key
+        ) or "")
+    if rescued:
+        rescue_bridge = _merge_segment_texts([
+            overlap["prev_text"],
+            rescued,
+            overlap["next_text"],
+        ])
+        bridge_lines = [line.rstrip() for line in rescue_bridge.splitlines()]
+        combined_lines = list(prefix_prev)
+        combined_lines.extend(_prune_nearby_incomplete_lines(bridge_lines))
+        combined_lines.extend(line.rstrip() for line in suffix_next if line.strip())
+        combined = "\n".join(combined_lines).strip()
+        return {
+            "text": combined,
+            "box": _combine_boxes(prev_box, next_box),
+            "overlap": overlap,
+            "rescued": True,
+        }
+    rescued_quality = _boundary_text_quality(rescued)
+    if rescued and rescued_quality >= max(prev_quality, next_quality):
+        boundary_text = rescued
+    elif next_quality >= (prev_quality + 8):
+        boundary_text = overlap["next_text"].strip()
+    else:
+        boundary_text = overlap["prev_text"].strip()
+
+    combined_lines = list(prefix_prev)
+    if boundary_text:
+        combined_lines.extend(line.rstrip() for line in boundary_text.splitlines() if line.strip())
+    combined_lines.extend(line.rstrip() for line in suffix_next if line.strip())
+    combined = "\n".join(_prune_nearby_incomplete_lines(combined_lines)).strip()
+    return {
+        "text": combined,
+        "box": _combine_boxes(prev_box, next_box),
+        "overlap": overlap,
+        "rescued": bool(rescued and boundary_text == rescued),
+    }
+
+
+def _merge_long_segment_outputs(segment_outputs, image, message_id, task_tid, ctx, base_event, image_key):
+    if not segment_outputs:
+        return ""
+    merged_outputs = []
+    for output in segment_outputs:
+        text = (output.get("text") or "").strip()
+        if not text:
+            continue
+        current = {"text": text, "box": output["box"], "index": output.get("index")}
+        if not merged_outputs:
+            merged_outputs.append(current)
+            continue
+        pair = _merge_adjacent_segment_pair(
+            merged_outputs[-1]["text"],
+            current["text"],
+            merged_outputs[-1]["box"],
+            current["box"],
+            image,
+            len(merged_outputs),
+            message_id,
+            task_tid,
+            ctx,
+            base_event,
+            image_key,
+        )
+        if pair:
+            merged_outputs[-1] = {
+                "text": pair["text"],
+                "box": pair["box"],
+                "index": f"{merged_outputs[-1].get('index')}+{current.get('index')}",
+            }
+        else:
+            merged_outputs.append(current)
+    return _collapse_merged_segment_duplicates([item["text"] for item in merged_outputs])
+
+
+def _collapse_merged_segment_duplicates(parts):
+    staged_lines = []
+    for part in parts:
+        for line in part.splitlines():
             s = line.strip()
             if not s:
-                if lines and lines[-1] != "":
-                    lines.append("")
+                if staged_lines and staged_lines[-1] != "":
+                    staged_lines.append("")
                 continue
-            key = re.sub(r"\s+", "", s)
-            if len(key) >= 8 and key in seen:
-                continue
-            seen.add(key)
-            lines.append(line.rstrip())
-        cleaned = "\n".join(lines).strip()
-        if cleaned:
-            merged.append(cleaned)
+            staged_lines.append(line.rstrip())
+        if staged_lines and staged_lines[-1] != "":
+            staged_lines.append("")
+
+    merged = []
+    seen = set()
+    pruned_lines = _prune_nearby_incomplete_lines(staged_lines, lookahead=8)
+    pruned_lines = _prune_nearby_redundant_lines(pruned_lines, window=18)
+    lines = []
+    for line in pruned_lines:
+        s = line.strip()
+        if not s:
+            if lines and lines[-1] != "":
+                lines.append("")
+            continue
+        key = _normalize_boundary_compare_text(s)
+        if len(key) >= 8 and key in seen:
+            continue
+        seen.add(key)
+        lines.append(s)
+    cleaned = "\n".join(lines).strip()
+    if cleaned:
+        merged.append(cleaned)
     return "\n\n".join(merged).strip()
+
+
+def _prune_nearby_incomplete_lines(lines, lookahead=5):
+    kept = []
+    stripped_lines = [line.rstrip() for line in lines]
+    for idx, line in enumerate(stripped_lines):
+        text = line.strip()
+        if not text:
+            if kept and kept[-1] != "":
+                kept.append("")
+            continue
+        if text in ("星", "星环"):
+            continue
+        drop = False
+        current_norm = _normalize_boundary_compare_text(text)
+        if current_norm:
+            for probe in range(idx + 1, min(len(stripped_lines), idx + lookahead + 1)):
+                later = stripped_lines[probe].strip()
+                if not later:
+                    continue
+                later_norm = _normalize_boundary_compare_text(later)
+                if not later_norm:
+                    continue
+                similarity = _boundary_similarity(text, later)
+                if similarity < 0.72:
+                    continue
+                if _boundary_text_quality(later) < (_boundary_text_quality(text) + 8):
+                    continue
+                if not (_looks_like_open_boundary(text, from_tail=True)
+                        or len(later_norm) >= (len(current_norm) + 12)):
+                    continue
+                drop = True
+                break
+        if not drop:
+            kept.append(text)
+    return kept
+
+
+def _prune_nearby_redundant_lines(lines, window=12):
+    kept = []
+    stripped_lines = [line.rstrip() for line in lines]
+    for idx, line in enumerate(stripped_lines):
+        text = line.strip()
+        if not text:
+            if kept and kept[-1] != "":
+                kept.append("")
+            continue
+        current_norm = _normalize_boundary_compare_text(text)
+        if not current_norm:
+            continue
+        current_quality = _boundary_text_quality(text)
+        drop = False
+        start = max(0, idx - window)
+        end = min(len(stripped_lines), idx + window + 1)
+        for probe in range(start, end):
+            if probe == idx:
+                continue
+            other = stripped_lines[probe].strip()
+            if not other:
+                continue
+            other_norm = _normalize_boundary_compare_text(other)
+            if not other_norm:
+                continue
+            other_quality = _boundary_text_quality(other)
+            if current_norm == other_norm:
+                if probe < idx and other_quality >= current_quality:
+                    drop = True
+                    break
+                continue
+            if len(current_norm) >= 8 and current_norm in other_norm:
+                if (len(other_norm) - len(current_norm)) >= 8 and other_quality >= current_quality:
+                    drop = True
+                    break
+            similarity = _boundary_similarity(text, other)
+            if similarity >= 0.9 and other_quality >= current_quality:
+                if probe < idx or _looks_like_open_boundary(text, from_tail=True):
+                    drop = True
+                    break
+        if not drop:
+            kept.append(text)
+    return kept
+
+
+def _should_defer_long_split_segment(ctx, fallback_reason):
+    if not ctx.get("long_split_segment") or not fallback_reason:
+        return False
+    return (
+        fallback_reason.startswith("siliconflow_paused:")
+        or fallback_reason.startswith("timeout>")
+        or fallback_reason.startswith("error:")
+    )
+
+
+def _is_incomplete_long_split(total_segments, success_segments):
+    if total_segments <= 1:
+        return False
+    if success_segments <= 0:
+        return True
+    if total_segments >= 3 and success_segments == 1:
+        return True
+    if total_segments >= 4 and (success_segments * 2) < total_segments:
+        return True
+    return False
 
 
 def _split_box_for_truncated_retry(box, vertical):
@@ -1065,6 +1612,8 @@ def _ocr_long_segment_with_retry(image, box, idx_tag, message_id, task_tid, ctx,
                           segment_dimensions=f"{meta[0]}x{meta[1]}" if meta else None,
                           segment_size=meta[2] if meta else None))
     _, text = _ocr_one((seg_b64, seg_message_id), task_tid=task_tid, ctx=seg_ctx)
+    if text == _OCR_RETRY_LATER:
+        raise _LongSplitRetryLater(idx_tag)
     if text == _LONG_SPLIT_TRUNCATED:
         children = _split_box_for_truncated_retry(box, vertical)
         if depth >= OCR_LONG_SPLIT_MAX_DEPTH or not children:
@@ -1075,6 +1624,8 @@ def _ocr_long_segment_with_retry(image, box, idx_tag, message_id, task_tid, ctx,
             fallback_ctx["long_split_retry_truncate"] = False
             _, fallback_text = _ocr_one((seg_b64, f"{seg_message_id}#fallback"),
                                         task_tid=task_tid, ctx=fallback_ctx)
+            if fallback_text == _OCR_RETRY_LATER:
+                raise _LongSplitRetryLater(idx_tag)
             return [fallback_text] if fallback_text and fallback_text != NO_TEXT else []
         _ocr_event(base_event(stage="preprocess", provider="long_split", status="subsplit",
                               segment_index=idx_tag, segment_box=list(box),
@@ -1109,27 +1660,59 @@ def _ocr_long_image_segments(b64_data, message_id, task_tid, ctx, base_event, im
         f"seg_height={OCR_LONG_SPLIT_SEG_HEIGHT} overlap={OCR_LONG_SPLIT_OVERLAP}",
         task_tid=task_tid,
     )
-    parts = []
-    for idx, (seg_b64, box, meta) in enumerate(segments, 1):
-        parts.extend(_ocr_long_segment_with_retry(
-            image,
-            box,
-            f"seg{idx}",
-            message_id,
-            task_tid,
-            ctx,
-            base_event,
-            image_key,
-            depth=0,
-        ))
-    merged = _merge_segment_texts(parts)
+    segment_outputs = []
+    success_segments = 0
+    try:
+        for idx, (seg_b64, box, meta) in enumerate(segments, 1):
+            seg_parts = _ocr_long_segment_with_retry(
+                image,
+                box,
+                f"seg{idx}",
+                message_id,
+                task_tid,
+                ctx,
+                base_event,
+                image_key,
+                depth=0,
+            )
+            if seg_parts:
+                success_segments += 1
+                seg_text = _merge_segment_texts(seg_parts)
+                if seg_text:
+                    segment_outputs.append({
+                        "index": f"seg{idx}",
+                        "box": box,
+                        "text": seg_text,
+                    })
+    except _LongSplitRetryLater as exc:
+        ctx["long_split_deferred"] = True
+        _ocr_event(base_event(stage="preprocess", provider="long_split", status="deferred",
+                              segments=len(segments), success_segments=success_segments,
+                              fallback_reason=f"segment_retry_later:{exc.segment_index}"))
+        _ocr_log(f"[msg_id={message_id}] long image deferred for retry at {exc.segment_index} "
+                 f"success_segments={success_segments}/{len(segments)}",
+                 "WARN", task_tid)
+        return None
+    merged = _merge_long_segment_outputs(
+        segment_outputs, image, message_id, task_tid, ctx, base_event, image_key
+    )
     if not merged:
         _ocr_event(base_event(stage="preprocess", provider="long_split", status="no_text",
                               segments=len(segments), output_len=0))
         return None
+    if _is_incomplete_long_split(len(segments), success_segments):
+        ctx["long_split_incomplete"] = True
+        _ocr_event(base_event(stage="preprocess", provider="long_split", status="incomplete",
+                              segments=len(segments), success_segments=success_segments,
+                              output_len=len(merged), text_preview=merged[:200]))
+        _ocr_log(f"[msg_id={message_id}] long image incomplete success_segments="
+                 f"{success_segments}/{len(segments)} output_len={len(merged)}",
+                 "WARN", task_tid)
+        return None
     _cache_put(img_hash, merged, "long_split", "paddle-first")
     _ocr_event(base_event(stage="preprocess", provider="long_split", status="success",
-                          segments=len(segments), output_len=len(merged),
+                          segments=len(segments), success_segments=success_segments,
+                          output_len=len(merged),
                           text_preview=merged[:200]))
     return merged
 
@@ -1345,6 +1928,11 @@ def _should_skip_primary(size_bytes, w, h, ctx):
     return None
 
 
+def _is_tiny_aux_image(w, h):
+    long_side, short_side = max(w, h), min(w, h)
+    return short_side <= 48 and long_side <= 128 and (w * h) <= 5000
+
+
 def _resolve_b64(image_path_or_base64):
     if os.path.exists(image_path_or_base64):
         with open(image_path_or_base64, "rb") as f:
@@ -1374,6 +1962,25 @@ def _ocr_one(args, task_tid=None, ctx=None):
 
     img_hash = _image_sha256(b64_data)
     size_bytes, w, h = _image_meta(b64_data)
+    if _is_tiny_aux_image(w, h):
+        _ocr_event({
+            "channel_name": channel_name,
+            "channel_uuid": ctx.get("channel_uuid"),
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "image_key": image_key,
+            "image_size": size_bytes,
+            "dimensions": f"{w}x{h}",
+            "attempts": attempts,
+            "image_hash": img_hash[:16],
+            "task_tid": task_tid,
+            "stage": "primary",
+            "provider": "tiny_guard",
+            "status": "no_text",
+            "drop_reason": "tiny_aux_image",
+            "output_len": 0,
+        })
+        return (message_id, NO_TEXT)
 
     def base_event(**extra):
         ev = {"channel_name": channel_name, "channel_uuid": ctx.get("channel_uuid"),
@@ -1393,9 +2000,15 @@ def _ocr_one(args, task_tid=None, ctx=None):
 
     if _should_split_long_image(w, h, ctx):
         try:
-            merged = _ocr_long_image_segments(b64_data, message_id, task_tid, ctx, base_event, img_hash, w, h)
+            merged = _run_with_long_job_slot(
+                lambda: _ocr_long_image_segments(b64_data, message_id, task_tid, ctx, base_event, img_hash, w, h),
+                msg_tag,
+                task_tid,
+            )
             if merged:
                 return (message_id, merged)
+            if ctx.get("long_split_deferred") or ctx.get("long_split_incomplete"):
+                return (message_id, None)
         except Exception as exc:
             _ocr_event(base_event(stage="preprocess", provider="long_split", status="error",
                                   error_code=f"{type(exc).__name__}: {exc}"[:200]))
@@ -1412,10 +2025,10 @@ def _ocr_one(args, task_tid=None, ctx=None):
     if sf_available:
         sf_pause, sf_pr = _siliconflow_pause_remaining()
         if sf_pause > 0:
+            fallback_reason = f"siliconflow_paused:{sf_pause}s"
             _ocr_event(base_event(stage="primary", provider="siliconflow", status="paused",
-                                  fallback_reason=f"siliconflow_paused:{sf_pause}s",
+                                  fallback_reason=fallback_reason,
                                   **watermark_fields))
-            return (message_id, None)
         else:
             model = _get_siliconflow_ocr_model()
             b64_for_paddle = b64_data
@@ -1445,6 +2058,7 @@ def _ocr_one(args, task_tid=None, ctx=None):
                 cleaned = _clean_ocr_text(text)
                 verdict = _classify_ocr_text(cleaned)
                 truncated = finish_reason == "length"
+                _reset_siliconflow_breaker()
                 if verdict == "good" and not truncated:
                     _cache_put(img_hash, cleaned, "siliconflow", model)
                     _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
@@ -1512,6 +2126,7 @@ def _ocr_one(args, task_tid=None, ctx=None):
             except requests.exceptions.Timeout:
                 latency_ms = int((_time.perf_counter() - t0) * 1000)
                 fallback_reason = f"timeout>{OCR_PRIMARY_TIMEOUT_SEC}s"
+                _reset_siliconflow_breaker()
                 _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
                                       prompt_version=PROMPT_VERSION_SILICONFLOW, latency_ms=latency_ms,
                                       status="timeout", fallback_reason=fallback_reason, **wm_fields))
@@ -1526,7 +2141,13 @@ def _ocr_one(args, task_tid=None, ctx=None):
                 latency_ms = int((_time.perf_counter() - t0) * 1000)
                 fallback_reason = f"error:{type(exc).__name__}"
                 if _is_siliconflow_breaker_error(exc):
-                    _pause_siliconflow(str(exc))
+                    breaker_paused, breaker_count = _register_siliconflow_breaker_error(str(exc))
+                    if breaker_paused:
+                        _ocr_log(f"{msg_tag} siliconflow breaker pause armed streak={breaker_count} "
+                                 f"window={OCR_SILICONFLOW_BREAKER_WINDOW_SEC}s",
+                                 "WARN", task_tid)
+                else:
+                    _reset_siliconflow_breaker()
                 _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
                                       prompt_version=PROMPT_VERSION_SILICONFLOW, latency_ms=latency_ms,
                                       status="error", error_code=str(exc)[:200],
@@ -1556,6 +2177,8 @@ def _ocr_one(args, task_tid=None, ctx=None):
         _ocr_event(base_event(stage="fallback", provider="minimax", status="disabled",
                               fallback_reason=fallback_reason,
                               error_code="OCR_MINIMAX_FALLBACK_ENABLED=0"))
+        if _should_defer_long_split_segment(ctx, fallback_reason):
+            return (message_id, _OCR_RETRY_LATER)
         return (message_id, None)
     if not _has_minimax_key_source():
         _ocr_event(base_event(stage="fallback", provider="minimax", status="error",
@@ -1572,6 +2195,8 @@ def _ocr_one(args, task_tid=None, ctx=None):
                               fallback_reason=fallback_reason))
         _llm_log(f"{msg_tag} MiniMax quota pause active {pause_remaining}s: {pause_reason}",
                  "WARN", task_tid)
+        if ctx.get("long_split_segment"):
+            return (message_id, _OCR_RETRY_LATER)
         return (message_id, None)
 
     model = _get_minimax_ocr_model()
@@ -1604,6 +2229,8 @@ def _ocr_one(args, task_tid=None, ctx=None):
                               prompt_version=PROMPT_VERSION_MINIMAX, latency_ms=latency_ms,
                               status=status, error_code=str(exc)[:200], fallback_reason=fallback_reason))
         _llm_log(f"{msg_tag} MiniMax failed: {type(exc).__name__}: {exc}", "ERROR", task_tid)
+        if ctx.get("long_split_segment") and status in ("quota_error", "net_pause"):
+            return (message_id, _OCR_RETRY_LATER)
         return (message_id, None)
 
     latency_ms = int((_time.perf_counter() - t0) * 1000)
@@ -1655,6 +2282,7 @@ def ocr_batch(items, max_workers=None, task_tid=None, contexts=None):
     if not items:
         return []
 
+    _load_runtime_tunables()
     workers = max_workers or OCR_MAX_WORKERS
     results = [None] * len(items)
     successes = 0
@@ -1662,28 +2290,68 @@ def ocr_batch(items, max_workers=None, task_tid=None, contexts=None):
     if contexts is None:
         contexts = [None] * len(items)
 
-    _llm_log(f"[BATCH] start total={len(items)} workers={workers}", "BATCH", task_tid)
+    normal_queue = deque()
+    long_queue = deque()
+    for idx, (img_b64, _msg_id) in enumerate(items):
+        ctx = contexts[idx] or {}
+        if _is_long_job_batch_item(img_b64, ctx):
+            long_queue.append(idx)
+        else:
+            normal_queue.append(idx)
+
+    long_limit = _long_image_job_limit
+    _llm_log(
+        f"[BATCH] start total={len(items)} workers={workers} normal={len(normal_queue)} "
+        f"long={len(long_queue)} long_workers={long_limit}",
+        "BATCH",
+        task_tid,
+    )
     batch_start = _time.perf_counter()
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = {
-            executor.submit(_ocr_one, (img_b64, msg_id), task_tid, contexts[idx]): idx
-            for idx, (img_b64, msg_id) in enumerate(items)
-        }
+        futures = {}
+        inflight_long = 0
 
-        for future in concurrent.futures.as_completed(futures):
-            idx = futures[future]
-            try:
-                _, text = future.result()
-                results[idx] = text
-                if text is not None:
-                    successes += 1
-                else:
+        def submit_one(idx, is_long):
+            nonlocal inflight_long
+            img_b64, msg_id = items[idx]
+            future = executor.submit(_ocr_one, (img_b64, msg_id), task_tid, contexts[idx])
+            futures[future] = (idx, is_long)
+            if is_long:
+                inflight_long += 1
+
+        def refill_futures():
+            while len(futures) < workers:
+                if normal_queue:
+                    submit_one(normal_queue.popleft(), False)
+                    continue
+                if long_queue and inflight_long < long_limit:
+                    submit_one(long_queue.popleft(), True)
+                    continue
+                break
+
+        refill_futures()
+        while futures:
+            done, _pending = concurrent.futures.wait(
+                tuple(futures.keys()),
+                return_when=concurrent.futures.FIRST_COMPLETED,
+            )
+            for future in done:
+                idx, is_long = futures.pop(future)
+                if is_long:
+                    inflight_long = max(0, inflight_long - 1)
+                try:
+                    _, text = future.result()
+                    results[idx] = text
+                    if text is not None:
+                        successes += 1
+                    else:
+                        errors += 1
+                except Exception as exc:
+                    _ocr_log(f"[BATCH] item idx={idx} exception: {exc}", "ERROR", task_tid)
+                    results[idx] = None
                     errors += 1
-            except Exception as exc:
-                _ocr_log(f"[BATCH] item idx={idx} exception: {exc}", "ERROR", task_tid)
-                results[idx] = None
-                errors += 1
+            refill_futures()
 
     elapsed_ms = int((_time.perf_counter() - batch_start) * 1000)
     total_llm = _get_llm_count_today()

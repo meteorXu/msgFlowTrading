@@ -4,6 +4,7 @@
 import base64
 import concurrent.futures
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -18,8 +19,10 @@ COMPRESS_THRESHOLD_KB = 500
 JPEG_QUALITY_TEXT = 80
 JPEG_QUALITY_OTHER = 65
 DOWNLOAD_WORKERS = 6
-LONG_IMAGE_SPLIT_ASPECT = 6.0
-LONG_IMAGE_SPLIT_MIN_LONG = 3000
+LONG_IMAGE_SPLIT_ASPECT = float(os.environ.get("OCR_LONG_SPLIT_ASPECT", "6"))
+LONG_IMAGE_SPLIT_MIN_LONG = int(os.environ.get("OCR_LONG_SPLIT_MIN_LONG", "3000"))
+LONG_IMAGE_PRESERVE_ASPECT = float(os.environ.get("OCR_LONG_PRESERVE_ASPECT", "4"))
+LONG_IMAGE_PRESERVE_MIN_LONG = int(os.environ.get("OCR_LONG_PRESERVE_MIN_LONG", "1800"))
 LEGACY_IMAGE_PLACEHOLDER = "[图片]"
 
 
@@ -124,6 +127,8 @@ def _should_preserve_for_long_split(img_path):
         raw = Path(img_path).read_bytes()
         w, h = image_dims_from_bytes(raw)
         if is_extreme_long_image(w, h, aspect=LONG_IMAGE_SPLIT_ASPECT, min_long=LONG_IMAGE_SPLIT_MIN_LONG):
+            return True, w, h
+        if is_extreme_long_image(w, h, aspect=LONG_IMAGE_PRESERVE_ASPECT, min_long=LONG_IMAGE_PRESERVE_MIN_LONG):
             return True, w, h
         return False, w, h
     except Exception:
