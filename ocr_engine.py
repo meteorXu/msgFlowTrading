@@ -1,19 +1,4 @@
-"""
-ocr_engine.py - 图片 OCR 引擎(双路由 + 兜底 + 熔断 + 缓存 + 结构化日志)
-
-路由策略:
-- 主路:SiliconFlow PaddleOCR-VL-1.5,90s 业务超时 + 质量门控。
-- 兜底:仅 Paddle 已尝试但不可用时走 MiniMax-M3,包括 90s 超时、空/None 结果、结果截断或接口异常。
-- Paddle 重复循环幻觉(LOOP)只拒绝本次结果,不入库、不缓存、不自动转 MiniMax。
-
-可靠性:
-- MiniMax 额度熔断:命中 2056/1033 后全局暂停,按 reset 时间/5h 窗口/日切恢复。
-- SiliconFlow 轻量熔断:连续 5xx/429 后短暂暂停。
-- 内容哈希缓存:同图(image_key 变了也认内容)不重复 OCR。
-- 每次尝试写结构化事件日志 logs/ocr_events_YYYY-MM-DD.jsonl,便于排查与回放。
-
-缺 SiliconFlow key 时不自动绕过主路,需先修复 Paddle 配置。
-"""
+"""ocr_engine.py - ?? OCR ???SiliconFlow Paddle ?? + ?? + ?? + ???????"""
 
 import base64
 import concurrent.futures
@@ -47,11 +32,17 @@ from ocr_quality import (
     classify_ocr_text as _classify_ocr_text,
     collapse_repeated_lines as _collapse_repeated_lines,
 )
+from state_store import atomic_write_json, read_json, remove_if_exists, safe_state_key
 
 try:
     import wm_remove as _wm  # OpenCV 去红水印(仅小聊天图;缺 cv2 时下方自动降级)
 except Exception:
     _wm = None
+
+try:
+    import wm_text_locate as _wm_locate  # 本地 RapidOCR 精准水印定位
+except Exception:
+    _wm_locate = None
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.stderr.reconfigure(encoding="utf-8", errors="replace")
@@ -63,94 +54,120 @@ OCR_MAX_WORKERS = int(os.environ.get("OCR_MAX_WORKERS", "6"))
 OCR_TIMEOUT_SEC = int(os.environ.get("OCR_TIMEOUT_SEC", "90"))
 # 主路(Paddle)业务超时:超过即放弃,转兜底。是"业务阈值"而非"模型判死线"。
 OCR_PRIMARY_TIMEOUT_SEC = int(os.environ.get("OCR_PRIMARY_TIMEOUT_SEC", "90"))
-OCR_MINIMAX_FALLBACK_ENABLED = os.environ.get(
-    "OCR_MINIMAX_FALLBACK_ENABLED", "0"
-) not in ("0", "false", "False", "")
-DEFAULT_MINIMAX_OCR_MODEL = "MiniMax-M3"
 DEFAULT_SILICONFLOW_OCR_MODEL = "PaddlePaddle/PaddleOCR-VL-1.5"
 SILICONFLOW_URL = os.environ.get("SILICONFLOW_URL", "https://api.siliconflow.cn/v1/chat/completions")
 SILICONFLOW_OCR_MODEL = os.environ.get("SILICONFLOW_OCR_MODEL", DEFAULT_SILICONFLOW_OCR_MODEL)
+DEFAULT_AISTUDIO_OCR_MODEL = "PaddleOCR-VL-1.6"
+AISTUDIO_OCR_JOB_URL = os.environ.get("AISTUDIO_OCR_JOB_URL", "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs")
+AISTUDIO_OCR_MODEL = os.environ.get("AISTUDIO_OCR_MODEL", DEFAULT_AISTUDIO_OCR_MODEL)
+AISTUDIO_OCR_DAILY_PAGE_LIMIT = int(os.environ.get("AISTUDIO_OCR_DAILY_PAGE_LIMIT", "20000"))
+AISTUDIO_OCR_POLL_SEC = float(os.environ.get("AISTUDIO_OCR_POLL_SEC", "2"))
 
-# 独立并发上限(优化点:Paddle / MiniMax 各自限流)
+# 独立并发上限
 OCR_PADDLE_MAX_WORKERS = int(os.environ.get("OCR_PADDLE_MAX_WORKERS", "6"))
-OCR_MINIMAX_MAX_WORKERS = int(os.environ.get("OCR_MINIMAX_MAX_WORKERS", "4"))
 _paddle_semaphore = threading.Semaphore(OCR_PADDLE_MAX_WORKERS)
-_minimax_semaphore = threading.Semaphore(OCR_MINIMAX_MAX_WORKERS)
 
 # SiliconFlow 客户端限流(RPM + TPM)。官方上限:RPM≤1000、TPM≤80000。
-# 因为 worker 的全局 OCR 租约(__ocr_global_minimax__)保证任意时刻只有一个进程在跑 OCR,
+# 因为 worker 的全局 OCR 租约保证任意时刻只有一个进程在跑 OCR,
 # 所以"进程内"滑动窗口即可约束"全局"速率。留 10%+ 余量,撞限前主动等待,把 429 熔断降为兜底。
 OCR_SF_RPM_LIMIT = int(os.environ.get("OCR_SF_RPM_LIMIT", "800"))
 OCR_SF_TPM_LIMIT = int(os.environ.get("OCR_SF_TPM_LIMIT", "64000"))
-OCR_SF_TOKEN_RESERVE = int(os.environ.get("OCR_SF_TOKEN_RESERVE", "2500"))  # 调用前预占,响应后按实际 usage 校正
-OCR_SF_RATE_MAX_WAIT = int(os.environ.get("OCR_SF_RATE_MAX_WAIT", "20"))    # 等待上限,超过则放行(交给 429 熔断兜底)
+OCR_SF_TOKEN_RESERVE = int(os.environ.get("OCR_SF_TOKEN_RESERVE", "2500"))  # 璋冪敤鍓嶉鍗?鍝嶅簲鍚庢寜瀹為檯 usage 鏍℃
+OCR_SF_RATE_MAX_WAIT = int(os.environ.get("OCR_SF_RATE_MAX_WAIT", "20"))    # 绛夊緟涓婇檺,瓒呰繃鍒欐斁琛?浜ょ粰 429 鐔旀柇鍏滃簳)
 
 
-_SF_RATE_FILE = STATE_DIR / "sf_rate_window.json"
-_SF_RATE_LOCK_FILE = STATE_DIR / "sf_rate_window.lock"
 _SF_LOCK_STALE_SEC = 5
 
 
+def _normalize_sf_account_id(raw):
+    value = re.sub(r"[^a-zA-Z0-9_.-]+", "-", str(raw or "default")).strip("-._")
+    return value or "default"
+
+
 class _SlidingRateLimiter:
-    """跨进程 60s 滑动窗口,同时约束请求数(RPM)与 token 数(TPM)。
+    """Per-account 60s sliding window over RPM and TPM."""
 
-    放开全局 OCR 租约后,多个 worker 子进程会并行 OCR,所以限流状态必须持久化到文件
-    (而非进程内),才能"统一控速"。用一个 lock 文件做读改写互斥;fail-open:抢不到锁
-    或文件异常时直接放行,绝不卡住流水线(过冲由 429 熔断兜底)。
-    """
-
-    def __init__(self):
-        self._lock = threading.Lock()   # 进程内线程间的轻量互斥(减少文件锁争用)
+    def __init__(self, account_id="default", rpm_limit=None, tpm_limit=None, max_wait=None):
+        self.account_id = _normalize_sf_account_id(account_id)
+        self.rpm_limit = int(rpm_limit or OCR_SF_RPM_LIMIT)
+        self.tpm_limit = int(tpm_limit or OCR_SF_TPM_LIMIT)
+        self.max_wait = int(max_wait or OCR_SF_RATE_MAX_WAIT)
+        self.rate_file = STATE_DIR / f"sf_rate_window.{self.account_id}.json"
+        self.lock_file = STATE_DIR / f"sf_rate_window.{self.account_id}.lock"
+        self._lock = threading.Lock()
         self._counter = 0
 
     def _next_rid(self):
         with self._lock:
             self._counter += 1
-            return f"{os.getpid()}-{threading.get_ident()}-{self._counter}"
+            return f"{self.account_id}:{os.getpid()}-{threading.get_ident()}-{self._counter}"
 
-    def _flock(self):
+    def _flock(self, timeout_sec=3):
         start = _time.time()
-        while _time.time() - start < 3:
+        while _time.time() - start < timeout_sec:
             try:
-                fd = os.open(str(_SF_RATE_LOCK_FILE), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                fd = os.open(str(self.lock_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
                 os.close(fd)
                 return True
             except FileExistsError:
                 try:
-                    if _time.time() - os.path.getmtime(_SF_RATE_LOCK_FILE) > _SF_LOCK_STALE_SEC:
-                        os.unlink(_SF_RATE_LOCK_FILE)
+                    if _time.time() - os.path.getmtime(self.lock_file) > _SF_LOCK_STALE_SEC:
+                        os.unlink(self.lock_file)
                         continue
                 except OSError:
                     pass
                 _time.sleep(0.01)
             except PermissionError:
-                # Windows 特有:多进程抢锁时文件处于"pending delete"等状态,
-                # O_CREAT|O_EXCL 可能抛 PermissionError 而非 FileExistsError。当作锁忙重试,绝不冒泡。
                 _time.sleep(0.01)
             except OSError:
-                # 其它文件系统瞬时错误,同样当锁忙重试,不阻断 OCR(限流 fail-open)
                 _time.sleep(0.01)
         return False
 
     def _funlock(self):
         try:
-            os.unlink(_SF_RATE_LOCK_FILE)
+            os.unlink(self.lock_file)
         except OSError:
             pass
 
     def _read(self, now):
         try:
-            return [e for e in json.loads(_SF_RATE_FILE.read_text(encoding="utf-8")) if now - e[0] <= 60]
+            return [e for e in json.loads(self.rate_file.read_text(encoding="utf-8")) if now - e[0] <= 60]
         except Exception:
             return []
 
     def _write(self, window):
-        tmp = _SF_RATE_FILE.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp = self.rate_file.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
         try:
             tmp.write_text(json.dumps(window), encoding="utf-8")
-            tmp.replace(_SF_RATE_FILE)
+            tmp.replace(self.rate_file)
         except Exception:
             pass
+
+    def _estimate_wait(self, window, reserve, now):
+        if not window:
+            return 0.0
+        ordered = sorted(window, key=lambda entry: entry[0])
+        prefix_tokens = [0]
+        for entry in ordered:
+            prefix_tokens.append(prefix_tokens[-1] + int(entry[1] or 0))
+        total = len(ordered)
+        for drop_count in range(0, total + 1):
+            remaining_reqs = total - drop_count
+            remaining_tokens = prefix_tokens[-1] - prefix_tokens[drop_count]
+            if remaining_reqs < self.rpm_limit and remaining_tokens + reserve <= self.tpm_limit:
+                if drop_count == 0:
+                    return 0.0
+                return max(0.0, ordered[drop_count - 1][0] + 60.0 - now)
+        return max(0.0, ordered[-1][0] + 60.0 - now)
+
+    def peek_wait(self, reserve):
+        if not self._flock(timeout_sec=0.2):
+            return 0.0
+        try:
+            now = _time.time()
+            return self._estimate_wait(self._read(now), reserve, now)
+        finally:
+            self._funlock()
 
     def acquire(self, reserve):
         rid = self._next_rid()
@@ -160,17 +177,15 @@ class _SlidingRateLimiter:
                 try:
                     now = _time.time()
                     window = self._read(now)
-                    reqs = len(window)
-                    toks = sum(e[1] for e in window)
-                    if (reqs < OCR_SF_RPM_LIMIT and toks + reserve <= OCR_SF_TPM_LIMIT) \
-                            or (now - start) >= OCR_SF_RATE_MAX_WAIT:
+                    wait_sec = self._estimate_wait(window, reserve, now)
+                    if wait_sec <= 0 or (now - start) >= self.max_wait:
                         window.append([now, reserve, rid])
                         self._write(window)
                         return rid, now - start
                 finally:
                     self._funlock()
-            elif (_time.time() - start) >= OCR_SF_RATE_MAX_WAIT:
-                return rid, _time.time() - start  # fail-open
+            elif (_time.time() - start) >= self.max_wait:
+                return rid, _time.time() - start
             _time.sleep(0.15)
 
     def reconcile(self, rid, actual_tokens):
@@ -188,7 +203,53 @@ class _SlidingRateLimiter:
             self._funlock()
 
 
-_sf_rate_limiter = _SlidingRateLimiter()
+class _SiliconFlowAccountPool:
+    def __init__(self, accounts):
+        self._accounts = [dict(acc) for acc in accounts]
+        self._lock = threading.Lock()
+        for acc in self._accounts:
+            acc.setdefault("inflight", 0)
+            acc.setdefault("dispatch_count", 0)
+
+    @property
+    def accounts(self):
+        return list(self._accounts)
+
+    def acquire_account(self, reserve_tokens):
+        with self._lock:
+            best = None
+            best_score = None
+            paused = []
+            for acc in self._accounts:
+                pause_remaining, pause_reason = _siliconflow_pause_remaining(acc["id"])
+                if pause_remaining > 0:
+                    paused.append((pause_remaining, pause_reason, acc))
+                    continue
+                wait_sec = acc["rate_limiter"].peek_wait(reserve_tokens)
+                score = (round(wait_sec, 3), int(acc["inflight"]), int(acc["dispatch_count"]), acc["id"])
+                if best_score is None or score < best_score:
+                    best = acc
+                    best_score = score
+            if best is None:
+                if paused:
+                    paused.sort(key=lambda item: (item[0], item[2]["id"]))
+                    pause_remaining, pause_reason, _acc = paused[0]
+                    return None, pause_remaining, pause_reason
+                return None, 0, "no_account"
+            best["inflight"] += 1
+            best["dispatch_count"] += 1
+            return dict(best), 0, None
+
+    def release_account(self, account_id):
+        account_id = _normalize_sf_account_id(account_id)
+        with self._lock:
+            for acc in self._accounts:
+                if acc["id"] == account_id:
+                    acc["inflight"] = max(0, int(acc.get("inflight", 0)) - 1)
+                    return
+
+
+_sf_rate_limiter = _SlidingRateLimiter("default")
 
 # Legacy thresholds kept for env compatibility. The current OCR route no longer pre-skips Paddle.
 # 注意:worker 在下载阶段已把 >500KB 的图压到 ≤2048px,所以引擎拿到的图很少是绝对大图;
@@ -197,8 +258,8 @@ OCR_PRIMARY_SKIP_BYTES = int(os.environ.get("OCR_PRIMARY_SKIP_BYTES", str(1024 *
 OCR_PRIMARY_SKIP_DIM = int(os.environ.get("OCR_PRIMARY_SKIP_DIM", "2400"))                  # 长边 >2400px(抓未压缩大图)
 OCR_PRIMARY_SKIP_ASPECT = float(os.environ.get("OCR_PRIMARY_SKIP_ASPECT", "3.5"))           # 长宽比 ≥3.5 = 长图
 OCR_PRIMARY_SKIP_ASPECT_MIN_LONG = int(os.environ.get("OCR_PRIMARY_SKIP_ASPECT_MIN_LONG", "1800"))  # 且长边 ≥1800px
-# 慢 channel 名单(channel_uuid 或 channel_name,逗号分隔):这些频道**只跳过长图**走 MiniMax,
-# 小图仍走 Paddle(避免把整频道的小图也推给 MiniMax)。
+# 慢 channel 名单(channel_uuid 或 channel_name,逗号分隔):这些频道只跳过长图主路,
+# 小图仍走 Paddle。
 OCR_LONG_SPLIT_ENABLED = os.environ.get("OCR_LONG_SPLIT_ENABLED", "1") not in ("0", "false", "False", "")
 OCR_LONG_SPLIT_ASPECT = float(os.environ.get("OCR_LONG_SPLIT_ASPECT", "6"))
 OCR_LONG_SPLIT_MIN_LONG = int(os.environ.get("OCR_LONG_SPLIT_MIN_LONG", "3000"))
@@ -234,14 +295,13 @@ OCR_SLOW_CHANNEL_MAX_LONG = int(os.environ.get("OCR_SLOW_CHANNEL_MAX_LONG", "900
 # 必须用原生短指令。实测 "Free OCR." 可消除循环并显著提速。
 SILICONFLOW_OCR_PROMPT = os.environ.get("SILICONFLOW_OCR_PROMPT", "Free OCR.")
 PROMPT_VERSION_SILICONFLOW = "sf-freeocr-v1"
-PROMPT_VERSION_MINIMAX = "mm-verbose-v1"
 
 # 终态"无文字"哨兵:区别于 None(瞬时失败需重试)。worker 见到它=该图确实无字,
-# 从队列移除、不再重试、不入正文,避免无字图无限消耗 MiniMax 额度。
+# 从队列移除、不再重试、不入正文。
 NO_TEXT = "\x00__OCR_NO_TEXT__\x00"
 _LONG_SPLIT_TRUNCATED = "\x00__OCR_LONG_SPLIT_TRUNCATED__\x00"
 _OCR_RETRY_LATER = "\x00__OCR_RETRY_LATER__\x00"
-# Paddle 返回空时是否再让 MiniMax 给二次意见(默认 是:防 Paddle 误判,且只调一次后即终态)
+# Paddle 返回空时是否直接视为终态无字
 OCR_PRIMARY_EMPTY_FALLBACK = os.environ.get("OCR_PRIMARY_EMPTY_FALLBACK", "1") not in ("0", "false", "False", "")
 
 
@@ -250,27 +310,92 @@ class _LongSplitRetryLater(Exception):
         super().__init__(segment_index)
         self.segment_index = segment_index
 
-_minimax_api_key = None
+
+def _long_split_progress_path(image_key, img_hash):
+    key = safe_state_key(image_key or img_hash[:24] or "unknown")
+    return STATE_DIR / f"long_split_progress_{key}.json"
+
+
+def _save_long_split_progress(image_key, img_hash, w, h, total_segments, segment_outputs_by_index):
+    path = _long_split_progress_path(image_key, img_hash)
+    segments = []
+    for idx in range(1, total_segments + 1):
+        item = segment_outputs_by_index.get(f"seg{idx}")
+        if not item or not item.get("text"):
+            continue
+        segments.append({
+            "index": item.get("index"),
+            "box": list(item.get("box") or []),
+            "text": item.get("text"),
+        })
+    if not segments:
+        remove_if_exists(path)
+        return
+    atomic_write_json(path, {
+        "image_key": image_key,
+        "image_hash": img_hash,
+        "dimensions": [w, h],
+        "total_segments": total_segments,
+        "segments": segments,
+    })
+
+
+def _load_long_split_progress(image_key, img_hash, w, h, total_segments):
+    path = _long_split_progress_path(image_key, img_hash)
+    data = read_json(path, {})
+    if not isinstance(data, dict):
+        remove_if_exists(path)
+        return {}
+    if data.get("image_hash") != img_hash:
+        remove_if_exists(path)
+        return {}
+    if data.get("dimensions") != [w, h]:
+        remove_if_exists(path)
+        return {}
+    if int(data.get("total_segments") or 0) != int(total_segments or 0):
+        remove_if_exists(path)
+        return {}
+    out = {}
+    for item in data.get("segments") or []:
+        if not isinstance(item, dict):
+            continue
+        idx_tag = str(item.get("index") or "").strip()
+        box = item.get("box")
+        text = item.get("text")
+        if not idx_tag or not isinstance(box, list) or len(box) != 4 or not text:
+            continue
+        out[idx_tag] = {
+            "index": idx_tag,
+            "box": tuple(int(v) for v in box),
+            "text": str(text),
+        }
+    if not out:
+        remove_if_exists(path)
+    return out
+
+
+def _clear_long_split_progress(image_key, img_hash):
+    remove_if_exists(_long_split_progress_path(image_key, img_hash))
+
 _siliconflow_api_key = None
+_siliconflow_accounts = None
+_siliconflow_account_pool = None
+_aistudio_api_token = None
 _env_files_loaded = False
 _provider_state_lock = threading.Lock()
-_minimax_disabled_reason = None
-_minimax_pause_until_ts = 0.0
-_minimax_pause_reason = None
-# SiliconFlow 轻量熔断状态
-_siliconflow_pause_until_ts = 0.0
-_siliconflow_pause_reason = None
-_MINIMAX_QUOTA_STATE_FILE = STATE_DIR / "minimax_ocr_quota_state.json"
-_SILICONFLOW_PAUSE_STATE_FILE = STATE_DIR / "siliconflow_ocr_pause_state.json"
-_SILICONFLOW_BREAKER_STATE_FILE = STATE_DIR / "siliconflow_ocr_breaker_state.json"
-_MINIMAX_KEY_ENV_NAMES = (
-    "MINIMAX_API_KEY",
-    "MiniMax_API_KEY",
-)
+# SiliconFlow 杞婚噺鐔旀柇鐘舵€?
+_siliconflow_pause_until_by_account = {}
+_siliconflow_pause_reason_by_account = {}
 
 _SILICONFLOW_KEY_ENV_NAMES = (
     "SILICONFLOW_API_KEY",
     "SiliconFlow_API_KEY",
+)
+
+_AISTUDIO_TOKEN_ENV_NAMES = (
+    "AISTUDIO_OCR_TOKEN",
+    "PADDLEOCR_AISTUDIO_TOKEN",
+    "BAIDU_PADDLEOCR_TOKEN",
 )
 
 _ENV_FILE_NAMES = (
@@ -280,16 +405,21 @@ _ENV_FILE_NAMES = (
 )
 
 _ENV_KEYS_TO_IMPORT = {
-    "MiniMax_API_KEY",
-    "MINIMAX_API_KEY",
-    "MINIMAX_OCR_MODEL",
     "SILICONFLOW_API_KEY",
     "SiliconFlow_API_KEY",
+    "SILICONFLOW_API_KEYS",
+    "SILICONFLOW_ACCOUNTS_JSON",
     "SILICONFLOW_OCR_MODEL",
     "SILICONFLOW_URL",
     "SILICONFLOW_OCR_PROMPT",
+    "AISTUDIO_OCR_TOKEN",
+    "PADDLEOCR_AISTUDIO_TOKEN",
+    "BAIDU_PADDLEOCR_TOKEN",
+    "AISTUDIO_OCR_JOB_URL",
+    "AISTUDIO_OCR_MODEL",
+    "AISTUDIO_OCR_DAILY_PAGE_LIMIT",
+    "AISTUDIO_OCR_POLL_SEC",
     "OCR_PRIMARY_TIMEOUT_SEC",
-    "OCR_MINIMAX_FALLBACK_ENABLED",
     "OCR_PRIMARY_EMPTY_FALLBACK",
     "OCR_PRIMARY_SKIP_BYTES",
     "OCR_PRIMARY_SKIP_DIM",
@@ -309,10 +439,6 @@ _ENV_KEYS_TO_IMPORT = {
     "OCR_LONG_JOB_MAX_WORKERS",
     "OCR_PADDLE_SKIP_CHANNELS",
     "OCR_SLOW_CHANNEL_MAX_LONG",
-    "OCR_MINIMAX_QUOTA_PROBE_SEC",
-    "OCR_MINIMAX_QUOTA_MAX_SEC",
-    "OCR_MINIMAX_NET_PAUSE_SEC",
-    "OCR_MINIMAX_CONNECT_TIMEOUT",
     "OCR_SF_RPM_LIMIT",
     "OCR_SF_TPM_LIMIT",
     "OCR_SF_TOKEN_RESERVE",
@@ -349,7 +475,7 @@ _tunables_loaded = False
 
 def _load_runtime_tunables():
     global _tunables_loaded
-    global OCR_PRIMARY_TIMEOUT_SEC, OCR_PRIMARY_EMPTY_FALLBACK, OCR_MINIMAX_FALLBACK_ENABLED
+    global OCR_PRIMARY_TIMEOUT_SEC, OCR_PRIMARY_EMPTY_FALLBACK
     global OCR_PRIMARY_SKIP_BYTES, OCR_PRIMARY_SKIP_DIM
     global OCR_PRIMARY_SKIP_ASPECT, OCR_PRIMARY_SKIP_ASPECT_MIN_LONG
     global OCR_LONG_SPLIT_ENABLED, OCR_LONG_SPLIT_ASPECT, OCR_LONG_SPLIT_MIN_LONG
@@ -358,11 +484,10 @@ def _load_runtime_tunables():
     global OCR_LONG_SPLIT_MIN_SUB_HEIGHT, OCR_LONG_SPLIT_MAX_DEPTH, OCR_LONG_SPLIT_SUB_OVERLAP
     global OCR_LONG_JOB_MAX_WORKERS
     global OCR_PADDLE_SKIP_CHANNELS, SILICONFLOW_OCR_PROMPT, OCR_SLOW_CHANNEL_MAX_LONG
-    global OCR_MINIMAX_QUOTA_PROBE_SEC, OCR_MINIMAX_QUOTA_MAX_SEC
-    global OCR_MINIMAX_NET_PAUSE_SEC, OCR_MINIMAX_CONNECT_TIMEOUT
     global OCR_WATERMARK_PROBE_TIMEOUT_SEC
     global OCR_SF_RPM_LIMIT, OCR_SF_TPM_LIMIT, OCR_SF_TOKEN_RESERVE, OCR_SF_RATE_MAX_WAIT
     global OCR_PADDLE_SHORT_MAX_TOKENS
+    global AISTUDIO_OCR_JOB_URL, AISTUDIO_OCR_MODEL, AISTUDIO_OCR_DAILY_PAGE_LIMIT, AISTUDIO_OCR_POLL_SEC
     if _tunables_loaded:
         return
     _load_env_files_once()
@@ -381,10 +506,6 @@ def _load_runtime_tunables():
             return cur
 
     OCR_PRIMARY_TIMEOUT_SEC = _i("OCR_PRIMARY_TIMEOUT_SEC", OCR_PRIMARY_TIMEOUT_SEC)
-    OCR_MINIMAX_FALLBACK_ENABLED = os.environ.get(
-        "OCR_MINIMAX_FALLBACK_ENABLED",
-        "1" if OCR_MINIMAX_FALLBACK_ENABLED else "0",
-    ) not in ("0", "false", "False", "")
     OCR_PRIMARY_SKIP_BYTES = _i("OCR_PRIMARY_SKIP_BYTES", OCR_PRIMARY_SKIP_BYTES)
     OCR_PRIMARY_SKIP_DIM = _i("OCR_PRIMARY_SKIP_DIM", OCR_PRIMARY_SKIP_DIM)
     OCR_PRIMARY_SKIP_ASPECT = _f("OCR_PRIMARY_SKIP_ASPECT", OCR_PRIMARY_SKIP_ASPECT)
@@ -403,17 +524,17 @@ def _load_runtime_tunables():
     OCR_LONG_SPLIT_MAX_DEPTH = _i("OCR_LONG_SPLIT_MAX_DEPTH", OCR_LONG_SPLIT_MAX_DEPTH)
     OCR_LONG_SPLIT_SUB_OVERLAP = _i("OCR_LONG_SPLIT_SUB_OVERLAP", OCR_LONG_SPLIT_SUB_OVERLAP)
     OCR_LONG_JOB_MAX_WORKERS = max(1, _i("OCR_LONG_JOB_MAX_WORKERS", OCR_LONG_JOB_MAX_WORKERS))
-    OCR_MINIMAX_QUOTA_PROBE_SEC = _i("OCR_MINIMAX_QUOTA_PROBE_SEC", OCR_MINIMAX_QUOTA_PROBE_SEC)
-    OCR_MINIMAX_QUOTA_MAX_SEC = _i("OCR_MINIMAX_QUOTA_MAX_SEC", OCR_MINIMAX_QUOTA_MAX_SEC)
     OCR_SLOW_CHANNEL_MAX_LONG = _i("OCR_SLOW_CHANNEL_MAX_LONG", OCR_SLOW_CHANNEL_MAX_LONG)
-    OCR_MINIMAX_NET_PAUSE_SEC = _i("OCR_MINIMAX_NET_PAUSE_SEC", OCR_MINIMAX_NET_PAUSE_SEC)
-    OCR_MINIMAX_CONNECT_TIMEOUT = _i("OCR_MINIMAX_CONNECT_TIMEOUT", OCR_MINIMAX_CONNECT_TIMEOUT)
     OCR_WATERMARK_PROBE_TIMEOUT_SEC = _i("OCR_WATERMARK_PROBE_TIMEOUT_SEC", OCR_WATERMARK_PROBE_TIMEOUT_SEC)
     OCR_SF_RPM_LIMIT = _i("OCR_SF_RPM_LIMIT", OCR_SF_RPM_LIMIT)
     OCR_SF_TPM_LIMIT = _i("OCR_SF_TPM_LIMIT", OCR_SF_TPM_LIMIT)
     OCR_SF_TOKEN_RESERVE = _i("OCR_SF_TOKEN_RESERVE", OCR_SF_TOKEN_RESERVE)
     OCR_SF_RATE_MAX_WAIT = _i("OCR_SF_RATE_MAX_WAIT", OCR_SF_RATE_MAX_WAIT)
     OCR_PADDLE_SHORT_MAX_TOKENS = _i("OCR_PADDLE_SHORT_MAX_TOKENS", OCR_PADDLE_SHORT_MAX_TOKENS)
+    AISTUDIO_OCR_JOB_URL = os.environ.get("AISTUDIO_OCR_JOB_URL", AISTUDIO_OCR_JOB_URL).strip() or AISTUDIO_OCR_JOB_URL
+    AISTUDIO_OCR_MODEL = os.environ.get("AISTUDIO_OCR_MODEL", AISTUDIO_OCR_MODEL).strip() or AISTUDIO_OCR_MODEL
+    AISTUDIO_OCR_DAILY_PAGE_LIMIT = _i("AISTUDIO_OCR_DAILY_PAGE_LIMIT", AISTUDIO_OCR_DAILY_PAGE_LIMIT)
+    AISTUDIO_OCR_POLL_SEC = _f("AISTUDIO_OCR_POLL_SEC", AISTUDIO_OCR_POLL_SEC)
     _sync_long_job_scheduler()
     SILICONFLOW_OCR_PROMPT = os.environ.get("SILICONFLOW_OCR_PROMPT", SILICONFLOW_OCR_PROMPT) or SILICONFLOW_OCR_PROMPT
     OCR_PRIMARY_EMPTY_FALLBACK = os.environ.get("OCR_PRIMARY_EMPTY_FALLBACK",
@@ -511,33 +632,6 @@ def _load_env_files_once():
         print(f"[OCR] env keys loaded from files: {'; '.join(loaded)}", file=sys.stderr)
 
 
-def _candidate_config_paths():
-    seen = []
-    custom = os.environ.get("OPENCLAW_CONFIG")
-    if custom:
-        seen.append(Path(custom))
-    seen.append(Path(r"C:\Users\Administrator\.lark-cli\openclaw\config.json"))
-    seen.append(Path(r"C:\Users\Administrator\.openclaw\openclaw.json"))
-    seen.append(Path(r"C:\Users\Administrator\.openclaw\config.json"))
-    seen.append(BASE_DIR / "openclaw.json")
-    return seen
-
-
-def _read_json(path: Path):
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
-
-
-def _read_minimax_key_from_config(path: Path) -> str:
-    cfg = _read_json(path)
-    return (
-        cfg.get("models", {}).get("providers", {}).get("minimax", {}).get("apiKey", "")
-        or cfg.get("models", {}).get("providers", {}).get("minimax", {}).get("api_key", "")
-        or cfg.get("apiKey", "")
-        or cfg.get("api_key", "")
-    )
-
-
 def _read_key_from_env(names):
     _load_env_files_once()
     for name in names:
@@ -547,79 +641,328 @@ def _read_key_from_env(names):
     return None, ""
 
 
-def _has_minimax_key_source() -> bool:
+def _build_siliconflow_account(name, api_key, url=None, model=None, rpm_limit=None, tpm_limit=None,
+                              max_wait=None, rate_limiter=None):
+    account_name = (str(name or "siliconflow").strip() or "siliconflow")
+    account_id = _normalize_sf_account_id(account_name)
+    limiter = rate_limiter or _SlidingRateLimiter(account_id, rpm_limit, tpm_limit, max_wait)
+    return {
+        "id": account_id,
+        "name": account_name,
+        "api_key": str(api_key).strip(),
+        "url": (str(url or SILICONFLOW_URL).strip() or SILICONFLOW_URL),
+        "model": (str(model or SILICONFLOW_OCR_MODEL).strip() or DEFAULT_SILICONFLOW_OCR_MODEL),
+        "rpm_limit": int(rpm_limit or OCR_SF_RPM_LIMIT),
+        "tpm_limit": int(tpm_limit or OCR_SF_TPM_LIMIT),
+        "rate_max_wait": int(max_wait or OCR_SF_RATE_MAX_WAIT),
+        "rate_limiter": limiter,
+    }
+
+
+def _finalize_siliconflow_accounts(accounts):
+    seen = set()
+    finalized = []
+    for index, raw in enumerate(accounts, start=1):
+        acc = dict(raw)
+        base_id = _normalize_sf_account_id(acc.get("id") or acc.get("name") or f"sf-{index}")
+        account_id = base_id
+        suffix = 2
+        while account_id in seen:
+            account_id = f"{base_id}-{suffix}"
+            suffix += 1
+        seen.add(account_id)
+        acc["id"] = account_id
+        acc["name"] = str(acc.get("name") or account_id)
+        acc["api_key"] = str(acc.get("api_key") or "").strip()
+        acc["url"] = str(acc.get("url") or SILICONFLOW_URL).strip() or SILICONFLOW_URL
+        acc["model"] = str(acc.get("model") or SILICONFLOW_OCR_MODEL).strip() or DEFAULT_SILICONFLOW_OCR_MODEL
+        acc["rpm_limit"] = int(acc.get("rpm_limit") or OCR_SF_RPM_LIMIT)
+        acc["tpm_limit"] = int(acc.get("tpm_limit") or OCR_SF_TPM_LIMIT)
+        acc["rate_max_wait"] = int(acc.get("rate_max_wait") or OCR_SF_RATE_MAX_WAIT)
+        limiter = acc.get("rate_limiter")
+        if not isinstance(limiter, _SlidingRateLimiter) or getattr(limiter, "account_id", None) != account_id:
+            limiter = _SlidingRateLimiter(account_id, acc["rpm_limit"], acc["tpm_limit"], acc["rate_max_wait"])
+        acc["rate_limiter"] = limiter
+        finalized.append(acc)
+    return finalized
+
+
+def _reset_siliconflow_account_cache():
+    global _siliconflow_accounts, _siliconflow_account_pool, _siliconflow_api_key, _aistudio_api_token
+    _siliconflow_accounts = None
+    _siliconflow_account_pool = None
+    _siliconflow_api_key = None
+    _aistudio_api_token = None
+
+
+def _parse_siliconflow_accounts_json(raw):
+    try:
+        payload = json.loads(raw)
+    except Exception as exc:
+        raise RuntimeError(f"invalid SILICONFLOW_ACCOUNTS_JSON: {exc}")
+    if not isinstance(payload, list):
+        raise RuntimeError("SILICONFLOW_ACCOUNTS_JSON must be a list")
+    accounts = []
+    for index, item in enumerate(payload, start=1):
+        if not isinstance(item, dict):
+            continue
+        api_key = str(item.get("api_key") or item.get("apiKey") or item.get("key") or "").strip()
+        if not api_key:
+            continue
+        accounts.append(_build_siliconflow_account(
+            item.get("name") or f"sf-{index}",
+            api_key,
+            url=item.get("url") or item.get("endpoint"),
+            model=item.get("model"),
+            rpm_limit=item.get("rpm") or item.get("rpm_limit") or item.get("rpmLimit"),
+            tpm_limit=item.get("tpm") or item.get("tpm_limit") or item.get("tpmLimit"),
+            max_wait=item.get("rate_max_wait") or item.get("rateMaxWait"),
+        ))
+    return accounts
+
+
+def _get_siliconflow_accounts():
+    global _siliconflow_accounts
+    if _siliconflow_accounts is not None:
+        return _siliconflow_accounts
+
     _load_env_files_once()
-    _, env_value = _read_key_from_env(_MINIMAX_KEY_ENV_NAMES)
-    if env_value:
-        return True
-    for path in _candidate_config_paths():
-        if not path.exists():
-            continue
-        try:
-            if _read_minimax_key_from_config(path).strip():
-                return True
-        except Exception:
-            continue
-    return False
+    accounts = []
+
+    accounts_json = (os.environ.get("SILICONFLOW_ACCOUNTS_JSON") or "").strip()
+    if accounts_json:
+        accounts.extend(_parse_siliconflow_accounts_json(accounts_json))
+
+    if not accounts:
+        multi_keys = (os.environ.get("SILICONFLOW_API_KEYS") or "").strip()
+        if multi_keys:
+            parts = [part.strip() for part in re.split(r"[\r\n,]+", multi_keys) if part.strip()]
+            for index, api_key in enumerate(parts, start=1):
+                accounts.append(_build_siliconflow_account(f"sf-{index}", api_key))
+
+    if not accounts:
+        env_name, value = _read_key_from_env(_SILICONFLOW_KEY_ENV_NAMES)
+        if value:
+            accounts.append(_build_siliconflow_account("sf-1", value, rate_limiter=_sf_rate_limiter))
+            print(f"[OCR] SiliconFlow key loaded from env {env_name} (len={len(value)})", file=sys.stderr)
+
+    _siliconflow_accounts = _finalize_siliconflow_accounts([acc for acc in accounts if acc.get("api_key")])
+    return _siliconflow_accounts
 
 
-def _get_minimax_api_key():
-    global _minimax_api_key
-    if _minimax_api_key is not None:
-        return _minimax_api_key
-
-    env_name, value = _read_key_from_env(_MINIMAX_KEY_ENV_NAMES)
-    if value:
-        _minimax_api_key = value
-        print(f"[OCR] MiniMax key loaded from env {env_name} (len={len(value)})", file=sys.stderr)
-        return _minimax_api_key
-
-    errors = []
-    for path in _candidate_config_paths():
-        if not path.exists():
-            continue
-        try:
-            key = _read_minimax_key_from_config(path).strip()
-            if key:
-                _minimax_api_key = key
-                print(f"[OCR] MiniMax key loaded from {path} (len={len(key)})", file=sys.stderr)
-                return _minimax_api_key
-        except Exception as exc:
-            errors.append(f"{path}: {exc}")
-
-    raise RuntimeError(
-        "Unable to load MiniMax API key. Set MINIMAX_API_KEY "
-        "or point OPENCLAW_CONFIG to a config file with the key. "
-        f"Tried: {errors}"
-    )
-
-
-def _get_minimax_ocr_model():
-    _load_env_files_once()
-    return os.environ.get("MINIMAX_OCR_MODEL", DEFAULT_MINIMAX_OCR_MODEL).strip() or DEFAULT_MINIMAX_OCR_MODEL
+def _get_siliconflow_account_pool():
+    global _siliconflow_account_pool
+    if _siliconflow_account_pool is None:
+        _siliconflow_account_pool = _SiliconFlowAccountPool(_get_siliconflow_accounts())
+    return _siliconflow_account_pool
 
 
 def _has_siliconflow_key_source() -> bool:
-    _load_env_files_once()
-    _, value = _read_key_from_env(_SILICONFLOW_KEY_ENV_NAMES)
-    return bool(value)
+    return bool(_get_siliconflow_accounts())
 
 
 def _get_siliconflow_api_key():
     global _siliconflow_api_key
     if _siliconflow_api_key is not None:
         return _siliconflow_api_key
-    env_name, value = _read_key_from_env(_SILICONFLOW_KEY_ENV_NAMES)
-    if value:
-        _siliconflow_api_key = value
-        print(f"[OCR] SiliconFlow key loaded from env {env_name} (len={len(value)})", file=sys.stderr)
+    accounts = _get_siliconflow_accounts()
+    if accounts:
+        _siliconflow_api_key = accounts[0]["api_key"]
         return _siliconflow_api_key
-    raise RuntimeError("Unable to load SiliconFlow API key. Set SILICONFLOW_API_KEY.")
+    raise RuntimeError("Unable to load SiliconFlow API key. Set SILICONFLOW_API_KEY or SILICONFLOW_API_KEYS.")
 
 
-def _get_siliconflow_ocr_model():
+def _get_siliconflow_ocr_model(account=None):
     _load_env_files_once()
+    if account and account.get("model"):
+        return str(account["model"]).strip() or DEFAULT_SILICONFLOW_OCR_MODEL
     return os.environ.get("SILICONFLOW_OCR_MODEL", DEFAULT_SILICONFLOW_OCR_MODEL).strip() or DEFAULT_SILICONFLOW_OCR_MODEL
+
+
+def _aistudio_quota_state_file(day=None):
+    day = day or datetime.date.today().isoformat()
+    return STATE_DIR / f"aistudio_ocr_quota_{day}.json"
+
+
+def _aistudio_quota_lock_file(day=None):
+    day = day or datetime.date.today().isoformat()
+    return STATE_DIR / f"aistudio_ocr_quota_{day}.lock"
+
+
+def _aistudio_quota_lock(timeout_sec=3):
+    lock_file = _aistudio_quota_lock_file()
+    start = _time.time()
+    while _time.time() - start < timeout_sec:
+        try:
+            fd = os.open(str(lock_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.close(fd)
+            return True
+        except FileExistsError:
+            try:
+                if _time.time() - os.path.getmtime(lock_file) > _SF_LOCK_STALE_SEC:
+                    os.unlink(lock_file)
+                    continue
+            except OSError:
+                pass
+            _time.sleep(0.01)
+        except OSError:
+            _time.sleep(0.01)
+    return False
+
+
+def _aistudio_quota_unlock():
+    try:
+        os.unlink(_aistudio_quota_lock_file())
+    except OSError:
+        pass
+
+
+def _read_aistudio_quota_state(day=None):
+    path = _aistudio_quota_state_file(day)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        data = {}
+    return {
+        "day": str(data.get("day") or (day or datetime.date.today().isoformat())),
+        "used_pages": int(data.get("used_pages") or 0),
+        "reserved_pages": int(data.get("reserved_pages") or 0),
+        "success_pages": int(data.get("success_pages") or 0),
+        "failed_pages": int(data.get("failed_pages") or 0),
+        "updated_at": str(data.get("updated_at") or ""),
+    }
+
+
+def _write_aistudio_quota_state(state, day=None):
+    atomic_write_json(_aistudio_quota_state_file(day), {
+        "day": state["day"],
+        "used_pages": int(state.get("used_pages") or 0),
+        "reserved_pages": int(state.get("reserved_pages") or 0),
+        "success_pages": int(state.get("success_pages") or 0),
+        "failed_pages": int(state.get("failed_pages") or 0),
+        "updated_at": datetime.datetime.now().isoformat(),
+    })
+
+
+def _reserve_aistudio_pages(pages=1):
+    pages = max(1, int(pages or 1))
+    if not _aistudio_quota_lock():
+        raise RuntimeError("aistudio quota lock timeout")
+    try:
+        state = _read_aistudio_quota_state()
+        projected = int(state["used_pages"]) + int(state["reserved_pages"]) + pages
+        if projected > max(1, AISTUDIO_OCR_DAILY_PAGE_LIMIT):
+            remaining = max(0, AISTUDIO_OCR_DAILY_PAGE_LIMIT - int(state["used_pages"]) - int(state["reserved_pages"]))
+            raise RuntimeError(f"aistudio daily quota exceeded remaining={remaining}")
+        state["reserved_pages"] += pages
+        _write_aistudio_quota_state(state)
+        return pages
+    finally:
+        _aistudio_quota_unlock()
+
+
+def _reconcile_aistudio_pages(reserved_pages, success=True):
+    reserved_pages = max(1, int(reserved_pages or 1))
+    if not _aistudio_quota_lock():
+        return
+    try:
+        state = _read_aistudio_quota_state()
+        state["reserved_pages"] = max(0, int(state["reserved_pages"]) - reserved_pages)
+        state["used_pages"] += reserved_pages
+        if success:
+            state["success_pages"] += reserved_pages
+        else:
+            state["failed_pages"] += reserved_pages
+        _write_aistudio_quota_state(state)
+    finally:
+        _aistudio_quota_unlock()
+
+
+def _get_aistudio_api_token():
+    global _aistudio_api_token
+    if _aistudio_api_token is not None:
+        return _aistudio_api_token
+    _load_env_files_once()
+    _env_name, value = _read_key_from_env(_AISTUDIO_TOKEN_ENV_NAMES)
+    if not value:
+        raise RuntimeError("Unable to load AIStudio OCR token. Set AISTUDIO_OCR_TOKEN.")
+    _aistudio_api_token = value
+    return _aistudio_api_token
+
+
+def _has_aistudio_token_source() -> bool:
+    try:
+        return bool(_get_aistudio_api_token())
+    except Exception:
+        return False
+
+
+def _extract_aistudio_markdown_text(result_obj):
+    result = (result_obj or {}).get("result") or {}
+    layouts = result.get("layoutParsingResults") or []
+    texts = []
+    for item in layouts:
+        md = (((item or {}).get("markdown") or {}).get("text")) or ""
+        if md:
+            texts.append(md)
+    return "\n\n".join(texts).strip()
+
+
+def _call_aistudio_ocr_bytes(raw_bytes, timeout_sec, pages=1):
+    token = _get_aistudio_api_token()
+    headers = {"Authorization": f"bearer {token}"}
+    payload = {
+        "model": AISTUDIO_OCR_MODEL,
+        "optionalPayload": json.dumps({
+            "useDocOrientationClassify": False,
+            "useDocUnwarping": False,
+            "useChartRecognition": False,
+        }, ensure_ascii=False),
+    }
+    reserved_pages = _reserve_aistudio_pages(pages)
+    success = False
+    try:
+        files = {"file": ("ocr.jpg", raw_bytes, "image/jpeg")}
+        response = requests.post(AISTUDIO_OCR_JOB_URL, headers=headers, data=payload, files=files, timeout=timeout_sec)
+        if response.status_code != 200:
+            raise RuntimeError(f"aistudio HTTP {response.status_code}: {response.text[:300]}")
+        data = response.json().get("data") or {}
+        job_id = data.get("jobId")
+        if not job_id:
+            raise RuntimeError(f"aistudio missing jobId: {response.text[:300]}")
+        deadline = _time.time() + timeout_sec
+        jsonl_url = None
+        while _time.time() < deadline:
+            job_result = requests.get(f"{AISTUDIO_OCR_JOB_URL}/{job_id}", headers=headers, timeout=min(60, timeout_sec))
+            if job_result.status_code != 200:
+                raise RuntimeError(f"aistudio poll HTTP {job_result.status_code}: {job_result.text[:300]}")
+            job_data = job_result.json().get("data") or {}
+            state = str(job_data.get("state") or "")
+            if state == "done":
+                jsonl_url = ((job_data.get("resultUrl") or {}).get("jsonUrl"))
+                break
+            if state == "failed":
+                raise RuntimeError(f"aistudio failed: {job_data.get('errorMsg')}")
+            _time.sleep(max(0.5, AISTUDIO_OCR_POLL_SEC))
+        if not jsonl_url:
+            raise requests.exceptions.Timeout(f"aistudio timeout>{timeout_sec}s")
+        result_resp = requests.get(jsonl_url, timeout=timeout_sec)
+        if result_resp.status_code != 200:
+            raise RuntimeError(f"aistudio result HTTP {result_resp.status_code}: {result_resp.text[:300]}")
+        lines = [line.strip() for line in result_resp.text.splitlines() if line.strip()]
+        text_parts = []
+        for line in lines:
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            page_text = _extract_aistudio_markdown_text(obj)
+            if page_text:
+                text_parts.append(page_text)
+        success = True
+        return "\n\n".join(text_parts).strip(), "done", reserved_pages
+    finally:
+        _reconcile_aistudio_pages(reserved_pages, success=success)
 
 
 _STOCK_TABLE_HEADERS = ("代码", "名称", "涨幅", "现价", "总金额")
@@ -642,6 +985,21 @@ def _looks_like_stock_code_cell(value):
     return bool(re.fullmatch(r"\d{5,8}", str(value or "").strip()))
 
 
+def _looks_like_rank_count_cell(value):
+    return bool(re.fullmatch(r"\d{1,3}", str(value or "").strip()))
+
+
+def _looks_like_rank_amount_cell(value):
+    return bool(re.fullmatch(r"[+-]?\d+(?:\.\d+)?", str(value or "").strip()))
+
+
+def _looks_like_compare_metric_cell(value):
+    s = str(value or "").strip()
+    if not s:
+        return False
+    return bool(re.fullmatch(r"\$?\d+(?:\.\d+)?(?:%|bn|\+)?", s, re.IGNORECASE))
+
+
 def _extract_vertical_stock_rows(cells):
     rows = []
     idx = 0
@@ -658,6 +1016,59 @@ def _extract_vertical_stock_rows(cells):
         rows.append(f"{code} {name} {pct} {price} {amount}")
         idx += 5
     return rows, idx
+
+
+def _normalize_vertical_rank_table(lines):
+    """Repair OCR that emits grouped rank tables column-by-column."""
+    if len(lines) < 12:
+        return lines
+
+    group_labels = {"前五名", "后五名", "前十名", "后十名"}
+    first_group_idx = None
+    for idx, line in enumerate(lines):
+        if line in group_labels:
+            first_group_idx = idx
+            break
+    if first_group_idx is None:
+        return lines
+
+    rebuilt = list(lines[:first_group_idx])
+    idx = first_group_idx
+    total_rows = 0
+
+    while idx < len(lines):
+        label = lines[idx]
+        if label not in group_labels:
+            return lines
+        rebuilt.append(label)
+        idx += 1
+
+        group_rows = 0
+        while idx + 3 < len(lines):
+            if lines[idx] in group_labels:
+                break
+            name, count, amount, pct = lines[idx:idx + 4]
+            if not (
+                bool(str(name or "").strip())
+                and _looks_like_rank_count_cell(count)
+                and _looks_like_rank_amount_cell(amount)
+                and _is_stock_pct_cell(pct)
+            ):
+                break
+            rebuilt.append(f"{name} {count} {amount} {pct}")
+            total_rows += 1
+            group_rows += 1
+            idx += 4
+
+        if group_rows == 0:
+            return lines
+        if idx < len(lines) and lines[idx] not in group_labels:
+            rebuilt.extend(lines[idx:])
+            break
+
+    if total_rows < 4:
+        return lines
+    return rebuilt
 
 
 def _normalize_vertical_stock_table(lines):
@@ -700,6 +1111,52 @@ def _normalize_vertical_stock_table(lines):
     return prefix + [f"代码 名称 涨幅 现价 {amount_header}"] + rows + cells[idx:]
 
 
+def _normalize_vertical_compare_table(lines):
+    """Repair OCR that emits comparison-table labels column-by-column."""
+    if len(lines) < 10:
+        return lines
+
+    labels = {"jpme", "pme", "cons", "survey", "buyside"}
+    rebuilt = []
+    idx = 0
+    changed = False
+
+    while idx < len(lines):
+        label = str(lines[idx] or "").strip()
+        label_norm = label.lower()
+        if label_norm not in labels:
+            rebuilt.append(lines[idx])
+            idx += 1
+            continue
+
+        values = []
+        probe = idx + 1
+        while probe < len(lines):
+            current = str(lines[probe] or "").strip()
+            current_norm = current.lower()
+            if current_norm in labels:
+                break
+            if "guidance vs" in current_norm:
+                break
+            if not _looks_like_compare_metric_cell(current):
+                break
+            values.append(current)
+            probe += 1
+
+        if not values:
+            rebuilt.append(lines[idx])
+            idx += 1
+            continue
+
+        rebuilt.append(" ".join([label] + values))
+        idx = probe
+        changed = True
+
+    if not changed:
+        return lines
+    return rebuilt
+
+
 def _clean_ocr_text(text):
     if not text:
         return text
@@ -725,140 +1182,37 @@ def _clean_ocr_text(text):
         text = text.replace(item, "")
     lines = [line.strip() for line in text.split("\n")]
     lines = [line for line in lines if line]
+    lines = _normalize_vertical_rank_table(lines)
     lines = _normalize_vertical_stock_table(lines)
+    lines = _normalize_vertical_compare_table(lines)
     return _collapse_repeated_lines("\n".join(lines).strip())
 
 
-def _parse_minimax_response(response_json):
-    # OpenAI-style response: choices[0].message.content
-    choices = response_json.get("choices", [])
-    if choices:
-        content = choices[0].get("message", {}).get("content", "")
-        if content:
-            return content.strip()
-    # Fallback: legacy MiniMax format with base_resp
-    base_resp = response_json.get("base_resp")
-    if isinstance(base_resp, dict) and "status_code" in base_resp:
-        status_code = base_resp.get("status_code")
-        if str(status_code) != "0":
-            status_msg = base_resp.get("status_msg") or "unknown"
-            raise RuntimeError(f"primary business status {status_code}: {status_msg}")
-    return (response_json.get("content") or "").strip()
-
-
-def _disable_minimax(reason):
-    global _minimax_disabled_reason
-    with _provider_state_lock:
-        if _minimax_disabled_reason is None:
-            _minimax_disabled_reason = reason
-
-
-def _is_minimax_disabled():
-    return _minimax_disabled_reason is not None
-
-
-def _is_invalid_minimax_key_error(exc):
-    msg = str(exc).lower()
-    return "invalid api key" in msg or "business status 2049" in msg
-
-
-def _is_minimax_quota_error(exc):
-    """Detect MiniMax errors that should trigger a global OCR pause.
-
-    - 2056: Token Plan usage cap (server tells us when quota resets)
-    - 1033: Transient "system error" — gateway/load-balancer upstream issue;
-      hammer-retry makes it worse, so treat like a quota cooldown.
-    """
-    msg = str(exc).lower()
-    return (
-        "usage limit exceeded" in msg
-        or "business status 2056" in msg
-        or "business status 1033" in msg
-    )
-
-
-def _is_minimax_sensitive_error(exc):
-    """1026 input image sensitive:内容被判敏感、永久拒绝,重试无用 → 应终态丢弃。"""
-    msg = str(exc).lower()
-    return "business status 1026" in msg or "sensitive" in msg
-
-
-# MiniMax 额度按 5h 滚动窗口 + 日切恢复。我们不盲目暂停满 5h,而是按 reset 时间或
-# 周期性探测;并把暂停时长夹到"下一个日切"以内,保证日切后立即重试。
-OCR_MINIMAX_QUOTA_PROBE_SEC = int(os.environ.get("OCR_MINIMAX_QUOTA_PROBE_SEC", "900"))   # 默认 15min 探测
-OCR_MINIMAX_QUOTA_MAX_SEC = int(os.environ.get("OCR_MINIMAX_QUOTA_MAX_SEC", str(5 * 3600)))  # 5h 封顶
-# MiniMax 网络错误(连不上/超时)也触发熔断:短暂暂停,避免反复 90s 硬刚把 worker 槽位占死。
-OCR_MINIMAX_NET_PAUSE_SEC = int(os.environ.get("OCR_MINIMAX_NET_PAUSE_SEC", "60"))
-# 连接超时单独设短(读超时仍用 OCR_TIMEOUT_SEC),网络不通时快速失败、快点触发熔断。
-OCR_MINIMAX_CONNECT_TIMEOUT = int(os.environ.get("OCR_MINIMAX_CONNECT_TIMEOUT", "8"))
-
-
-def _is_minimax_network_error(exc):
-    """MiniMax 连接/超时类错误(网络抽风),应触发短暂熔断、别 90s 硬刚。"""
-    msg = str(exc).lower()
-    return any(k in msg for k in (
-        "timeout", "timed out", "connection", "connectionpool", "max retries",
-        "temporarily", "name resolution", "reset by peer", "read timed out",
-    ))
-
-
-def _seconds_to_next_local_midnight():
-    now = datetime.datetime.now()
-    nxt = (now + datetime.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    return int((nxt - now).total_seconds())
-
-
-def _quota_pause_seconds(reason):
-    """计算 MiniMax 额度暂停秒数。
-
-    优先用错误里带的 reset 时间;否则用周期探测间隔。
-    统一夹到 [60, min(5h, 到下一个日切的时间 + 60)]——日切会恢复额度,所以暂停不跨日切。
-    """
-    msg = str(reason)
-    daily_cap = _seconds_to_next_local_midnight() + 60   # 跨过日切一点点即重试
-    hard_cap = min(OCR_MINIMAX_QUOTA_MAX_SEC, daily_cap)
-
-    parsed = None
-    iso_match = re.search(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:\d{2}|Z)?)", msg)
-    if iso_match:
-        try:
-            iso_text = iso_match.group(1).replace("Z", "+00:00")
-            target = datetime.datetime.fromisoformat(iso_text)
-            now = datetime.datetime.now(target.tzinfo) if target.tzinfo else datetime.datetime.now()
-            if target > now:
-                parsed = int((target - now).total_seconds()) + 30
-        except Exception:
-            parsed = None
-    if parsed is None:
-        minute_match = re.search(r"reset[^0-9]*(\d{1,2}):(\d{2})", msg, re.IGNORECASE)
-        if minute_match:
-            now = datetime.datetime.now()
-            target = now.replace(hour=int(minute_match.group(1)), minute=int(minute_match.group(2)),
-                                 second=0, microsecond=0)
-            if target <= now:
-                target += datetime.timedelta(days=1)
-            parsed = int((target - now).total_seconds()) + 30
-
-    secs = parsed if parsed is not None else OCR_MINIMAX_QUOTA_PROBE_SEC
-    return max(60, min(hard_cap, secs))
-
-
-# ---- SiliconFlow(Paddle)轻量熔断:连续上游 5xx/429 后短暂暂停,避免硬刚 ----
 OCR_SILICONFLOW_PAUSE_SEC = int(os.environ.get("OCR_SILICONFLOW_PAUSE_SEC", "120"))
+OCR_SILICONFLOW_429_PAUSE_SEC = int(os.environ.get("OCR_SILICONFLOW_429_PAUSE_SEC", "60"))
 OCR_SILICONFLOW_BREAKER_THRESHOLD = int(os.environ.get("OCR_SILICONFLOW_BREAKER_THRESHOLD", "3"))
 OCR_SILICONFLOW_BREAKER_WINDOW_SEC = int(os.environ.get("OCR_SILICONFLOW_BREAKER_WINDOW_SEC", "30"))
 
 
-def _read_siliconflow_breaker_state():
+def _siliconflow_pause_state_file(account_id="default"):
+    return STATE_DIR / f"siliconflow_ocr_pause_state.{_normalize_sf_account_id(account_id)}.json"
+
+
+def _siliconflow_breaker_state_file(account_id="default"):
+    return STATE_DIR / f"siliconflow_ocr_breaker_state.{_normalize_sf_account_id(account_id)}.json"
+
+
+def _read_siliconflow_breaker_state(account_id="default"):
     try:
-        data = json.loads(_SILICONFLOW_BREAKER_STATE_FILE.read_text(encoding="utf-8-sig"))
+        data = json.loads(_siliconflow_breaker_state_file(account_id).read_text(encoding="utf-8-sig"))
         return int(data.get("count") or 0), float(data.get("lastErrorTs") or 0), data.get("reason")
     except Exception:
         return 0, 0.0, None
 
 
-def _write_siliconflow_breaker_state(count, last_error_ts, reason):
-    tmp = _SILICONFLOW_BREAKER_STATE_FILE.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
+def _write_siliconflow_breaker_state(count, last_error_ts, reason, account_id="default"):
+    path = _siliconflow_breaker_state_file(account_id)
+    tmp = path.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         tmp.write_text(json.dumps({
             "count": int(count or 0),
@@ -866,76 +1220,82 @@ def _write_siliconflow_breaker_state(count, last_error_ts, reason):
             "lastErrorIso": datetime.datetime.fromtimestamp(last_error_ts).isoformat() if last_error_ts else None,
             "reason": str(reason) if reason else None,
         }, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(_SILICONFLOW_BREAKER_STATE_FILE)
+        tmp.replace(path)
     except Exception:
         pass
 
 
-def _reset_siliconflow_breaker():
+def _reset_siliconflow_breaker(account_id="default"):
+    path = _siliconflow_breaker_state_file(account_id)
     try:
-        if _SILICONFLOW_BREAKER_STATE_FILE.exists():
-            _SILICONFLOW_BREAKER_STATE_FILE.unlink()
+        if path.exists():
+            path.unlink()
     except Exception:
         pass
 
 
-def _register_siliconflow_breaker_error(reason):
+def _register_siliconflow_breaker_error(reason, account_id="default"):
     now = _time.time()
     with _provider_state_lock:
-        count, last_error_ts, _ = _read_siliconflow_breaker_state()
+        count, last_error_ts, _ = _read_siliconflow_breaker_state(account_id)
         if (now - last_error_ts) > OCR_SILICONFLOW_BREAKER_WINDOW_SEC:
             count = 0
         count += 1
-        _write_siliconflow_breaker_state(count, now, reason)
+        _write_siliconflow_breaker_state(count, now, reason, account_id)
         should_pause = count >= max(1, OCR_SILICONFLOW_BREAKER_THRESHOLD)
         if should_pause:
-            _reset_siliconflow_breaker()
+            _reset_siliconflow_breaker(account_id)
     if should_pause:
-        _pause_siliconflow(reason)
+        _pause_siliconflow(reason, account_id=account_id)
         return True, count
     return False, count
 
 
-def _read_siliconflow_pause_state():
+def _read_siliconflow_pause_state(account_id="default"):
     try:
-        data = json.loads(_SILICONFLOW_PAUSE_STATE_FILE.read_text(encoding="utf-8-sig"))
+        data = json.loads(_siliconflow_pause_state_file(account_id).read_text(encoding="utf-8-sig"))
         return float(data.get("pauseUntilTs") or 0), data.get("reason")
     except Exception:
         return 0.0, None
 
 
-def _write_siliconflow_pause_state(until_ts, reason):
-    tmp = _SILICONFLOW_PAUSE_STATE_FILE.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
+def _write_siliconflow_pause_state(until_ts, reason, account_id="default"):
+    path = _siliconflow_pause_state_file(account_id)
+    tmp = path.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         tmp.write_text(json.dumps({
             "pauseUntilTs": until_ts,
             "pauseUntilIso": datetime.datetime.fromtimestamp(until_ts).isoformat(),
             "reason": str(reason),
         }, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(_SILICONFLOW_PAUSE_STATE_FILE)
+        tmp.replace(path)
     except Exception:
         pass
 
 
-def _pause_siliconflow(reason, pause_sec=None):
-    global _siliconflow_pause_until_ts, _siliconflow_pause_reason
+def _pause_siliconflow(reason, pause_sec=None, account_id="default"):
+    account_id = _normalize_sf_account_id(account_id)
     pause_sec = pause_sec or OCR_SILICONFLOW_PAUSE_SEC
     with _provider_state_lock:
         until = _time.time() + pause_sec
-        if until > _siliconflow_pause_until_ts:
-            _siliconflow_pause_until_ts = until
-            _siliconflow_pause_reason = str(reason)
-            _write_siliconflow_pause_state(until, reason)
+        old_until = float(_siliconflow_pause_until_by_account.get(account_id) or 0.0)
+        if until > old_until:
+            _siliconflow_pause_until_by_account[account_id] = until
+            _siliconflow_pause_reason_by_account[account_id] = str(reason)
+            _write_siliconflow_pause_state(until, reason, account_id)
     return pause_sec
 
 
-def _siliconflow_pause_remaining():
+def _siliconflow_pause_remaining(account_id="default"):
+    account_id = _normalize_sf_account_id(account_id)
     with _provider_state_lock:
-        file_until, file_reason = _read_siliconflow_pause_state()
-        if file_until > _siliconflow_pause_until_ts:
+        file_until, file_reason = _read_siliconflow_pause_state(account_id)
+        mem_until = float(_siliconflow_pause_until_by_account.get(account_id) or 0.0)
+        mem_reason = _siliconflow_pause_reason_by_account.get(account_id)
+        if file_until > mem_until:
             until, reason = file_until, file_reason
         else:
-            until, reason = _siliconflow_pause_until_ts, _siliconflow_pause_reason
+            until, reason = mem_until, mem_reason
         return max(0, int(until - _time.time())), reason
 
 
@@ -945,53 +1305,10 @@ def _is_siliconflow_breaker_error(exc):
             or "service unavailable" in msg or "bad gateway" in msg)
 
 
-def _read_minimax_quota_state():
-    try:
-        data = json.loads(_MINIMAX_QUOTA_STATE_FILE.read_text(encoding="utf-8-sig"))
-        until = float(data.get("pauseUntilTs") or 0)
-        reason = data.get("reason")
-        return until, reason
-    except Exception:
-        return 0.0, None
-
-
-def _write_minimax_quota_state(until_ts, reason):
-    tmp = _MINIMAX_QUOTA_STATE_FILE.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_text(json.dumps({
-            "pauseUntilTs": until_ts,
-            "pauseUntilIso": datetime.datetime.fromtimestamp(until_ts).isoformat(),
-            "reason": str(reason),
-        }, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(_MINIMAX_QUOTA_STATE_FILE)
-    except Exception as exc:
-        _llm_log(f"MiniMax quota state save failed: {exc}", "WARN")
-
-
-def _pause_minimax_for_quota(reason, pause_sec=None):
-    global _minimax_pause_until_ts, _minimax_pause_reason
-    if pause_sec is None:
-        pause_sec = _quota_pause_seconds(reason)
-    with _provider_state_lock:
-        until = _time.time() + pause_sec
-        if until > _minimax_pause_until_ts:
-            _minimax_pause_until_ts = until
-            _minimax_pause_reason = str(reason)
-            _write_minimax_quota_state(until, reason)
-    return pause_sec
-
-
-def _minimax_quota_pause_remaining():
-    with _provider_state_lock:
-        file_until, file_reason = _read_minimax_quota_state()
-        if file_until > _minimax_pause_until_ts:
-            until = file_until
-            reason = file_reason
-        else:
-            until = _minimax_pause_until_ts
-            reason = _minimax_pause_reason
-        remaining = int(until - _time.time())
-    return max(0, remaining), reason
+def _is_siliconflow_rate_limit_error(exc):
+    msg = str(exc).lower()
+    return ("http 429" in msg or "rate limiting" in msg or "too many requests" in msg
+            or "tpm limit reached" in msg or "rpm limit reached" in msg)
 
 
 OCR_PROMPT = (
@@ -1004,35 +1321,6 @@ OCR_PROMPT = (
     "5.忽略所有红色/黑色水印文字、二维码提示、引流微信号等明显非正文噪声；"
     "6.若图片中无文字则输出空字符串。"
 )
-
-
-def _prepare_minimax_m3_image_b64(b64_data, msg_tag):
-    model = _get_minimax_ocr_model()
-    if model != "MiniMax-M3":
-        return b64_data
-    temp_path = STATE_DIR / f"minimax_m3_{threading.get_ident()}_{os.getpid()}.png"
-    try:
-        raw = base64.b64decode(b64_data, validate=False)
-        temp_path.write_bytes(raw)
-        size_bytes, width, height = _image_meta(b64_data)
-        long_side = max(width, height)
-        if long_side <= OCR_PRIMARY_SKIP_DIM:
-            return b64_data
-        before = temp_path.stat().st_size if temp_path.exists() else 0
-        _compress_image(temp_path, str(msg_tag))
-        after = temp_path.stat().st_size if temp_path.exists() else before
-        if after and after < before:
-            _ocr_log(f"{msg_tag} MiniMax-M3 precompress {before//1024}KB -> {after//1024}KB because long_side={long_side}>{OCR_PRIMARY_SKIP_DIM}", task_tid=None)
-        return base64.b64encode(temp_path.read_bytes()).decode("ascii")
-    except Exception as exc:
-        _ocr_log(f"{msg_tag} MiniMax-M3 precompress skipped: {type(exc).__name__}: {exc}", "WARN", task_tid=None)
-        return b64_data
-    finally:
-        try:
-            if temp_path.exists():
-                temp_path.unlink()
-        except Exception:
-            pass
 
 
 def _should_split_long_image(width, height, ctx):
@@ -1221,8 +1509,7 @@ def _find_boundary_overlap(prev_lines, next_lines):
             similarity = _boundary_similarity(prev_group, next_group)
             strong_exact = similarity >= 0.97 and min_len >= 4
             strong_fuzzy = similarity >= 0.90 and min_len >= 18
-            fragment_full = similarity >= 0.78 and min_len >= 30 and (max_len - min_len) >= 10
-            if not (strong_exact or strong_fuzzy or fragment_full):
+            if not (strong_exact or strong_fuzzy):
                 continue
             candidate = {
                 "prev_count": prev_count,
@@ -1339,7 +1626,7 @@ def _ocr_long_boundary_rescue_text(image, prev_box, next_box, pair_index, messag
 
 
 def _merge_adjacent_segment_pair(prev_text, next_text, prev_box, next_box, image, pair_index,
-                                 message_id, task_tid, ctx, base_event, image_key):
+                                  message_id, task_tid, ctx, base_event, image_key):
     prev_clean = (prev_text or "").strip()
     next_clean = (next_text or "").strip()
     if not prev_clean or not next_clean:
@@ -1379,6 +1666,8 @@ def _merge_adjacent_segment_pair(prev_text, next_text, prev_box, next_box, image
             "overlap": overlap,
             "rescued": True,
         }
+    if overlap["similarity"] < 0.95:
+        return None
     rescued_quality = _boundary_text_quality(rescued)
     if rescued and rescued_quality >= max(prev_quality, next_quality):
         boundary_text = rescued
@@ -1403,6 +1692,14 @@ def _merge_adjacent_segment_pair(prev_text, next_text, prev_box, next_box, image
 def _merge_long_segment_outputs(segment_outputs, image, message_id, task_tid, ctx, base_event, image_key):
     if not segment_outputs:
         return ""
+    segment_outputs = sorted(
+        segment_outputs,
+        key=lambda item: (
+            tuple(int(part) for part in re.findall(r"\d+", str(item.get("index") or ""))) or (0,),
+            int((item.get("box") or (0, 0, 0, 0))[1]),
+            int((item.get("box") or (0, 0, 0, 0))[0]),
+        ),
+    )
     merged_outputs = []
     for output in segment_outputs:
         text = (output.get("text") or "").strip()
@@ -1539,11 +1836,11 @@ def _prune_nearby_redundant_lines(lines, window=12):
                     break
                 continue
             if len(current_norm) >= 8 and current_norm in other_norm:
-                if (len(other_norm) - len(current_norm)) >= 8 and other_quality >= current_quality:
+                if abs(probe - idx) <= 2 and (len(other_norm) - len(current_norm)) >= 8 and other_quality >= current_quality:
                     drop = True
                     break
             similarity = _boundary_similarity(text, other)
-            if similarity >= 0.9 and other_quality >= current_quality:
+            if similarity >= 0.98 and abs(probe - idx) <= 2 and other_quality >= current_quality:
                 if probe < idx or _looks_like_open_boundary(text, from_tail=True):
                     drop = True
                     break
@@ -1653,6 +1950,7 @@ def _ocr_long_image_segments(b64_data, message_id, task_tid, ctx, base_event, im
     if not segments:
         return None
     image_key = ctx.get("image_key")
+    segment_outputs_by_index = _load_long_split_progress(image_key, img_hash, w, h, len(segments))
     _ocr_event(base_event(stage="preprocess", provider="long_split", status="split",
                           segments=len(segments), dimensions=f"{w}x{h}"))
     _ocr_log(
@@ -1660,14 +1958,23 @@ def _ocr_long_image_segments(b64_data, message_id, task_tid, ctx, base_event, im
         f"seg_height={OCR_LONG_SPLIT_SEG_HEIGHT} overlap={OCR_LONG_SPLIT_OVERLAP}",
         task_tid=task_tid,
     )
-    segment_outputs = []
-    success_segments = 0
+    if segment_outputs_by_index:
+        _ocr_log(
+            f"[msg_id={message_id}] long image resume hit {len(segment_outputs_by_index)}/{len(segments)} segment(s)",
+            task_tid=task_tid,
+        )
+    success_segments = len(segment_outputs_by_index)
     try:
         for idx, (seg_b64, box, meta) in enumerate(segments, 1):
+            idx_tag = f"seg{idx}"
+            if idx_tag in segment_outputs_by_index:
+                _ocr_event(base_event(stage="preprocess", provider="long_split", status="resume",
+                                      segment_index=idx_tag, segment_box=list(box)))
+                continue
             seg_parts = _ocr_long_segment_with_retry(
                 image,
                 box,
-                f"seg{idx}",
+                idx_tag,
                 message_id,
                 task_tid,
                 ctx,
@@ -1676,14 +1983,17 @@ def _ocr_long_image_segments(b64_data, message_id, task_tid, ctx, base_event, im
                 depth=0,
             )
             if seg_parts:
-                success_segments += 1
                 seg_text = _merge_segment_texts(seg_parts)
                 if seg_text:
-                    segment_outputs.append({
-                        "index": f"seg{idx}",
+                    success_segments += 1
+                    segment_outputs_by_index[idx_tag] = {
+                        "index": idx_tag,
                         "box": box,
                         "text": seg_text,
-                    })
+                    }
+                    _save_long_split_progress(
+                        image_key, img_hash, w, h, len(segments), segment_outputs_by_index
+                    )
     except _LongSplitRetryLater as exc:
         ctx["long_split_deferred"] = True
         _ocr_event(base_event(stage="preprocess", provider="long_split", status="deferred",
@@ -1693,6 +2003,11 @@ def _ocr_long_image_segments(b64_data, message_id, task_tid, ctx, base_event, im
                  f"success_segments={success_segments}/{len(segments)}",
                  "WARN", task_tid)
         return None
+    segment_outputs = [
+        segment_outputs_by_index[f"seg{idx}"]
+        for idx in range(1, len(segments) + 1)
+        if f"seg{idx}" in segment_outputs_by_index
+    ]
     merged = _merge_long_segment_outputs(
         segment_outputs, image, message_id, task_tid, ctx, base_event, image_key
     )
@@ -1710,6 +2025,7 @@ def _ocr_long_image_segments(b64_data, message_id, task_tid, ctx, base_event, im
                  "WARN", task_tid)
         return None
     _cache_put(img_hash, merged, "long_split", "paddle-first")
+    _clear_long_split_progress(image_key, img_hash)
     _ocr_event(base_event(stage="preprocess", provider="long_split", status="success",
                           segments=len(segments), success_segments=success_segments,
                           output_len=len(merged),
@@ -1717,34 +2033,74 @@ def _ocr_long_image_segments(b64_data, message_id, task_tid, ctx, base_event, im
     return merged
 
 
-def _retry_paddle_after_primary_failure(b64_data, message_id, task_tid, ctx, base_event,
-                                        img_hash, w, h, reason):
-    if ctx.get("long_split_segment") or ctx.get("paddle_retry_active"):
-        return None
-    retry_ctx = dict(ctx)
-    retry_ctx["paddle_retry_active"] = True
-    retry_ctx["paddle_retry_reason"] = reason
-    _ocr_event(base_event(stage="preprocess", provider="paddle_retry", status="start",
-                          fallback_reason=reason, dimensions=f"{w}x{h}"))
+def _call_aistudio_ocr(raw_bytes, message_id, task_tid, base_event, reason, reserved_pages=1, stage="fallback"):
+    _ocr_event(base_event(stage=stage, provider="aistudio", model=AISTUDIO_OCR_MODEL,
+                          status="start", fallback_reason=reason))
+    t0 = _time.perf_counter()
     try:
-        merged = _ocr_long_image_segments(
-            b64_data, message_id, task_tid, retry_ctx, base_event, img_hash, w, h
+        text, finish_reason, billed_pages = _call_aistudio_ocr_bytes(
+            raw_bytes,
+            OCR_TIMEOUT_SEC,
+            pages=reserved_pages,
         )
-    except Exception as exc:
-        _ocr_event(base_event(stage="preprocess", provider="paddle_retry", status="error",
-                              fallback_reason=reason,
-                              error_code=f"{type(exc).__name__}: {exc}"[:200]))
-        _ocr_log(f"[msg_id={message_id}] paddle retry failed: {type(exc).__name__}: {exc}",
-                 "ERROR", task_tid)
+        latency_ms = int((_time.perf_counter() - t0) * 1000)
+        cleaned = _clean_ocr_text(text)
+        verdict = _classify_ocr_text(cleaned)
+        if verdict == "good":
+            _increment_llm_count()
+            _ocr_event(base_event(stage=stage, provider="aistudio", model=AISTUDIO_OCR_MODEL,
+                                  latency_ms=latency_ms, status="success", verdict=verdict,
+                                  finish_reason=finish_reason, billed_pages=billed_pages,
+                                  output_len=len(cleaned), text_preview=cleaned[:200],
+                                  fallback_reason=reason))
+            return cleaned
+        if verdict == "empty":
+            _ocr_event(base_event(stage=stage, provider="aistudio", model=AISTUDIO_OCR_MODEL,
+                                  latency_ms=latency_ms, status="no_text", verdict=verdict,
+                                  finish_reason=finish_reason, billed_pages=billed_pages,
+                                  output_len=0, fallback_reason=reason))
+            return NO_TEXT
+        _ocr_event(base_event(stage=stage, provider="aistudio", model=AISTUDIO_OCR_MODEL,
+                              latency_ms=latency_ms, status="reject", verdict=verdict,
+                              finish_reason=finish_reason, billed_pages=billed_pages,
+                              output_len=len(cleaned), text_preview=cleaned[:200],
+                              fallback_reason=reason))
         return None
-    if merged:
-        _ocr_event(base_event(stage="preprocess", provider="paddle_retry", status="success",
-                              fallback_reason=reason, output_len=len(merged),
-                              text_preview=merged[:200]))
-        return merged
-    _ocr_event(base_event(stage="preprocess", provider="paddle_retry", status="no_text",
-                          fallback_reason=reason, output_len=0))
-    return None
+    except requests.exceptions.Timeout:
+        latency_ms = int((_time.perf_counter() - t0) * 1000)
+        _ocr_event(base_event(stage=stage, provider="aistudio", model=AISTUDIO_OCR_MODEL,
+                              latency_ms=latency_ms, status="timeout",
+                              fallback_reason=reason, error_code=f"timeout>{OCR_TIMEOUT_SEC}s"))
+        return _OCR_RETRY_LATER
+    except Exception as exc:
+        latency_ms = int((_time.perf_counter() - t0) * 1000)
+        _ocr_event(base_event(stage=stage, provider="aistudio", model=AISTUDIO_OCR_MODEL,
+                              latency_ms=latency_ms, status="error",
+                              fallback_reason=reason, error_code=str(exc)[:200]))
+        _ocr_log(f"[msg_id={message_id}] aistudio {stage} failed: {type(exc).__name__}: {exc}",
+                 "ERROR", task_tid)
+        return _OCR_RETRY_LATER
+
+
+def _call_aistudio_fallback(raw_bytes, message_id, task_tid, base_event, reason, reserved_pages=1):
+    return _call_aistudio_ocr(raw_bytes, message_id, task_tid, base_event, reason, reserved_pages=reserved_pages, stage="fallback")
+
+
+def _call_aistudio_primary(raw_bytes, message_id, task_tid, base_event, reason, reserved_pages=1):
+    return _call_aistudio_ocr(raw_bytes, message_id, task_tid, base_event, reason, reserved_pages=reserved_pages, stage="primary")
+
+
+def _fallback_after_primary_failure(b64_data, message_id, task_tid, ctx, base_event,
+                                    img_hash, w, h, reason):
+    if not _has_aistudio_token_source():
+        _ocr_event(base_event(stage="fallback", provider="aistudio", model=AISTUDIO_OCR_MODEL,
+                              status="disabled", fallback_reason=reason,
+                              error_code="AISTUDIO_OCR_TOKEN not configured"))
+        # Missing fallback credentials is a persistent config issue, not a transient
+        # retry-later condition. Let the normal retry pipeline increment attempts.
+        return None
+    raw = base64.b64decode(b64_data, validate=False)
+    return _call_aistudio_fallback(raw, message_id, task_tid, base_event, reason, reserved_pages=1)
 
 
 def _maybe_remove_watermark_for_ocr(b64_data, msg_tag, image_key, task_tid):
@@ -1752,6 +2108,45 @@ def _maybe_remove_watermark_for_ocr(b64_data, msg_tag, image_key, task_tid):
         return b64_data, {}
     try:
         raw = base64.b64decode(b64_data, validate=False)
+        keywords = _load_watermark_keywords()
+
+        # ── 快速路径:本地 RapidOCR 精准定位水印行 ─────────────────────────────
+        if _wm_locate is not None and getattr(_wm_locate, "WM_OCR_LOCATE", True):
+            loc_boxes, loc_stats = _wm_locate.locate_watermark_boxes(raw, keywords, image_key=image_key)
+            if loc_boxes:
+                cleaned_img, rm_stats = _wm.remove_text_in_boxes(
+                    raw, loc_boxes, image_key=image_key, aggressive=True
+                ) if hasattr(_wm, "remove_text_in_boxes") else (raw, {"applied": False, "reason": "unavailable"})
+                first_box = loc_boxes[0]
+                fields = {
+                    "wm_detected": True,
+                    "wm_reason": f"ocr_locate:{loc_stats.get('reason')};{rm_stats.get('reason')}",
+                    "wm_crop_box": first_box.get("crop_box"),
+                    "wm_crop_text": first_box.get("text", "")[:80],
+                    "wm_keyword": first_box.get("keyword"),
+                    "wm_applied": rm_stats.get("applied"),
+                    "wm_ms": (loc_stats.get("elapsed_ms") or 0) + (rm_stats.get("elapsed_ms") or 0),
+                    "wm_mask_pixels": rm_stats.get("mask_pixels"),
+                    "wm_red_ratio": None,
+                    "wm_probe_path": "ocr_locate",
+                }
+                if rm_stats.get("applied"):
+                    kw = first_box.get("keyword") or ""
+                    _ocr_log(
+                        f"{msg_tag} watermark removed via ocr_locate "
+                        f"keyword={kw} boxes={loc_stats.get('hit_count')} "
+                        f"ms={fields['wm_ms']}",
+                        task_tid=task_tid,
+                    )
+                    return base64.b64encode(cleaned_img).decode("ascii"), fields
+                # OCR 定位到了但去除失败,继续走颜色路兜底
+                _ocr_log(
+                    f"{msg_tag} ocr_locate found kw={first_box.get('keyword')} "
+                    f"but remove failed: {rm_stats.get('reason')}, falling back to color path",
+                    task_tid=task_tid,
+                )
+
+        # ── 原颜色路径:红色 HSV + SiliconFlow 探测 ───────────────────────────
         crop_bytes, crop_stats = _wm.red_region_crop(raw, image_key=image_key)
         if not crop_bytes:
             return b64_data, {
@@ -1776,7 +2171,6 @@ def _maybe_remove_watermark_for_ocr(b64_data, msg_tag, image_key, task_tid):
             fields["wm_reason"] = f"red_crop:{crop_stats.get('reason')};probe_error:{type(exc).__name__}"
             return b64_data, fields
         cleaned_crop = _clean_ocr_text(crop_text)
-        keywords = _load_watermark_keywords()
         hit = _wm.keyword_hit(cleaned_crop, keywords) if hasattr(_wm, "keyword_hit") else None
         fields.update({"wm_crop_text": cleaned_crop[:80], "wm_keyword": hit})
         if not hit:
@@ -1835,40 +2229,6 @@ def _maybe_remove_watermark_for_ocr(b64_data, msg_tag, image_key, task_tid):
         return b64_data, {"wm_applied": False, "wm_reason": f"wm_probe_error:{type(exc).__name__}"}
 
 
-def _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid):
-    b64_data = _prepare_minimax_m3_image_b64(b64_data, msg_tag)
-    url = "http://39.99.128.225:19652/v1/chat/completions"
-    model = _get_minimax_ocr_model()
-    headers = {
-        "Authorization": f"Bearer {_get_minimax_api_key()}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "model": model,
-        "messages": [{"role": "user", "content": [
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_data}"}},
-            {"type": "text", "text": OCR_PROMPT},
-        ]}],
-        "max_tokens": 2000,
-        "temperature": 0.3,
-    }
-    _llm_log(f"{msg_tag} [CALL #{call_num}] POST {url} model={model}", "LLM_CALL", task_tid)
-    req_start = _time.perf_counter()
-    # (连接超时, 读超时):连不上时快速失败、快点触发网络熔断;读仍给足时间
-    response = requests.post(url, headers=headers, json=payload,
-                             timeout=(OCR_MINIMAX_CONNECT_TIMEOUT, OCR_TIMEOUT_SEC))
-    elapsed_ms = int((_time.perf_counter() - req_start) * 1000)
-    _llm_log(
-        f"{msg_tag} [CALL #{call_num}] RESP status={response.status_code} "
-        f"elapsed={elapsed_ms}ms response_body={response.text[:800]}",
-        "LLM_RESP",
-        task_tid,
-    )
-    if response.status_code != 200:
-        raise RuntimeError(f"primary HTTP {response.status_code}: {response.text[:300]}")
-    return _parse_minimax_response(response.json())
-
-
 # SiliconFlow 各模型的 max_tokens(注意 DeepSeek-OCR max_seq_len=8192,需为图片留余量)
 _SF_MAX_TOKENS = {
     "PaddlePaddle/PaddleOCR-VL-1.5": 8000,
@@ -1888,10 +2248,13 @@ def _siliconflow_max_tokens_for_image(model, width, height):
     return _SF_MAX_TOKENS.get(model, 4096)
 
 
-def _call_siliconflow_ocr(b64_data, model, timeout_sec, max_tokens=None):
-    """调用 SiliconFlow OpenAI 兼容接口。返回 (text, finish_reason)。"""
+def _call_siliconflow_ocr(b64_data, model, timeout_sec, max_tokens=None, account=None):
+    """璋冪敤 SiliconFlow OpenAI 鍏煎鎺ュ彛銆傝繑鍥?(text, finish_reason)銆?"""
+    account = account or ((_get_siliconflow_accounts() or [None])[0])
+    api_key = account["api_key"] if account else _get_siliconflow_api_key()
+    url = account.get("url") if account else SILICONFLOW_URL
     headers = {
-        "Authorization": f"Bearer {_get_siliconflow_api_key()}",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
     payload = {
@@ -1903,7 +2266,7 @@ def _call_siliconflow_ocr(b64_data, model, timeout_sec, max_tokens=None):
             {"type": "text", "text": SILICONFLOW_OCR_PROMPT},
         ]}],
     }
-    response = requests.post(SILICONFLOW_URL, headers=headers, json=payload, timeout=timeout_sec)
+    response = requests.post(url, headers=headers, json=payload, timeout=timeout_sec)
     if response.status_code != 200:
         raise RuntimeError(f"siliconflow HTTP {response.status_code}: {response.text[:300]}")
     j = response.json()
@@ -2021,252 +2384,187 @@ def _ocr_one(args, task_tid=None, ctx=None):
     if sf_available:
         b64_data, watermark_fields = _maybe_remove_watermark_for_ocr(b64_data, msg_tag, image_key, task_tid)
 
-    # 1) 主路 Paddle(SiliconFlow):所有 attempt 都优先跑;仅在 Paddle 已尝试但结果不可用时才允许 MiniMax 兜底。
+    # 1) Primary Paddle(SiliconFlow): all attempts stay on the same OCR path.
     if sf_available:
-        sf_pause, sf_pr = _siliconflow_pause_remaining()
-        if sf_pause > 0:
-            fallback_reason = f"siliconflow_paused:{sf_pause}s"
-            _ocr_event(base_event(stage="primary", provider="siliconflow", status="paused",
-                                  fallback_reason=fallback_reason,
-                                  **watermark_fields))
-        else:
-            model = _get_siliconflow_ocr_model()
-            b64_for_paddle = b64_data
-            wm_fields = watermark_fields
-            # 客户端限流:撞 RPM/TPM 前主动等待。限流器是非关键优化,任何异常都不得打断 OCR。
-            try:
-                rl_handle, rl_waited = _sf_rate_limiter.acquire(OCR_SF_TOKEN_RESERVE)
-            except Exception:
-                rl_handle, rl_waited = None, 0.0
-            if rl_waited > 0.5:
-                _ocr_log(f"{msg_tag} siliconflow rate-limit waited {rl_waited:.1f}s", task_tid=task_tid)
-            sf_tokens = OCR_SF_TOKEN_RESERVE
-            t0 = _time.perf_counter()
-            try:
+        sf_pool = _get_siliconflow_account_pool()
+        selected_account = None
+        try:
+            selected_account, sf_pause, sf_pr = sf_pool.acquire_account(OCR_SF_TOKEN_RESERVE)
+            if not selected_account:
+                pause_suffix = f":{sf_pause}s" if sf_pause > 0 else ""
+                fallback_reason = f"siliconflow_paused{pause_suffix}" if sf_pause > 0 else "siliconflow_unavailable"
+                _ocr_event(base_event(stage="primary", provider="siliconflow", status="paused",
+                                      fallback_reason=fallback_reason,
+                                      account_name=None,
+                                      **watermark_fields))
+                if _has_aistudio_token_source():
+                    raw = base64.b64decode(b64_data, validate=False)
+                    text = _call_aistudio_primary(raw, message_id, task_tid, base_event, fallback_reason, reserved_pages=1)
+                    if text is not None:
+                        return (message_id, text)
+                    return (message_id, None)
+                return (message_id, _OCR_RETRY_LATER)
+            else:
+                account_id = selected_account["id"]
+                account_name = selected_account["name"]
+                model = _get_siliconflow_ocr_model(selected_account)
+                b64_for_paddle = b64_data
+                wm_fields = dict(watermark_fields, account_name=account_name)
                 try:
-                    with _paddle_semaphore:
-                        max_tokens = _siliconflow_max_tokens_for_image(model, w, h)
-                        text, finish_reason, sf_tokens = _call_siliconflow_ocr(
-                            b64_for_paddle, model, OCR_PRIMARY_TIMEOUT_SEC, max_tokens=max_tokens
-                        )
-                finally:
+                    rl_handle, rl_waited = selected_account["rate_limiter"].acquire(OCR_SF_TOKEN_RESERVE)
+                except Exception:
+                    rl_handle, rl_waited = None, 0.0
+                if rl_waited > 0.5:
+                    _ocr_log(f"{msg_tag} siliconflow rate-limit waited {rl_waited:.1f}s account={account_name}", task_tid=task_tid)
+                sf_tokens = OCR_SF_TOKEN_RESERVE
+                t0 = _time.perf_counter()
+                try:
                     try:
-                        _sf_rate_limiter.reconcile(rl_handle, sf_tokens)
-                    except Exception:
-                        pass
-                latency_ms = int((_time.perf_counter() - t0) * 1000)
-                cleaned = _clean_ocr_text(text)
-                verdict = _classify_ocr_text(cleaned)
-                truncated = finish_reason == "length"
-                _reset_siliconflow_breaker()
-                if verdict == "good" and not truncated:
-                    _cache_put(img_hash, cleaned, "siliconflow", model)
-                    _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
-                                          prompt_version=PROMPT_VERSION_SILICONFLOW,
-                                          latency_ms=latency_ms, status="success", verdict=verdict,
-                                          finish_reason=finish_reason, output_len=len(cleaned),
-                                          text_preview=cleaned[:200], **wm_fields))
-                    _ocr_log(f"{msg_tag} success provider=siliconflow model={model} "
-                             f"len={len(cleaned)} time={latency_ms}ms", task_tid=task_tid)
-                    return (message_id, cleaned)
-                # Paddle 重复短句/循环幻觉不是 MiniMax 触发条件,只拒绝本次结果。
-                if verdict == "loop" and not truncated:
+                        with _paddle_semaphore:
+                            max_tokens = _siliconflow_max_tokens_for_image(model, w, h)
+                            text, finish_reason, sf_tokens = _call_siliconflow_ocr(
+                                b64_for_paddle, model, OCR_PRIMARY_TIMEOUT_SEC, max_tokens=max_tokens, account=selected_account
+                            )
+                    finally:
+                        try:
+                            selected_account["rate_limiter"].reconcile(rl_handle, sf_tokens)
+                        except Exception:
+                            pass
+                    latency_ms = int((_time.perf_counter() - t0) * 1000)
+                    cleaned = _clean_ocr_text(text)
+                    verdict = _classify_ocr_text(cleaned)
+                    truncated = finish_reason == "length"
+                    _reset_siliconflow_breaker(account_id)
+                    if verdict == "good" and not truncated:
+                        _cache_put(img_hash, cleaned, "siliconflow", model)
+                        _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
+                                              prompt_version=PROMPT_VERSION_SILICONFLOW,
+                                              latency_ms=latency_ms, status="success", verdict=verdict,
+                                              finish_reason=finish_reason, output_len=len(cleaned),
+                                              text_preview=cleaned[:200], **wm_fields))
+                        _ocr_log(f"{msg_tag} success provider=siliconflow model={model} account={account_name} "
+                                 f"len={len(cleaned)} time={latency_ms}ms", task_tid=task_tid)
+                        return (message_id, cleaned)
+                    if verdict == "loop" and not truncated:
+                        _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
+                                              prompt_version=PROMPT_VERSION_SILICONFLOW,
+                                              latency_ms=latency_ms, status="reject", verdict=verdict,
+                                              finish_reason=finish_reason, fallback_reason="loop_rejected",
+                                              output_len=len(cleaned), text_preview=cleaned[:200], **wm_fields))
+                        retry_text = _fallback_after_primary_failure(
+                            b64_data, message_id, task_tid, ctx, base_event, img_hash, w, h, "loop_rejected"
+                        )
+                        if retry_text:
+                            return (message_id, retry_text)
+                        _ocr_log(f"{msg_tag} primary reject loop provider=siliconflow account={account_name} "
+                                 f"time={latency_ms}ms -> no usable aistudio fallback", "WARN", task_tid)
+                        return (message_id, None)
+
+                    fallback_reason = "truncated" if truncated else verdict
+                    if truncated and ctx.get("long_split_segment") and ctx.get("long_split_retry_truncate"):
+                        _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
+                                              prompt_version=PROMPT_VERSION_SILICONFLOW,
+                                              latency_ms=latency_ms, status="retry_split",
+                                              verdict=verdict, finish_reason=finish_reason,
+                                              fallback_reason="truncated_retry_split",
+                                              output_len=len(cleaned), text_preview=cleaned[:200], **wm_fields))
+                        _ocr_log(f"{msg_tag} primary truncated -> retry smaller split account={account_name}",
+                                 "WARN", task_tid)
+                        return (message_id, _LONG_SPLIT_TRUNCATED)
+                    if verdict == "empty" and not truncated and not OCR_PRIMARY_EMPTY_FALLBACK:
+                        _ocr_event(base_event(
+                            stage="primary", provider="siliconflow", model=model,
+                            prompt_version=PROMPT_VERSION_SILICONFLOW, latency_ms=latency_ms,
+                            status="no_text", verdict=verdict, finish_reason=finish_reason,
+                            output_len=0, drop_reason="paddle_empty_no_fallback", **wm_fields))
+                        _ocr_log(
+                            f"{msg_tag} DROP no_text reason=paddle_empty_no_fallback "
+                            f"channel={channel_name} channel_uuid={ctx.get('channel_uuid')} "
+                            f"chat={chat_id} image_key={image_key} account={account_name} "
+                            f"size={size_bytes} dim={w}x{h} time={latency_ms}ms",
+                            "WARN", task_tid)
+                        return (message_id, NO_TEXT)
                     _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
                                           prompt_version=PROMPT_VERSION_SILICONFLOW,
                                           latency_ms=latency_ms, status="reject", verdict=verdict,
-                                          finish_reason=finish_reason, fallback_reason="loop_rejected",
+                                          finish_reason=finish_reason, fallback_reason=fallback_reason,
                                           output_len=len(cleaned), text_preview=cleaned[:200], **wm_fields))
-                    retry_text = _retry_paddle_after_primary_failure(
-                        b64_data, message_id, task_tid, ctx, base_event, img_hash, w, h, "loop_rejected"
+                    retry_text = _fallback_after_primary_failure(
+                        b64_data, message_id, task_tid, ctx, base_event, img_hash, w, h, fallback_reason
                     )
                     if retry_text:
                         return (message_id, retry_text)
-                    _ocr_log(f"{msg_tag} primary reject loop provider=siliconflow "
-                             f"time={latency_ms}ms -> no usable paddle retry", "WARN", task_tid)
-                    return (message_id, None)
-
-                # 主路结果不可用:受控转 MiniMax,但 MiniMax 结果仍要通过质量门控。
-                fallback_reason = "truncated" if truncated else verdict  # empty|loop|truncated
-                if truncated and ctx.get("long_split_segment") and ctx.get("long_split_retry_truncate"):
+                    _ocr_log(f"{msg_tag} primary reject ({fallback_reason}) provider=siliconflow "
+                             f"account={account_name} time={latency_ms}ms -> aistudio fallback exhausted", "WARN", task_tid)
+                except requests.exceptions.Timeout:
+                    latency_ms = int((_time.perf_counter() - t0) * 1000)
+                    fallback_reason = f"timeout>{OCR_PRIMARY_TIMEOUT_SEC}s"
+                    _reset_siliconflow_breaker(account_id)
                     _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
-                                          prompt_version=PROMPT_VERSION_SILICONFLOW,
-                                          latency_ms=latency_ms, status="retry_split",
-                                          verdict=verdict, finish_reason=finish_reason,
-                                          fallback_reason="truncated_retry_split",
-                                          output_len=len(cleaned), text_preview=cleaned[:200], **wm_fields))
-                    _ocr_log(f"{msg_tag} primary truncated -> retry smaller split",
-                             "WARN", task_tid)
-                    return (message_id, _LONG_SPLIT_TRUNCATED)
-                # Paddle 判空:可配置为不二次确认,直接终态"无文字"。
-                if verdict == "empty" and not truncated and not OCR_PRIMARY_EMPTY_FALLBACK:
-                    _ocr_event(base_event(
-                        stage="primary", provider="siliconflow", model=model,
-                        prompt_version=PROMPT_VERSION_SILICONFLOW, latency_ms=latency_ms,
-                        status="no_text", verdict=verdict, finish_reason=finish_reason,
-                        output_len=0, drop_reason="paddle_empty_no_fallback", **wm_fields))
-                    _ocr_log(
-                        f"{msg_tag} DROP no_text reason=paddle_empty_no_fallback "
-                        f"channel={channel_name} channel_uuid={ctx.get('channel_uuid')} "
-                        f"chat={chat_id} image_key={image_key} "
-                        f"size={size_bytes} dim={w}x{h} time={latency_ms}ms",
-                        "WARN", task_tid)
-                    return (message_id, NO_TEXT)
-                _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
-                                      prompt_version=PROMPT_VERSION_SILICONFLOW,
-                                      latency_ms=latency_ms, status="reject", verdict=verdict,
-                                      finish_reason=finish_reason, fallback_reason=fallback_reason,
-                                      output_len=len(cleaned), text_preview=cleaned[:200], **wm_fields))
-                retry_text = _retry_paddle_after_primary_failure(
-                    b64_data, message_id, task_tid, ctx, base_event, img_hash, w, h, fallback_reason
-                )
-                if retry_text:
-                    return (message_id, retry_text)
-                _ocr_log(f"{msg_tag} primary reject ({fallback_reason}) provider=siliconflow "
-                         f"time={latency_ms}ms -> paddle retry exhausted", "WARN", task_tid)
-            except requests.exceptions.Timeout:
-                latency_ms = int((_time.perf_counter() - t0) * 1000)
-                fallback_reason = f"timeout>{OCR_PRIMARY_TIMEOUT_SEC}s"
-                _reset_siliconflow_breaker()
-                _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
-                                      prompt_version=PROMPT_VERSION_SILICONFLOW, latency_ms=latency_ms,
-                                      status="timeout", fallback_reason=fallback_reason, **wm_fields))
-                retry_text = _retry_paddle_after_primary_failure(
-                    b64_data, message_id, task_tid, ctx, base_event, img_hash, w, h, fallback_reason
-                )
-                if retry_text:
-                    return (message_id, retry_text)
-                _ocr_log(f"{msg_tag} primary TIMEOUT>{OCR_PRIMARY_TIMEOUT_SEC}s -> paddle retry exhausted",
-                         "WARN", task_tid)
-            except Exception as exc:
-                latency_ms = int((_time.perf_counter() - t0) * 1000)
-                fallback_reason = f"error:{type(exc).__name__}"
-                if _is_siliconflow_breaker_error(exc):
-                    breaker_paused, breaker_count = _register_siliconflow_breaker_error(str(exc))
-                    if breaker_paused:
-                        _ocr_log(f"{msg_tag} siliconflow breaker pause armed streak={breaker_count} "
-                                 f"window={OCR_SILICONFLOW_BREAKER_WINDOW_SEC}s",
-                                 "WARN", task_tid)
-                else:
-                    _reset_siliconflow_breaker()
-                _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
-                                      prompt_version=PROMPT_VERSION_SILICONFLOW, latency_ms=latency_ms,
-                                      status="error", error_code=str(exc)[:200],
-                                      fallback_reason=fallback_reason, **wm_fields))
-                retry_text = _retry_paddle_after_primary_failure(
-                    b64_data, message_id, task_tid, ctx, base_event, img_hash, w, h, fallback_reason
-                )
-                if retry_text:
-                    return (message_id, retry_text)
-                _ocr_log(f"{msg_tag} primary error {type(exc).__name__}: {exc} -> paddle retry exhausted",
-                         "ERROR", task_tid)
+                                          prompt_version=PROMPT_VERSION_SILICONFLOW, latency_ms=latency_ms,
+                                          status="timeout", fallback_reason=fallback_reason, **wm_fields))
+                    retry_text = _fallback_after_primary_failure(
+                        b64_data, message_id, task_tid, ctx, base_event, img_hash, w, h, fallback_reason
+                    )
+                    if retry_text:
+                        return (message_id, retry_text)
+                    _ocr_log(f"{msg_tag} primary TIMEOUT>{OCR_PRIMARY_TIMEOUT_SEC}s account={account_name} "
+                             f"-> aistudio fallback exhausted", "WARN", task_tid)
+                except Exception as exc:
+                    latency_ms = int((_time.perf_counter() - t0) * 1000)
+                    fallback_reason = f"error:{type(exc).__name__}"
+                    if _is_siliconflow_rate_limit_error(exc):
+                        _reset_siliconflow_breaker(account_id)
+                        _pause_siliconflow(str(exc), pause_sec=OCR_SILICONFLOW_429_PAUSE_SEC, account_id=account_id)
+                        _ocr_log(f"{msg_tag} siliconflow 429 cooldown armed {OCR_SILICONFLOW_429_PAUSE_SEC}s "
+                                 f"account={account_name}", "WARN", task_tid)
+                        _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
+                                              prompt_version=PROMPT_VERSION_SILICONFLOW, latency_ms=latency_ms,
+                                              status="paused", error_code=str(exc)[:200],
+                                              fallback_reason="rate_limited_requeue", **wm_fields))
+                        return (message_id, _OCR_RETRY_LATER)
+                    if _is_siliconflow_breaker_error(exc):
+                        breaker_paused, breaker_count = _register_siliconflow_breaker_error(str(exc), account_id)
+                        if breaker_paused:
+                            _ocr_log(f"{msg_tag} siliconflow breaker pause armed streak={breaker_count} "
+                                     f"window={OCR_SILICONFLOW_BREAKER_WINDOW_SEC}s account={account_name}",
+                                     "WARN", task_tid)
+                    else:
+                        _reset_siliconflow_breaker(account_id)
+                    _ocr_event(base_event(stage="primary", provider="siliconflow", model=model,
+                                          prompt_version=PROMPT_VERSION_SILICONFLOW, latency_ms=latency_ms,
+                                          status="error", error_code=str(exc)[:200],
+                                          fallback_reason=fallback_reason, **wm_fields))
+                    retry_text = _fallback_after_primary_failure(
+                        b64_data, message_id, task_tid, ctx, base_event, img_hash, w, h, fallback_reason
+                    )
+                    if retry_text:
+                        return (message_id, retry_text)
+                    _ocr_log(f"{msg_tag} primary error {type(exc).__name__}: {exc} account={account_name} "
+                             f"-> aistudio fallback exhausted", "ERROR", task_tid)
+        finally:
+            if selected_account:
+                sf_pool.release_account(selected_account["id"])
     elif not sf_available:
         fallback_reason = "no_siliconflow_key"
         _ocr_event(base_event(stage="primary", provider="siliconflow", status="error",
                               error_code="SiliconFlow key not configured",
                               fallback_reason=fallback_reason))
+        if _has_aistudio_token_source():
+            raw = base64.b64decode(b64_data, validate=False)
+            text = _call_aistudio_primary(raw, message_id, task_tid, base_event, fallback_reason, reserved_pages=1)
+            return (message_id, text)
         return (message_id, None)
 
-    # 2) MiniMax: optional emergency fallback after Paddle retry is exhausted.
-    if not OCR_MINIMAX_FALLBACK_ENABLED:
-        if fallback_reason == "empty":
-            _ocr_event(base_event(stage="primary", provider="siliconflow", status="no_text",
-                                  fallback_reason=fallback_reason,
-                                  drop_reason="paddle_empty_after_retry_no_minimax",
-                                  output_len=0))
-            return (message_id, NO_TEXT)
-        _ocr_event(base_event(stage="fallback", provider="minimax", status="disabled",
+    if fallback_reason == "empty":
+        _ocr_event(base_event(stage="primary", provider="siliconflow", status="no_text",
                               fallback_reason=fallback_reason,
-                              error_code="OCR_MINIMAX_FALLBACK_ENABLED=0"))
-        if _should_defer_long_split_segment(ctx, fallback_reason):
-            return (message_id, _OCR_RETRY_LATER)
-        return (message_id, None)
-    if not _has_minimax_key_source():
-        _ocr_event(base_event(stage="fallback", provider="minimax", status="error",
-                              error_code="MiniMax key not configured", fallback_reason=fallback_reason))
-        return (message_id, None)
-    if _is_minimax_disabled():
-        _ocr_event(base_event(stage="fallback", provider="minimax", status="disabled",
-                              fallback_reason=fallback_reason))
-        return (message_id, None)
-    pause_remaining, pause_reason = _minimax_quota_pause_remaining()
-    if pause_remaining > 0:
-        _ocr_event(base_event(stage="fallback", provider="minimax", status="quota_paused",
-                              error_code=f"pause {pause_remaining}s: {pause_reason}",
-                              fallback_reason=fallback_reason))
-        _llm_log(f"{msg_tag} MiniMax quota pause active {pause_remaining}s: {pause_reason}",
-                 "WARN", task_tid)
-        if ctx.get("long_split_segment"):
-            return (message_id, _OCR_RETRY_LATER)
-        return (message_id, None)
-
-    model = _get_minimax_ocr_model()
-    call_num = _increment_llm_count()
-    t0 = _time.perf_counter()
-    try:
-        with _minimax_semaphore:
-            text = _call_minimax_ocr(b64_data, msg_tag, call_num, task_tid)
-    except Exception as exc:
-        latency_ms = int((_time.perf_counter() - t0) * 1000)
-        # 敏感图(1026):永久拒绝,重试无用 → 终态丢弃,避免无限循环
-        if _is_minimax_sensitive_error(exc):
-            _ocr_event(base_event(stage="fallback", provider="minimax", model=model,
-                                  prompt_version=PROMPT_VERSION_MINIMAX, latency_ms=latency_ms,
-                                  status="no_text", error_code=str(exc)[:200],
-                                  fallback_reason=fallback_reason, drop_reason="minimax_sensitive"))
-            _ocr_log(f"{msg_tag} DROP no_text reason=minimax_sensitive channel={channel_name} "
-                     f"image_key={image_key}: {exc}", "WARN", task_tid)
-            return (message_id, NO_TEXT)
-        status = "error"
-        if _is_invalid_minimax_key_error(exc):
-            _disable_minimax(str(exc)); status = "key_invalid"
-        elif _is_minimax_quota_error(exc):
-            _pause_minimax_for_quota(str(exc)); status = "quota_error"
-        elif _is_minimax_network_error(exc):
-            # 网络抽风:短暂熔断,避免反复 90s 硬刚把 worker 槽位占死(拖停 Paddle)
-            _pause_minimax_for_quota("minimax network error", pause_sec=OCR_MINIMAX_NET_PAUSE_SEC)
-            status = "net_pause"
-        _ocr_event(base_event(stage="fallback", provider="minimax", model=model,
-                              prompt_version=PROMPT_VERSION_MINIMAX, latency_ms=latency_ms,
-                              status=status, error_code=str(exc)[:200], fallback_reason=fallback_reason))
-        _llm_log(f"{msg_tag} MiniMax failed: {type(exc).__name__}: {exc}", "ERROR", task_tid)
-        if ctx.get("long_split_segment") and status in ("quota_error", "net_pause"):
-            return (message_id, _OCR_RETRY_LATER)
-        return (message_id, None)
-
-    latency_ms = int((_time.perf_counter() - t0) * 1000)
-    if text:
-        cleaned = _clean_ocr_text(text)
-        verdict = _classify_ocr_text(cleaned)
-        if verdict == "good":
-            _cache_put(img_hash, cleaned, "minimax", model)
-            _ocr_event(base_event(stage="fallback", provider="minimax", model=model,
-                                  prompt_version=PROMPT_VERSION_MINIMAX, latency_ms=latency_ms,
-                                  status="success", verdict=verdict, output_len=len(cleaned),
-                                  fallback_reason=fallback_reason, text_preview=cleaned[:200],
-                                  **watermark_fields))
-            _ocr_log(f"{msg_tag} success provider=minimax len={len(cleaned)} time={latency_ms}ms",
-                     task_tid=task_tid)
-            return (message_id, cleaned)
-        _ocr_event(base_event(stage="fallback", provider="minimax", model=model,
-                              prompt_version=PROMPT_VERSION_MINIMAX, latency_ms=latency_ms,
-                              status="reject", verdict=verdict, output_len=len(cleaned),
-                              fallback_reason=fallback_reason, text_preview=cleaned[:200],
-                              **watermark_fields))
-        _ocr_log(f"{msg_tag} reject provider=minimax verdict={verdict} len={len(cleaned)} "
-                 f"time={latency_ms}ms", "WARN", task_tid)
-        return (message_id, None)
-
-    # MiniMax 也判空 → 终态"无文字",从队列移除,不再churn
-    _ocr_event(base_event(stage="fallback", provider="minimax", model=model,
-                          prompt_version=PROMPT_VERSION_MINIMAX, latency_ms=latency_ms,
-                          status="no_text", fallback_reason=fallback_reason, output_len=0,
-                          drop_reason="minimax_empty"))
-    _ocr_log(
-        f"{msg_tag} DROP no_text reason=minimax_empty channel={channel_name} "
-        f"channel_uuid={ctx.get('channel_uuid')} chat={chat_id} image_key={image_key} "
-        f"size={size_bytes} dim={w}x{h} time={latency_ms}ms", "WARN", task_tid)
-    return (message_id, NO_TEXT)
-
+                              drop_reason="paddle_empty_after_aistudio_fallback",
+                              output_len=0))
+        return (message_id, NO_TEXT)
+    if _should_defer_long_split_segment(ctx, fallback_reason):
+        return (message_id, _OCR_RETRY_LATER)
+    return (message_id, None)
 
 def ocr(image_path_or_base64, message_id=None, task_tid=None, ctx=None):
     _, text = _ocr_one((image_path_or_base64, message_id), task_tid=task_tid, ctx=ctx)
@@ -2366,6 +2664,88 @@ def ocr_batch(items, max_workers=None, task_tid=None, contexts=None):
         f"elapsed={elapsed_ms}ms today_llm_calls={total_llm}",
         task_tid=task_tid,
     )
+    return results
+
+
+def _ocr_one_aistudio_only(args, task_tid=None, ctx=None):
+    """AIStudio-only OCR pass used by the deferred failed queue."""
+    image_path_or_base64, message_id = args
+    ctx = ctx or {}
+    _load_runtime_tunables()
+    image_key = ctx.get("image_key")
+    channel_name = ctx.get("channel_name")
+    chat_id = ctx.get("chat_id")
+    attempts = int(ctx.get("attempts") or 0)
+    msg_tag = f"[msg_id={message_id}]" if message_id else "[msg_id=unknown]"
+
+    if not _has_aistudio_token_source():
+        return (message_id, _OCR_RETRY_LATER)
+
+    try:
+        b64_data = _resolve_b64(image_path_or_base64)
+    except Exception as exc:
+        _ocr_log(f"{msg_tag} failed_queue image load failed: {exc}", "ERROR", task_tid)
+        return (message_id, None)
+
+    img_hash = _image_sha256(b64_data)
+    size_bytes, w, h = _image_meta(b64_data)
+
+    def base_event(**extra):
+        ev = {
+            "channel_name": channel_name,
+            "channel_uuid": ctx.get("channel_uuid"),
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "image_key": image_key,
+            "image_size": size_bytes,
+            "dimensions": f"{w}x{h}",
+            "attempts": attempts,
+            "image_hash": img_hash[:16],
+            "task_tid": task_tid,
+        }
+        ev.update(extra)
+        return ev
+
+    try:
+        raw = base64.b64decode(b64_data, validate=False)
+    except Exception as exc:
+        _ocr_log(f"{msg_tag} failed_queue decode failed: {exc}", "ERROR", task_tid)
+        return (message_id, None)
+
+    return (
+        message_id,
+        _call_aistudio_ocr(
+            raw,
+            message_id,
+            task_tid,
+            base_event,
+            "failed_queue",
+            reserved_pages=1,
+            stage="failed_queue",
+        ),
+    )
+
+
+def ocr_aistudio_only_batch(items, max_workers=None, task_tid=None, contexts=None):
+    """Batch AIStudio-only OCR used after the main queue drains."""
+    if not items:
+        return []
+    if contexts is None:
+        contexts = [None] * len(items)
+    workers = max(1, min(max_workers or OCR_MAX_WORKERS, 4))
+    results = [None] * len(items)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = {
+            executor.submit(_ocr_one_aistudio_only, item, task_tid, contexts[idx]): idx
+            for idx, item in enumerate(items)
+        }
+        for future in concurrent.futures.as_completed(futures):
+            idx = futures[future]
+            try:
+                _, text = future.result()
+                results[idx] = text
+            except Exception:
+                results[idx] = None
     return results
 
 

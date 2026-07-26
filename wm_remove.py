@@ -1120,6 +1120,183 @@ def remove_red_watermark(image_bytes, image_key=None, min_ratio=None, crop_box=N
         return image_bytes, stats
 
 
+def _glyph_mask_in_roi(roi, quad_mask=None, aggressive=False):
+    """
+    在 ROI 内提取"笔画掩膜",与颜色无关,因此支持任意形状/任意颜色的水印文字。
+
+    原理:文字是叠在背景上的高频细结构。
+    1) 用大核形态学 close/open 估计"没有文字时的背景"(close 抹掉暗字, open 抹掉亮字);
+    2) 残差 = |ROI - 背景估计|,文字笔画残差大、平滑背景残差≈0;
+    3) 对残差做 Otsu 自适应阈值 → 笔画掩膜。不依赖任何颜色先验。
+
+    quad_mask: OCR 四点框栅格化掩膜(限制在真实文字多边形内,避免吃到框角的正文)。
+    """
+    h, w = roi.shape[:2]
+    gray = _cv2.cvtColor(roi, _cv2.COLOR_BGR2GRAY)
+
+    # 结构元尺寸按文字高度自适应:要大于笔画宽度、小于字高
+    k = max(3, int(min(h, w) * 0.6) | 1)
+    k = min(k, 31)
+    kernel = _cv2.getStructuringElement(_cv2.MORPH_ELLIPSE, (k, k))
+    bg_dark = _cv2.morphologyEx(gray, _cv2.MORPH_CLOSE, kernel)   # 抹掉暗字
+    bg_light = _cv2.morphologyEx(gray, _cv2.MORPH_OPEN, kernel)   # 抹掉亮字
+
+    resid_dark = _cv2.absdiff(bg_dark, gray)   # 暗字残差
+    resid_light = _cv2.absdiff(gray, bg_light)  # 亮字残差
+    resid = _cv2.max(resid_dark, resid_light)
+
+    # 彩色残差:水印常是彩字叠在灰底上,饱和度通道能补上灰度对比弱的部分
+    hsv = _cv2.cvtColor(roi, _cv2.COLOR_BGR2HSV)
+    sat = hsv[:, :, 1]
+    bg_sat = _cv2.morphologyEx(sat, _cv2.MORPH_OPEN, kernel)
+    resid_sat = _cv2.absdiff(sat, bg_sat)
+    resid = _cv2.max(resid, resid_sat)
+
+    resid = _cv2.GaussianBlur(resid, (3, 3), 0)
+    nz = resid[resid > 0]
+    if nz.size == 0:
+        return _np.zeros((h, w), dtype="uint8")
+
+    otsu_t, mask = _cv2.threshold(resid, 0, 255, _cv2.THRESH_BINARY + _cv2.THRESH_OTSU)
+    floor_t = 8 if aggressive else 12
+    if otsu_t < floor_t:
+        mask = (resid >= floor_t).astype("uint8") * 255
+    if aggressive:
+        # 兜底再取一层更低阈值,吃掉抗锯齿/半透明边缘
+        low = max(6, int(otsu_t * 0.5))
+        mask = _cv2.bitwise_or(mask, (resid >= low).astype("uint8") * 255)
+
+    if quad_mask is not None:
+        mask = _cv2.bitwise_and(mask, quad_mask)
+
+    # 连通笔画、去掉孤立噪点
+    mask = _cv2.morphologyEx(mask, _cv2.MORPH_CLOSE,
+                             _cv2.getStructuringElement(_cv2.MORPH_ELLIPSE, (3, 3)), iterations=1)
+    num, labels, stats, _ = _cv2.connectedComponentsWithStats(mask, 8)
+    kept = _np.zeros((h, w), dtype="uint8")
+    min_area = 2 if aggressive else 3
+    for idx in range(1, num):
+        area = int(stats[idx][4])
+        if area >= min_area:
+            kept[labels == idx] = 255
+    return kept
+
+
+def remove_text_in_boxes(image_bytes, boxes, image_key=None, aggressive=True, pad=2):
+    """
+    删除给定框内的文字(任意颜色/任意形状),用 inpaint 补回背景。
+
+    boxes: [{"box": (x0,y0,x1,y1), "quad": [(x,y)x4] 可选}, ...]
+           框应由 wm_text_locate(本地 OCR)给出,已贴合水印文字行。
+
+    与 remove_red_watermark / remove_watermark_by_dynamic_color 的区别:
+    **完全不依赖颜色先验**。框内一切"叠在背景上的笔画"都抹掉,所以红/紫/白/描边/
+    半透明/艺术字都能处理。安全性来自"框是 OCR 定位的水印行",而不是来自颜色阈值。
+    """
+    t0 = _time.perf_counter()
+    stats = {
+        "image_key": image_key,
+        "applied": False,
+        "in_bytes": len(image_bytes) if image_bytes else 0,
+        "out_bytes": 0,
+        "dims": "0x0",
+        "mask_pixels": 0,
+        "box_count": 0,
+        "elapsed_ms": 0,
+        "reason": "",
+    }
+    if not _ensure_cv2():
+        stats["reason"] = f"cv2_unavailable:{_import_err}"
+        stats["out_bytes"] = stats["in_bytes"]
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return image_bytes, stats
+    if not boxes:
+        stats["reason"] = "no_boxes"
+        stats["out_bytes"] = stats["in_bytes"]
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return image_bytes, stats
+    try:
+        buf = _np.frombuffer(image_bytes, dtype="uint8")
+        img = _cv2.imdecode(buf, _cv2.IMREAD_COLOR)
+        if img is None:
+            stats["reason"] = "decode_failed"
+            stats["out_bytes"] = stats["in_bytes"]
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return image_bytes, stats
+        h, w = img.shape[:2]
+        stats["dims"] = f"{w}x{h}"
+
+        full_mask = _np.zeros((h, w), dtype="uint8")
+        used = 0
+        for entry in boxes:
+            raw_box = entry.get("box") if isinstance(entry, dict) else entry
+            if isinstance(raw_box, str):
+                raw_box = _parse_crop_box(raw_box)
+            if not raw_box or len(raw_box) != 4:
+                continue
+            x0, y0, x1, y1 = _clip_box(raw_box[0] - pad, raw_box[1] - pad,
+                                       raw_box[2] + pad, raw_box[3] + pad, w, h)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            roi = img[y0:y1, x0:x1]
+            if roi.size == 0:
+                continue
+
+            quad_mask = None
+            quad = entry.get("quad") if isinstance(entry, dict) else None
+            if quad and len(quad) >= 3:
+                quad_mask = _np.zeros((y1 - y0, x1 - x0), dtype="uint8")
+                pts = _np.array([[int(px) - x0, int(py) - y0] for px, py in quad], dtype="int32")
+                _cv2.fillPoly(quad_mask, [pts], 255)
+                # 四点框贴太紧,外扩一点吃掉笔画外沿
+                quad_mask = _cv2.dilate(
+                    quad_mask,
+                    _cv2.getStructuringElement(_cv2.MORPH_ELLIPSE, (9, 9)),
+                    iterations=1,
+                )
+
+            glyphs = _glyph_mask_in_roi(roi, quad_mask=quad_mask, aggressive=aggressive)
+            if _cv2.countNonZero(glyphs) == 0:
+                continue
+            full_mask[y0:y1, x0:x1] = _cv2.bitwise_or(full_mask[y0:y1, x0:x1], glyphs)
+            used += 1
+
+        stats["box_count"] = used
+        if used == 0 or _cv2.countNonZero(full_mask) == 0:
+            stats["reason"] = "empty_glyph_mask"
+            stats["out_bytes"] = stats["in_bytes"]
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return image_bytes, stats
+
+        # 膨胀让 inpaint 覆盖抗锯齿边缘,否则会留彩色描边
+        grow = 3 if aggressive else 2
+        full_mask = _cv2.dilate(
+            full_mask,
+            _cv2.getStructuringElement(_cv2.MORPH_ELLIPSE, (grow * 2 + 1, grow * 2 + 1)),
+            iterations=1,
+        )
+        stats["mask_pixels"] = int(_cv2.countNonZero(full_mask))
+        restored = _cv2.inpaint(img, full_mask, 4, _cv2.INPAINT_TELEA)
+
+        ok, enc = _cv2.imencode(".jpg", restored, [int(_cv2.IMWRITE_JPEG_QUALITY), 92])
+        if not ok:
+            stats["reason"] = "encode_failed"
+            stats["out_bytes"] = stats["in_bytes"]
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return image_bytes, stats
+        out = enc.tobytes()
+        stats["applied"] = True
+        stats["out_bytes"] = len(out)
+        stats["reason"] = f"glyph_inpaint:{used}box"
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return out, stats
+    except Exception as exc:
+        stats["reason"] = f"error:{type(exc).__name__}:{exc}"[:160]
+        stats["out_bytes"] = stats["in_bytes"]
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return image_bytes, stats
+
+
 def prepare_short_text_strip(image_bytes, image_key=None, scale=None):
     """Preprocess tiny text strips where a red watermark overlaps black text."""
     t0 = _time.perf_counter()

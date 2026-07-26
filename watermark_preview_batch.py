@@ -33,6 +33,11 @@ from lark_client import BASE_DIR, build_env, run_lark
 from image_meta import image_dims_from_bytes
 import wm_remove
 
+try:
+    import wm_text_locate as _wm_locate
+except Exception:
+    _wm_locate = None
+
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
@@ -531,6 +536,54 @@ def probe_crop_ocr(crop_bytes: bytes, timeout_sec: int = 30) -> str:
 
 def _process_one_pass(raw: bytes, image_key: str, keywords: List[str]) -> Tuple[bytes, dict]:
     original_ext = detect_image_ext(raw)
+
+    # ── 快速路径:本地 RapidOCR 精准定位水印行 ──────────────────────────────────
+    if _wm_locate is not None and getattr(_wm_locate, "WM_OCR_LOCATE", True):
+        try:
+            loc_boxes, loc_stats = _wm_locate.locate_watermark_boxes(raw, keywords, image_key=image_key)
+            if loc_boxes:
+                out, rm_stats = wm_remove.remove_text_in_boxes(
+                    raw, loc_boxes, image_key=image_key, aggressive=True
+                )
+                first = loc_boxes[0]
+                # 合并多个命中框为一个代表框(用于 manifest 记录)
+                xs = [b["box"][0] for b in loc_boxes] + [b["box"][2] for b in loc_boxes]
+                ys = [b["box"][1] for b in loc_boxes] + [b["box"][3] for b in loc_boxes]
+                union_cb = f"{min(xs)},{min(ys)},{max(xs)},{max(ys)}"
+                kw_list = " | ".join(dict.fromkeys(b["keyword"] for b in loc_boxes))
+                fields = {
+                    "wm_detected": True,
+                    "wm_reason": f"ocr_locate | {rm_stats.get('reason', '')}",
+                    "wm_candidate_count": len(loc_boxes),
+                    "original_ext": original_ext,
+                    "wm_crop_box": union_cb,
+                    "wm_probe_variant": "ocr_locate",
+                    "wm_crop_text": first.get("text", "")[:160],
+                    "wm_keyword": first.get("keyword"),
+                    "wm_applied": rm_stats.get("applied"),
+                    "wm_ms": (loc_stats.get("elapsed_ms") or 0) + (rm_stats.get("elapsed_ms") or 0),
+                    "wm_mask_pixels": rm_stats.get("mask_pixels"),
+                    "wm_target_box": union_cb,
+                    "wm_seed_box": union_cb,
+                    "wm_retry_applied": False,
+                    "wm_retry_mask_pixels": 0,
+                    "wm_eval_score": 0,
+                    "wm_eval_text": "",
+                    "wm_eval_mode": "glyph_inpaint",
+                    "wm_match_count": len(loc_boxes),
+                    "wm_focus_match_count": len(loc_boxes),
+                    "wm_pass_regions": 1,
+                    "wm_pass_keywords": kw_list,
+                    "wm_pass_count": 1,
+                }
+                if rm_stats.get("applied"):
+                    return encode_with_original_ext(raw, out, original_ext), fields
+                # 定位到但去除失败,透传给 caller,让外层 process_one 走颜色路兜底
+                return raw, fields
+        except Exception:
+            pass
+
+    # ── 原颜色路径:HSV 聚类 + 外部 OCR 探针 ────────────────────────────────────
     candidates, cand_stats = wm_remove.watermark_candidate_crops(raw, image_key=image_key)
     fields = {
         "wm_detected": bool(candidates),
