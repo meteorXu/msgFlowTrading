@@ -64,6 +64,59 @@ class OcrRetryPipelineTests(unittest.TestCase):
         self.assertEqual(decision["filtered_entries"], [entry])
         self.assertEqual(decision["successful_messages"], [])
 
+    def test_failed_ocr_stops_retrying_at_max_attempts(self):
+        """到达上限的条目移出重试队列,防止同一张图无限重投。"""
+        below = {"feishuMsgId": "msg-1", "imageKey": "img-1", "attempts": 2}
+        at_limit = {"feishuMsgId": "msg-2", "imageKey": "img-2", "attempts": 3}
+        over = {"feishuMsgId": "msg-3", "imageKey": "img-3", "attempts": 99}
+
+        decision = process_ocr_retry_results(
+            [below, at_limit, over],
+            {"img-1": "", "img-2": "", "img-3": ""},
+            {},
+            max_attempts=4,
+        )
+
+        # attempts+1 后未到 4 的继续重试
+        self.assertEqual(
+            [(e["imageKey"], e["attempts"]) for e in decision["still_pending"]],
+            [("img-1", 3)],
+        )
+        # attempts+1 后 >= 4 的转入 exhausted
+        self.assertEqual(
+            [(e["imageKey"], e["attempts"]) for e in decision["exhausted_entries"]],
+            [("img-2", 4), ("img-3", 100)],
+        )
+
+    def test_max_attempts_does_not_block_successful_ocr(self):
+        """attempts 很高但本次 OCR 成功的,仍要正常入库,不能被上限拦掉。"""
+        entry = {"feishuMsgId": "msg-1", "imageKey": "img-1", "attempts": 99}
+        decision = process_ocr_retry_results(
+            [entry],
+            {"img-1": "识别出的正文内容"},
+            {},
+            max_attempts=4,
+        )
+
+        self.assertEqual(len(decision["successful_messages"]), 1)
+        self.assertEqual(decision["exhausted_entries"], [])
+        self.assertEqual(decision["still_pending"], [])
+
+    def test_retry_later_marker_not_counted_toward_max_attempts(self):
+        """限流类 retry_later 不该消耗重试次数(不是图片本身的问题)。"""
+        entry = {"feishuMsgId": "msg-1", "imageKey": "img-1", "attempts": 3}
+        decision = process_ocr_retry_results(
+            [entry],
+            {"img-1": "RETRY_LATER"},
+            {},
+            retry_later_markers=["RETRY_LATER"],
+            max_attempts=4,
+        )
+
+        self.assertEqual(decision["exhausted_entries"], [])
+        self.assertEqual(len(decision["still_pending"]), 1)
+        self.assertEqual(decision["still_pending"][0]["attempts"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

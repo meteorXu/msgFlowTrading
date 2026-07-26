@@ -908,6 +908,51 @@ def _extract_aistudio_markdown_text(result_obj):
     return "\n\n".join(texts).strip()
 
 
+def _sniff_image_ext(raw_bytes):
+    """按文件头判断真实格式,不看文件名。"""
+    b = raw_bytes or b""
+    if b[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if b[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if b[:2] == b"BM":
+        return "bmp"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "webp"
+    return ""
+
+
+def _ensure_jpeg_bytes(raw_bytes):
+    """
+    把任意图片字节转成真正的 JPEG。
+
+    为什么需要:AiStudio 上传写死了 ("ocr.jpg", image/jpeg),但传进来的字节
+    可能是 PNG/WebP/GIF——接口按真实内容校验,于是报
+    `HTTP 400 code 10004 文件格式不支持` 或 `422`。
+    实测 2026-07-26 一天内 780+ 次 failed_queue 调用全是这个错,
+    每次都白跑一趟并计入配额。
+
+    转换失败(没 cv2 等)时原样返回,不阻断调用。
+    """
+    ext = _sniff_image_ext(raw_bytes)
+    if ext == "jpg":
+        return raw_bytes, "jpg"
+    try:
+        import cv2  # type: ignore
+        import numpy as np  # type: ignore
+        img = cv2.imdecode(np.frombuffer(raw_bytes, dtype="uint8"), cv2.IMREAD_COLOR)
+        if img is None:
+            return raw_bytes, ext or "unknown"
+        ok, enc = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+        if not ok:
+            return raw_bytes, ext or "unknown"
+        return enc.tobytes(), f"{ext or 'unknown'}->jpg"
+    except Exception:
+        return raw_bytes, ext or "unknown"
+
+
 def _call_aistudio_ocr_bytes(raw_bytes, timeout_sec, pages=1):
     token = _get_aistudio_api_token()
     headers = {"Authorization": f"bearer {token}"}
@@ -922,7 +967,10 @@ def _call_aistudio_ocr_bytes(raw_bytes, timeout_sec, pages=1):
     reserved_pages = _reserve_aistudio_pages(pages)
     success = False
     try:
-        files = {"file": ("ocr.jpg", raw_bytes, "image/jpeg")}
+        jpeg_bytes, fmt_note = _ensure_jpeg_bytes(raw_bytes)
+        if fmt_note != "jpg":
+            _ocr_log(f"[aistudio] normalized upload format {fmt_note}", "INFO", None)
+        files = {"file": ("ocr.jpg", jpeg_bytes, "image/jpeg")}
         response = requests.post(AISTUDIO_OCR_JOB_URL, headers=headers, data=payload, files=files, timeout=timeout_sec)
         if response.status_code != 200:
             raise RuntimeError(f"aistudio HTTP {response.status_code}: {response.text[:300]}")

@@ -281,6 +281,19 @@ def _handle_channel_batch(channel_uuid, queue, batch, retry_results, cfg, filter
     failed_ocr_entries = retry_decision["still_pending"]
     for entry in failed_ocr_entries:
         update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_failed", ocrAttempts=entry["attempts"])
+    # 到达 OCR_MAX_ATTEMPTS 的条目:降级进 failed outbox(低频重试层),
+    # 不再占用主重试队列,防止无限循环把 OCR 配额吃光。
+    exhausted_entries = retry_decision.get("exhausted_entries") or []
+    for entry in exhausted_entries:
+        update_message_state(
+            channel_uuid, entry.get("feishuMsgId"),
+            ocrStatus="ocr_failed", ocrAttempts=entry.get("attempts"),
+        )
+    if exhausted_entries:
+        print(
+            f"[OCR][consumer] {len(exhausted_entries)} image(s) hit max attempts "
+            f"channel={group_name}, demoted to failed outbox"
+        )
     for entry in retry_decision["filtered_entries"]:
         update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
 
@@ -309,10 +322,10 @@ def _handle_channel_batch(channel_uuid, queue, batch, retry_results, cfg, filter
                     if original:
                         main_requeue.append(original)
 
-    if failed_ocr_entries:
+    if failed_ocr_entries or exhausted_entries:
         enqueue_ocr_retry_entries(
             channel_uuid,
-            failed_ocr_entries,
+            list(failed_ocr_entries) + list(exhausted_entries),
             load_ocr_failed_outbox,
             save_ocr_failed_outbox,
         )
