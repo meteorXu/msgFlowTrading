@@ -17,3 +17,4 @@ Thumbs.db
 .env.local
 _params_msg.json
 head_version.txt
+models/*.pt

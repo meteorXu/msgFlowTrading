@@ -117,11 +117,20 @@ def _keyword_hit_strict(text: str, keywords) -> str:
         # --- id:NNNNN 类 (e.g. "id:100079") ---
         if nk.startswith("id") and any(c.isdigit() for c in nk):
             digits = "".join(c for c in nk if c.isdigit())
-            text_digits = "".join(c for c in (adj or norm) if c.isdigit())
-            # 要求完整数字串出现在文本中 (不能是被截断的子串)
-            if len(digits) >= 5 and digits in text_digits:
-                return raw_kw
-            continue
+            text_work = adj or norm
+            text_digits = "".join(c for c in text_work if c.isdigit())
+            if len(digits) < 5 or digits not in text_digits:
+                continue
+            # 必须同时出现 "id" 字样,否则任何含该数字串的正文都会被误判。
+            # 实测误报:"资料来源：汽车之家、各品牌官网：100079" 命中 id:100079。
+            if "id" not in text_work:
+                continue
+            # 正文行通常很长且含大量非数字内容;水印行是 "ID:100079" 这种短串。
+            # 用"数字+id 占比"过滤掉长正文。
+            core_len = len(digits) + 2
+            if len(text_work) > core_len * 3:
+                continue
+            return raw_kw
         # --- prp 类 (e.g. "prp7878") ---
         if nk.startswith("prp"):
             digits = "".join(c for c in nk if c.isdigit())
@@ -142,9 +151,15 @@ def _keyword_hit_strict(text: str, keywords) -> str:
             if len(nk) < 5:
                 continue  # 太短,过于宽泛
             text_digits = "".join(c for c in norm if c.isdigit())
-            if nk in text_digits:
-                return raw_kw
-            continue
+            if nk not in text_digits:
+                continue
+            # 纯数字水印(如 100079)是"孤立短串";正文里同样的数字可能是
+            # 引用来源/统计值。实测误报:
+            # "资料来源：汽车之家、各品牌官网：100079"。
+            # 要求整行基本就是这个数字(允许少量前后缀),否则视为正文。
+            if len(norm) > len(nk) * 2 + 4:
+                continue
+            return raw_kw
         # --- 普通关键词 ---
         # CJK 与纯 ASCII 分别定阈:3 个汉字的信息量已足够专指(如"小植物"),
         # 而 3 个拉丁字符太宽泛,要求 4 起。
@@ -217,6 +232,127 @@ def detect_text_lines(image_bytes):
         return lines, "ok"
     except Exception as exc:
         return [], f"error:{type(exc).__name__}:{exc}"[:160]
+
+
+def _fuzzy_keyword_hit(text: str, keywords) -> str:
+    """
+    容错关键词匹配,专用于"颜色候选框的 crop-OCR 确认"。
+
+    为什么需要:半透明水印裁剪放大后 OCR 常出错字
+    (实测 `加小植物微信：prp7878` → `加小模物微信4%rp7878`,"植"→"模","p"→"%")。
+    严格匹配器会拒掉,导致真水印漏抹。这里允许少量字符不匹配。
+
+    只在颜色已经确认同色的候选框上使用——颜色 + 模糊文字双重条件,
+    仍然足以排除同色正文(行情数字裁剪后 OCR 读空,不会命中任何关键词)。
+    """
+    norm = _normalize(text)
+    if not norm:
+        return ""
+    for kw in (keywords or []):
+        raw_kw = str(kw or "")
+        if raw_kw.startswith("regex:"):
+            continue
+        nk = _normalize(raw_kw)
+        if len(nk) < 4:
+            continue
+
+        # --- 判据 1: CJK 字符集重叠 ---
+        # OCR 错字是"字形相近的替换"(植→模、信→角),但不会把所有字都认错。
+        # 用"关键词汉字有多少出现在识别文本里"衡量,与位置无关,对插入/删除鲁棒。
+        kw_cjk = [c for c in nk if "一" <= c <= "鿿"]
+        if len(kw_cjk) >= 3:
+            present = sum(1 for c in kw_cjk if c in norm)
+            if present / len(kw_cjk) >= 0.5:
+                return raw_kw
+
+        # --- 判据 2: prp+数字 的骨架 ---
+        # `prp7878` 常被读成 `4%rp7878` / `%rp7` —— 字母被吃但数字尾巴还在。
+        if nk.startswith("prp"):
+            digits = "".join(c for c in nk if c.isdigit())
+            tdigits = "".join(c for c in norm if c.isdigit())
+            # "rp" 残留 + 数字前缀命中即可
+            if "rp" in norm and digits and digits[:3] in tdigits:
+                return raw_kw
+    return ""
+
+
+def confirm_boxes_by_crop_ocr(image_bytes, cand_boxes, keywords, upscale=3, fuzzy=True):
+    """
+    对候选框逐个裁剪放大后单独跑 OCR,只保留"确实读出水印关键词"的框。
+
+    用途:颜色兜底路(wm_remove.find_same_color_watermark_boxes)会把同色正文
+    (行情红涨幅数字等)一起抓进来。整图 OCR 读不出半透明水印,但把小框
+    **裁出来放大**后往往能读出——用这个来给颜色候选做语义确认,
+    避免误抹正文。
+
+    返回 (confirmed_boxes, stats)。
+    """
+    t0 = _time.perf_counter()
+    stats = {"image_key": image_key_of(cand_boxes), "checked": 0, "confirmed": 0,
+             "elapsed_ms": 0, "reason": ""}
+    engine = _ensure_engine()
+    if engine is None or not cand_boxes:
+        stats["reason"] = "engine_unavailable" if engine is None else "no_candidates"
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return [], stats
+    try:
+        import cv2  # type: ignore
+        import numpy as np  # type: ignore
+        buf = np.frombuffer(image_bytes, dtype="uint8")
+        img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+        if img is None:
+            stats["reason"] = "decode_failed"
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return [], stats
+        h, w = img.shape[:2]
+        out = []
+        for entry in cand_boxes:
+            box = entry.get("box") if isinstance(entry, dict) else entry
+            if not box or len(box) != 4:
+                continue
+            # 裁剪时留白,给 OCR 上下文
+            px = max(4, int((box[2] - box[0]) * 0.08))
+            py = max(4, int((box[3] - box[1]) * 0.25))
+            x0 = max(0, box[0] - px); y0 = max(0, box[1] - py)
+            x1 = min(w, box[2] + px); y1 = min(h, box[3] + py)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            crop = img[y0:y1, x0:x1]
+            if crop.size == 0:
+                continue
+            stats["checked"] += 1
+            ch, cw = crop.shape[:2]
+            sc = max(1, int(upscale))
+            if max(ch, cw) * sc <= 2400:
+                crop = cv2.resize(crop, (cw * sc, ch * sc), interpolation=cv2.INTER_CUBIC)
+            try:
+                with _call_lock:
+                    res, _el = engine(crop)
+            except Exception:
+                continue
+            text = " ".join(str(it[1]) for it in (res or []))
+            hit = _keyword_hit_strict(text, keywords)
+            if not hit and fuzzy:
+                hit = _fuzzy_keyword_hit(text, keywords)
+            if not hit:
+                continue
+            e2 = dict(entry)
+            e2["text"] = text[:120]
+            e2["keyword"] = hit
+            e2["source"] = "color_match_ocr_confirmed"
+            out.append(e2)
+        stats["confirmed"] = len(out)
+        stats["reason"] = "confirmed" if out else "none_confirmed"
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return out, stats
+    except Exception as exc:
+        stats["reason"] = f"error:{type(exc).__name__}:{exc}"[:160]
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return [], stats
+
+
+def image_key_of(_boxes):
+    return None
 
 
 def locate_watermark_boxes(image_bytes, keywords, image_key=None):

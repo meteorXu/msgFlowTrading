@@ -51,9 +51,26 @@ WM_DYNAMIC_OUTLINE_BIAS = int(os.environ.get("WM_DYNAMIC_OUTLINE_BIAS", "26"))
 WM_DYNAMIC_COMPONENT_MIN_PIXELS = int(os.environ.get("WM_DYNAMIC_COMPONENT_MIN_PIXELS", "10"))
 WM_DYNAMIC_MAX_PALETTE = int(os.environ.get("WM_DYNAMIC_MAX_PALETTE", "4"))
 
+# remove_text_in_boxes: glyph-coverage window for using residual mask vs forced quad inpaint
+_MIN_GLYPH_FRAC = float(os.environ.get("WM_MIN_GLYPH_FRAC", "0.04"))   # too low  → residual missed strokes
+_MAX_GLYPH_FRAC = float(os.environ.get("WM_MAX_GLYPH_FRAC", "0.82"))   # too high → masked background too
+
+# find_same_color_watermark_boxes: recover watermark instances OCR could not read
+WM_SAME_COLOR_HUE_DELTA = int(os.environ.get("WM_SAME_COLOR_HUE_DELTA", "10"))
+WM_SAME_COLOR_MIN_AREA = int(os.environ.get("WM_SAME_COLOR_MIN_AREA", "24"))
+
+# 选择 MI-GAN 而非 TELEA 的门槛(掩膜外圈环带的纹理丰富度)
+WM_MIGAN_MIN_EDGE = float(os.environ.get("WM_MIGAN_MIN_EDGE", "0.06"))
+WM_MIGAN_MIN_STD = float(os.environ.get("WM_MIGAN_MIN_STD", "28"))
+
 _cv2 = None
 _np = None
 _import_err = None
+
+try:
+    import wm_inpaint_migan as _migan  # 深度修复后端;缺依赖时自动回退 TELEA
+except Exception:
+    _migan = None
 
 
 def _ensure_cv2():
@@ -1182,16 +1199,54 @@ def _glyph_mask_in_roi(roi, quad_mask=None, aggressive=False):
     return kept
 
 
-def remove_text_in_boxes(image_bytes, boxes, image_key=None, aggressive=True, pad=2):
+def _neighborhood_is_textured(img, mask, min_edge_density=None, min_std=None):
     """
-    删除给定框内的文字(任意颜色/任意形状),用 inpaint 补回背景。
+    判断掩膜周边是否"有内容",用来决定修复引擎。
 
-    boxes: [{"box": (x0,y0,x1,y1), "quad": [(x,y)x4] 可选}, ...]
-           框应由 wm_text_locate(本地 OCR)给出,已贴合水印文字行。
+    只看掩膜外圈的环带(不含掩膜本身,那里是水印),统计边缘密度与灰度标准差:
+      - 环带有明显结构(正文/人像/图表) → MI-GAN 能借上下文重建,效果好
+      - 环带接近纯色(深色背景/大片留白) → MI-GAN 缺上下文会生成噪声伪影,
+        改用 TELEA 平滑填充更干净
+    """
+    try:
+        k = _cv2.getStructuringElement(_cv2.MORPH_ELLIPSE, (41, 41))
+        ring = _cv2.subtract(_cv2.dilate(mask, k, iterations=1), mask)
+        if _cv2.countNonZero(ring) < 200:
+            return False
+        gray = _cv2.cvtColor(img, _cv2.COLOR_BGR2GRAY)
+        gx = _cv2.Sobel(gray, _cv2.CV_32F, 1, 0, ksize=3)
+        gy = _cv2.Sobel(gray, _cv2.CV_32F, 0, 1, ksize=3)
+        mag = _cv2.magnitude(gx, gy)
+        sel = ring > 0
+        edge_density = float((mag[sel] > 40).mean())
+        std = float(gray[sel].std())
+        thr_e = WM_MIGAN_MIN_EDGE if min_edge_density is None else float(min_edge_density)
+        thr_s = WM_MIGAN_MIN_STD if min_std is None else float(min_std)
+        return edge_density >= thr_e and std >= thr_s
+    except Exception:
+        return False
 
-    与 remove_red_watermark / remove_watermark_by_dynamic_color 的区别:
-    **完全不依赖颜色先验**。框内一切"叠在背景上的笔画"都抹掉,所以红/紫/白/描边/
-    半透明/艺术字都能处理。安全性来自"框是 OCR 定位的水印行",而不是来自颜色阈值。
+
+def remove_text_in_boxes(image_bytes, boxes, image_key=None, aggressive=True, pad=2,
+                         glyph_refine=False):
+    """
+    删除 OCR 精准定位的水印文字框。
+
+    boxes: [{"box":(x0,y0,x1,y1), "quad":[(x,y)×4] 可选, "crop_box":str 可选}, ...]
+           由 wm_text_locate.locate_watermark_boxes() 给出(已通过严格关键词命中)。
+
+    掩膜策略:**默认直接用 OCR 四点框(quad)整体作为掩膜**去 inpaint。
+
+    为什么不再默认走"字形残差提取":
+      残差法(_glyph_mask_in_roi)靠"文字是叠在平滑背景上的高频细结构"这个假设,
+      在深色/低对比/背景本身就有密集文字的截图上,水印笔画和正文笔画的残差无法区分,
+      结果只抹掉一部分像素、水印仍然清晰可读(实测同花顺深色行情截图即为此)。
+      而 quad 是 OCR 给出的该行文字的精确外框——**水印的每一个像素都在 quad 内**,
+      填满 quad 去 inpaint 是"必然抹掉"的唯一保证。
+      不会误伤正文的依据是:进到这里的框都已通过 `_keyword_hit_strict` 关键词确认。
+
+    glyph_refine=True 时才尝试残差法(仅用于"框比文字大很多、想少动背景"的场合),
+    且只在覆盖率落在合理区间才采用,否则仍退回 quad。
     """
     t0 = _time.perf_counter()
     stats = {
@@ -1227,7 +1282,12 @@ def remove_text_in_boxes(image_bytes, boxes, image_key=None, aggressive=True, pa
         stats["dims"] = f"{w}x{h}"
 
         full_mask = _np.zeros((h, w), dtype="uint8")
+        grow = 3 if aggressive else 2
+        grow_k = _cv2.getStructuringElement(
+            _cv2.MORPH_ELLIPSE, (grow * 2 + 1, grow * 2 + 1)
+        )
         used = 0
+        forced = 0
         for entry in boxes:
             raw_box = entry.get("box") if isinstance(entry, dict) else entry
             if isinstance(raw_box, str):
@@ -1242,41 +1302,73 @@ def remove_text_in_boxes(image_bytes, boxes, image_key=None, aggressive=True, pa
             if roi.size == 0:
                 continue
 
-            quad_mask = None
+            rh, rw = roi.shape[:2]
             quad = entry.get("quad") if isinstance(entry, dict) else None
+
+            # ── 生成掩膜 ──────────────────────────────────────────────────────
             if quad and len(quad) >= 3:
-                quad_mask = _np.zeros((y1 - y0, x1 - x0), dtype="uint8")
+                quad_mask = _np.zeros((rh, rw), dtype="uint8")
                 pts = _np.array([[int(px) - x0, int(py) - y0] for px, py in quad], dtype="int32")
                 _cv2.fillPoly(quad_mask, [pts], 255)
-                # 四点框贴太紧,外扩一点吃掉笔画外沿
-                quad_mask = _cv2.dilate(
-                    quad_mask,
-                    _cv2.getStructuringElement(_cv2.MORPH_ELLIPSE, (9, 9)),
-                    iterations=1,
-                )
+                quad_mask = _cv2.dilate(quad_mask, grow_k, iterations=1)
+            else:
+                quad_mask = _np.full((rh, rw), 255, dtype="uint8")
 
-            glyphs = _glyph_mask_in_roi(roi, quad_mask=quad_mask, aggressive=aggressive)
-            if _cv2.countNonZero(glyphs) == 0:
+            quad_area = int(_cv2.countNonZero(quad_mask))
+            if quad_area <= 0:
                 continue
-            full_mask[y0:y1, x0:x1] = _cv2.bitwise_or(full_mask[y0:y1, x0:x1], glyphs)
+
+            sel = quad_mask  # 默认:直接用整框(最可靠)
+            if glyph_refine:
+                # 仅在 glyph_refine 模式下尝试残差法,仍有安全回退
+                glyphs = _glyph_mask_in_roi(roi, quad_mask=quad_mask, aggressive=aggressive)
+                frac = int(_cv2.countNonZero(glyphs)) / float(quad_area)
+                if _MIN_GLYPH_FRAC <= frac <= _MAX_GLYPH_FRAC:
+                    sel = _cv2.bitwise_and(_cv2.dilate(glyphs, grow_k, iterations=1), quad_mask)
+                    forced += 1  # forced 在 glyph_refine 模式下表示"退回 quad 的框"
+                    # 若 glyph 减少后 sel 为空也回退
+                    if _cv2.countNonZero(sel) == 0:
+                        sel = quad_mask
+                # 覆盖率在窗口外直接用 quad
+
+            if _cv2.countNonZero(sel) == 0:
+                continue
+            full_mask[y0:y1, x0:x1] = _cv2.bitwise_or(full_mask[y0:y1, x0:x1], sel)
             used += 1
 
         stats["box_count"] = used
+        stats["glyph_refined_count"] = forced
         if used == 0 or _cv2.countNonZero(full_mask) == 0:
-            stats["reason"] = "empty_glyph_mask"
+            stats["reason"] = "empty_mask"
             stats["out_bytes"] = stats["in_bytes"]
             stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
             return image_bytes, stats
 
-        # 膨胀让 inpaint 覆盖抗锯齿边缘,否则会留彩色描边
-        grow = 3 if aggressive else 2
-        full_mask = _cv2.dilate(
-            full_mask,
-            _cv2.getStructuringElement(_cv2.MORPH_ELLIPSE, (grow * 2 + 1, grow * 2 + 1)),
-            iterations=1,
-        )
         stats["mask_pixels"] = int(_cv2.countNonZero(full_mask))
-        restored = _cv2.inpaint(img, full_mask, 4, _cv2.INPAINT_TELEA)
+
+        # 选择修复引擎:
+        #   MI-GAN 是生成式修复,在"框周围有真实内容"(人像/正文/图表)时能重建出
+        #   自然的背景,远胜 TELEA 的纯色外推(实测头像图从涂成红块变为完好)。
+        #   但在"深色/单调纯色背景"上模型缺少上下文,会生成乱码状伪影,反而不如
+        #   TELEA 的平滑填充(实测深色行情截图 MI-GAN 出现噪声纹理)。
+        # 因此按框周边的纹理丰富度自动选:纹理足够 → MI-GAN,过于平坦 → TELEA。
+        restored = None
+        engine = "telea"
+        if _migan is not None and _neighborhood_is_textured(img, full_mask):
+            try:
+                out_img, mg = _migan.inpaint(img, full_mask, image_key=image_key)
+                if out_img is not None:
+                    restored = out_img
+                    engine = "migan"
+                    stats["migan_patches"] = mg.get("patches")
+                    stats["migan_ms"] = mg.get("elapsed_ms")
+                else:
+                    stats["migan_reason"] = mg.get("reason")
+            except Exception as exc:
+                stats["migan_reason"] = f"error:{type(exc).__name__}"
+        if restored is None:
+            restored = _cv2.inpaint(img, full_mask, 4, _cv2.INPAINT_TELEA)
+        stats["inpaint_engine"] = engine
 
         ok, enc = _cv2.imencode(".jpg", restored, [int(_cv2.IMWRITE_JPEG_QUALITY), 92])
         if not ok:
@@ -1287,7 +1379,8 @@ def remove_text_in_boxes(image_bytes, boxes, image_key=None, aggressive=True, pa
         out = enc.tobytes()
         stats["applied"] = True
         stats["out_bytes"] = len(out)
-        stats["reason"] = f"glyph_inpaint:{used}box"
+        stats["reason"] = (("quad_inpaint" if not glyph_refine else "glyph_refine")
+                           + f":{used}box:{engine}")
         stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
         return out, stats
     except Exception as exc:
@@ -1295,6 +1388,248 @@ def remove_text_in_boxes(image_bytes, boxes, image_key=None, aggressive=True, pa
         stats["out_bytes"] = stats["in_bytes"]
         stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
         return image_bytes, stats
+
+
+def _sample_color_profile(img, boxes, pad=2):
+    """从已确认的水印框内采样水印颜色(HSV 中位数 + BGR 中位数)。"""
+    h, w = img.shape[:2]
+    hsv = _cv2.cvtColor(img, _cv2.COLOR_BGR2HSV)
+    samples_hsv = []
+    samples_bgr = []
+    for entry in boxes:
+        raw_box = entry.get("box") if isinstance(entry, dict) else entry
+        if isinstance(raw_box, str):
+            raw_box = _parse_crop_box(raw_box)
+        if not raw_box or len(raw_box) != 4:
+            continue
+        x0, y0, x1, y1 = _clip_box(raw_box[0], raw_box[1], raw_box[2], raw_box[3], w, h)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        roi_hsv = hsv[y0:y1, x0:x1]
+        roi_bgr = img[y0:y1, x0:x1]
+        if roi_hsv.size == 0:
+            continue
+        # 只取"有彩度"的像素当水印色样本(排除灰底/黑白正文)
+        sat = roi_hsv[:, :, 1]
+        val = roi_hsv[:, :, 2]
+        sel = (sat >= 60) & (val >= 60)
+        if not sel.any():
+            continue
+        samples_hsv.append(roi_hsv[sel])
+        samples_bgr.append(roi_bgr[sel])
+    if not samples_hsv:
+        return None
+    all_hsv = _np.concatenate(samples_hsv, axis=0)
+    all_bgr = _np.concatenate(samples_bgr, axis=0)
+    # 用色相直方图找主色(水印色),避免被少量杂色拉偏
+    hues = all_hsv[:, 0].astype("int32")
+    hist = _np.bincount(hues, minlength=180)
+    # 色相环上做环形平滑,取峰值
+    smooth = _np.convolve(_np.concatenate([hist[-6:], hist, hist[:6]]),
+                          _np.ones(7) / 7.0, mode="same")[6:-6]
+    peak_h = int(_np.argmax(smooth))
+    hue_dist = _np.minimum(_np.abs(hues - peak_h), 180 - _np.abs(hues - peak_h))
+    near = hue_dist <= 12
+    if not near.any():
+        return None
+    return {
+        "h": peak_h,
+        "s": int(_np.median(all_hsv[near][:, 1])),
+        "v": int(_np.median(all_hsv[near][:, 2])),
+        "bgr": _np.median(all_bgr[near].astype("int16"), axis=0).astype("int16"),
+        "pixels": int(near.sum()),
+    }
+
+
+def find_same_color_watermark_boxes(image_bytes, confirmed_boxes, image_key=None,
+                                    hue_delta=None, min_area=None, max_area_ratio=0.02):
+    """
+    用"已确认水印框"的颜色去全图搜同色文字团,补回 OCR 读不出的水印实例。
+
+    为什么需要:
+      RapidOCR 只能定位它"认得出"的文字。半透明彩字叠在密集正文上时 OCR 检不出,
+      于是那处水印就漏掉了(实测同花顺深色图中部的 `加小植物微信 prp7878` 即如此)。
+      但同一张图里的水印是**同一套颜色**,已确认框给了我们准确的颜色指纹,
+      按颜色搜就能把 OCR 漏掉的同色实例找回来。
+
+    安全约束(避免误伤同色正文):
+      - 颜色必须贴近已确认水印的主色相(默认 ±10)。
+      - 单个连通团面积上限 = 全图 max_area_ratio(默认 2%),排除大块同色内容。
+      - 团必须"细长像文字"(宽高比/填充率约束),排除色块/图标/K线。
+      - 与已确认框重叠的团跳过(已经会被处理)。
+    返回与 locate_watermark_boxes 同结构的 box 列表,可直接喂 remove_text_in_boxes。
+    """
+    t0 = _time.perf_counter()
+    stats = {"image_key": image_key, "applied": False, "found": 0,
+             "elapsed_ms": 0, "reason": ""}
+    if not _ensure_cv2():
+        stats["reason"] = f"cv2_unavailable:{_import_err}"
+        return [], stats
+    if not confirmed_boxes:
+        stats["reason"] = "no_confirmed_boxes"
+        return [], stats
+    try:
+        buf = _np.frombuffer(image_bytes, dtype="uint8")
+        img = _cv2.imdecode(buf, _cv2.IMREAD_COLOR)
+        if img is None:
+            stats["reason"] = "decode_failed"
+            return [], stats
+        h, w = img.shape[:2]
+        profile = _sample_color_profile(img, confirmed_boxes)
+        if not profile:
+            stats["reason"] = "no_color_profile"
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return [], stats
+
+        hd = int(hue_delta if hue_delta is not None else WM_SAME_COLOR_HUE_DELTA)
+        hsv = _cv2.cvtColor(img, _cv2.COLOR_BGR2HSV)
+        hue = hsv[:, :, 0].astype("int16")
+        sat = hsv[:, :, 1].astype("int16")
+        val = hsv[:, :, 2].astype("int16")
+        hue_dist = _np.minimum(_np.abs(hue - profile["h"]), 180 - _np.abs(hue - profile["h"]))
+        # 饱和度/明度放宽(水印半透明后会变淡),但必须仍是"彩色"
+        mask = (
+            (hue_dist <= hd)
+            & (sat >= max(35, profile["s"] - 70))
+            & (val >= max(45, profile["v"] - 80))
+        ).astype("uint8") * 255
+
+        # 连接笔画成字/词,再找连通团
+        mask = _cv2.morphologyEx(
+            mask, _cv2.MORPH_CLOSE,
+            _cv2.getStructuringElement(_cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
+
+        # 已确认框区域排除
+        skip = _np.zeros((h, w), dtype="uint8")
+        for entry in confirmed_boxes:
+            rb = entry.get("box") if isinstance(entry, dict) else entry
+            if isinstance(rb, str):
+                rb = _parse_crop_box(rb)
+            if not rb or len(rb) != 4:
+                continue
+            sx0, sy0, sx1, sy1 = _clip_box(rb[0] - 12, rb[1] - 12, rb[2] + 12, rb[3] + 12, w, h)
+            skip[sy0:sy1, sx0:sx1] = 255
+
+        min_a = int(min_area if min_area is not None else WM_SAME_COLOR_MIN_AREA)
+        max_a = max(min_a * 4, int(w * h * float(max_area_ratio)))
+
+        num, labels, cstats, _cent = _cv2.connectedComponentsWithStats(mask, 8)
+        raw_comps = []
+        for i in range(1, num):
+            cx, cy, cw, ch, area = [int(v) for v in cstats[i]]
+            if area < min_a or area > max_a:
+                continue
+            if ch < 6 or cw < 4:
+                continue
+            if ch > max(60, int(h * 0.06)):     # 太高不像一行水印字
+                continue
+            fill = area / float(max(1, cw * ch))
+            if fill > 0.9:                       # 实心色块,不是文字
+                continue
+            # 跳过与已确认框重叠的
+            if skip[cy:cy + ch, cx:cx + cw].any():
+                continue
+            raw_comps.append((cx, cy, cw, ch, area))
+        if not raw_comps:
+            stats["reason"] = "no_same_color_components"
+            stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+            return [], stats
+
+        # 把同一行的字符团聚成一个框(水印是一行文字)
+        clusters = _cluster_components(raw_comps, w, h)
+        boxes = []
+        for _score, area, bx0, by0, bx1, by1, ccount in clusters:
+            bw, bh = bx1 - bx0, by1 - by0
+            if bw < 18 or bh < 8:
+                continue
+            if bw * bh > max_a * 6:
+                continue
+            if skip[by0:by1, bx0:bx1].any():
+                continue
+            # 至少两个字符团才算一行文字,减少单点噪声误伤
+            if ccount < 2 and area < min_a * 3:
+                continue
+            fx0, fy0, fx1, fy1 = _clip_box(bx0 - 3, by0 - 3, bx1 + 3, by1 + 3, w, h)
+            boxes.append({
+                "box": (fx0, fy0, fx1, fy1),
+                "quad": [(fx0, fy0), (fx1, fy0), (fx1, fy1), (fx0, fy1)],
+                "text": "",
+                "keyword": "same_color_as_confirmed",
+                "score": 0.0,
+                "crop_box": f"{fx0},{fy0},{fx1},{fy1}",
+                "source": "color_match",
+            })
+        stats.update({
+            "applied": bool(boxes),
+            "found": len(boxes),
+            "color": f"h{profile['h']}s{profile['s']}v{profile['v']}",
+            "reason": "color_matched" if boxes else "no_color_clusters",
+            "elapsed_ms": int((_time.perf_counter() - t0) * 1000),
+        })
+        return boxes, stats
+    except Exception as exc:
+        stats["reason"] = f"error:{type(exc).__name__}:{exc}"[:160]
+        stats["elapsed_ms"] = int((_time.perf_counter() - t0) * 1000)
+        return [], stats
+
+
+def expand_box_to_color_extent(image_bytes, box, ref_boxes, image_key=None,
+                               hue_delta=None, max_grow=90):
+    """
+    把"已确认的水印框"沿水印颜色的连通范围向外扩,直到色团结束。
+
+    为什么需要:颜色候选框来自连通团聚类,常常只框住水印的一部分
+    (实测 `加小植物微信：prp7878` 只框到 `加小植物微角4%rp7`,
+     尾部 `878` 落在框外,inpaint 后仍清晰可读)。
+    这里以确认框为种子,把紧邻的同色像素一并纳入,保证整条水印被覆盖。
+    """
+    if not _ensure_cv2():
+        return box
+    try:
+        buf = _np.frombuffer(image_bytes, dtype="uint8")
+        img = _cv2.imdecode(buf, _cv2.IMREAD_COLOR)
+        if img is None:
+            return box
+        h, w = img.shape[:2]
+        profile = _sample_color_profile(img, ref_boxes or [{"box": box}])
+        if not profile:
+            return box
+        hd = int(hue_delta if hue_delta is not None else WM_SAME_COLOR_HUE_DELTA) + 4
+        hsv = _cv2.cvtColor(img, _cv2.COLOR_BGR2HSV)
+        hue = hsv[:, :, 0].astype("int16")
+        sat = hsv[:, :, 1].astype("int16")
+        val = hsv[:, :, 2].astype("int16")
+        hue_dist = _np.minimum(_np.abs(hue - profile["h"]), 180 - _np.abs(hue - profile["h"]))
+        mask = (
+            (hue_dist <= hd)
+            & (sat >= max(30, profile["s"] - 80))
+            & (val >= max(40, profile["v"] - 90))
+        ).astype("uint8") * 255
+        # 横向连接同一行的字符(水印是一行),再取包含种子的连通域
+        mask = _cv2.morphologyEx(
+            mask, _cv2.MORPH_CLOSE,
+            _cv2.getStructuringElement(_cv2.MORPH_RECT, (25, 5)), iterations=1)
+
+        x0, y0, x1, y1 = _clip_box(box[0], box[1], box[2], box[3], w, h)
+        if x1 <= x0 or y1 <= y0:
+            return box
+        num, labels, cstats, _c = _cv2.connectedComponentsWithStats(mask, 8)
+        seed_labels = set(_np.unique(labels[y0:y1, x0:x1]).tolist()) - {0}
+        nx0, ny0, nx1, ny1 = x0, y0, x1, y1
+        for lb in seed_labels:
+            cx, cy, cw, ch, area = [int(v) for v in cstats[lb]]
+            # 只接受"高度像一行文字"的连通域,避免顺着大色块蔓延
+            if ch > max(70, int(h * 0.05)):
+                continue
+            if area > int(w * h * 0.03):
+                continue
+            nx0 = min(nx0, max(x0 - max_grow, cx))
+            ny0 = min(ny0, max(y0 - max_grow // 2, cy))
+            nx1 = max(nx1, min(x1 + max_grow, cx + cw))
+            ny1 = max(ny1, min(y1 + max_grow // 2, cy + ch))
+        return _clip_box(nx0 - 2, ny0 - 2, nx1 + 2, ny1 + 2, w, h)
+    except Exception:
+        return box
 
 
 def prepare_short_text_strip(image_bytes, image_key=None, scale=None):
