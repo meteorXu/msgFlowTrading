@@ -20,17 +20,26 @@ wm_text_locate.py - 用本地 RapidOCR 精准定位水印文字框(供去水印�
   available() -> bool
 
 环境变量:
-  WM_OCR_LOCATE            0 关闭本地定位(默认 1 开启)
+  WM_OCR_LOCATE            1 启用本地 OCR 水印定位(默认 0 关闭,见下)
   WM_OCR_MIN_SCORE         文字框最低置信度(默认 0.30,水印常被压得很淡)
   WM_OCR_MAX_SIDE          送入 OCR 前的最长边缩放上限(默认 1600,长图提速)
   WM_OCR_PAD               命中框外扩像素(默认 6,吃掉抗锯齿边缘)
+
+**默认关闭的原因(2026-07-26)**:
+整套去水印未达到"任意图片 100% 视觉去除"的验收标准就被搁置。
+实测 137 张生产样本:漏抹 0,但 96/111 张存在画面损伤——
+掩膜是 OCR 整框填充,框内被水印压住的正文/人像会一并消失。
+且启用后每张图增加 7-45s(RapidOCR + 可能的 MI-GAN 推理),
+而 OCR 主流程本就在跟 90s 超时搏斗,默认开启会拖垮重试队列。
+需要时显式设 WM_OCR_LOCATE=1,并确认该场景能接受叠压处的内容损失。
+详见 memory: watermark-removal-attempt-2026-07。
 """
 import os
 import re
 import threading
 import time as _time
 
-WM_OCR_LOCATE = os.environ.get("WM_OCR_LOCATE", "1") not in ("0", "false", "False", "")
+WM_OCR_LOCATE = os.environ.get("WM_OCR_LOCATE", "0") not in ("0", "false", "False", "")
 WM_OCR_MIN_SCORE = float(os.environ.get("WM_OCR_MIN_SCORE", "0.30"))
 WM_OCR_MAX_SIDE = int(os.environ.get("WM_OCR_MAX_SIDE", "1600"))
 WM_OCR_PAD = int(os.environ.get("WM_OCR_PAD", "6"))
