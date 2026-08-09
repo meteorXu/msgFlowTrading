@@ -21,6 +21,8 @@ import threading
 import socket
 import re
 import requests
+import ctypes
+from ocr_admin_reprocess import run_hourly_admin_ocr_housekeeping as _run_hourly_admin_ocr_housekeeping
 from ocr_orphan_reconcile import reconcile_ocr_orphans as _reconcile_ocr_orphans
 from pathlib import Path
 from urllib.parse import urlparse
@@ -31,6 +33,7 @@ STATE_DIR = BASE_DIR / "tmp_state"
 STATE_DIR.mkdir(exist_ok=True)
 DEFAULT_WORKER_TIMEOUT_SEC = int(os.environ.get("MSGFLOW_WORKER_TIMEOUT_SEC", "900"))
 DEFAULT_MAX_PARALLEL_TASKS = int(os.environ.get("MSGFLOW_MAX_PARALLEL_TASKS", "6"))
+OCR_CONSUMER_LEASE = STATE_DIR / "ocr_queue_consumer.lease.json"
 
 _config_lock = threading.Lock()
 
@@ -260,6 +263,102 @@ def _refresh_tasks_from_msgflowweb(cfg):
 def reconcile_ocr_orphans():
     _reconcile_ocr_orphans(CONFIG_FILE, _msgflowweb_base_url)
 
+
+def _lease_is_alive(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        pid = int(data.get("ownerPid") or 0)
+        if not bool(data.get("owner")) or float(data.get("expiresAtTs") or 0) <= time.time():
+            return False
+        if pid <= 0:
+            return False
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000 | 0x00100000, False, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == 259
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    except Exception:
+        return False
+
+
+def _resolve_ocr_queue_consumer_count(cfg):
+    for candidate in (
+        os.environ.get("OCR_QUEUE_CONSUMER_COUNT"),
+        (cfg or {}).get("ocr_queue_consumer_count"),
+    ):
+        if candidate in (None, ""):
+            continue
+        try:
+            parsed = int(candidate)
+        except Exception:
+            continue
+        if parsed > 0:
+            return parsed
+    return 1
+
+
+def _ocr_consumer_lock_id(index, count):
+    if count <= 1:
+        return "ocr_queue_consumer"
+    return f"ocr_queue_consumer_{index + 1:02d}of{count:02d}"
+
+
+def _ocr_consumer_lease_path(index, count):
+    if count <= 1:
+        return OCR_CONSUMER_LEASE
+    return STATE_DIR / f"{_ocr_consumer_lock_id(index, count)}.lease.json"
+
+
+def ensure_ocr_queue_consumers(cfg):
+    count = _resolve_ocr_queue_consumer_count(cfg)
+    started = 0
+
+    python_exe = sys.executable
+    today = time.strftime("%Y-%m-%d")
+    log_dir = BASE_DIR / "logs"
+    log_dir.mkdir(exist_ok=True)
+    for index in range(count):
+        lease_path = _ocr_consumer_lease_path(index, count)
+        if _lease_is_alive(lease_path):
+            continue
+
+        if count <= 1:
+            log_file = log_dir / f"ocr_queue_consumer_{today}.log"
+        else:
+            log_file = log_dir / f"ocr_queue_consumer_{today}_{index + 1:02d}of{count:02d}.log"
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["OCR_QUEUE_CONSUMER_COUNT"] = str(count)
+        env["OCR_QUEUE_CONSUMER_INDEX"] = str(index)
+        creationflags = subprocess.CREATE_NO_WINDOW
+        for attr in (
+            "DETACHED_PROCESS",
+            "CREATE_NEW_PROCESS_GROUP",
+            "CREATE_BREAKAWAY_FROM_JOB",
+        ):
+            creationflags |= int(getattr(subprocess, attr, 0))
+
+        with open(log_file, "a", encoding="utf-8") as f:
+            subprocess.Popen(
+                [python_exe, str(BASE_DIR / "ocr_queue_consumer.py")],
+                stdin=subprocess.DEVNULL,
+                stdout=f,
+                stderr=subprocess.STDOUT,
+                cwd=str(BASE_DIR),
+                env=env,
+                creationflags=creationflags,
+                close_fds=True,
+            )
+        print(f"[msgflowtrading] started OCR queue consumer shard={index + 1}/{count}")
+        started += 1
+    return started
+
+
 def run_worker(tid, group_name, task):
     """单 worker：调用原生 msgflow_worker 模块处理，输出写入 per-task 独立日志"""
     python_exe = sys.executable
@@ -306,6 +405,12 @@ def run_batch(interval):
     with open(CONFIG_FILE, encoding="utf-8-sig") as f:
         cfg = json.load(f)
     tasks = cfg["tasks"]
+    try:
+        admin_reocr = _run_hourly_admin_ocr_housekeeping(CONFIG_FILE, _msgflowweb_base_url)
+        if not admin_reocr.get("skipped"):
+            print(f"[msgflowtrading] admin OCR housekeeping: {admin_reocr}")
+    except Exception as exc:
+        print(f"[msgflowtrading] admin OCR housekeeping failed: {exc}")
 
     reachable, reason = _lark_api_reachable()
     if not reachable:
@@ -364,8 +469,8 @@ def run_batch(interval):
         summary["fetched"] += output.count("__FETCHED__")
         summary["pushed"] += output.count("__PUSH_OK__")
         summary["push_failed"] += output.count("__PUSH_FAIL__")
-        summary["ocr_success"] += output.count("success provider=minimax")
-        summary["quota_blocked"] += output.count("usage limit exceeded") + output.count("quota pause active")
+        summary["ocr_success"] += output.count("success provider=siliconflow")
+        summary["quota_blocked"] += output.count("siliconflow breaker pause armed")
         for new_count, skip_count in re.findall(r"msgflowweb\s+(\d+)\s+new,\s+(\d+)\s+skip", output):
             summary["ingested"] += int(new_count)
             summary["ingest_skipped"] += int(skip_count)

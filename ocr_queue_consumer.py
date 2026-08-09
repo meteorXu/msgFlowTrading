@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Independent OCR queue consumer."""
 
+import hashlib
 import json
 import os
 import sys
@@ -9,9 +10,11 @@ from pathlib import Path
 
 import requests
 
+from ingest_contract import build_ingest_message
 from ingest_client import ingest_to_msgflowweb
 from lease_lock import chat_file_lock
 from notifier import send_notify as _send_notify_impl
+from ocr_admin_reprocess import report_admin_reprocess_entries
 from ocr_image_pipeline import download_images_batch, has_ocr_text
 from ocr_retry_pipeline import process_ocr_retry_results
 from state_store import (
@@ -41,7 +44,6 @@ sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 BASE_DIR = Path(__file__).parent.resolve()
 CONFIG_FILE = BASE_DIR / "sync_config.json"
-CONSUMER_LOCK_ID = "ocr_queue_consumer"
 DEFAULT_IDLE_SLEEP_SEC = float(os.environ.get("OCR_QUEUE_IDLE_SLEEP_SEC", "3"))
 DEFAULT_BUSY_SLEEP_SEC = float(os.environ.get("OCR_QUEUE_BUSY_SLEEP_SEC", "0.5"))
 DEFAULT_ERROR_SLEEP_SEC = float(os.environ.get("OCR_QUEUE_ERROR_SLEEP_SEC", "5"))
@@ -53,9 +55,43 @@ _HTTP.mount("https://", requests.adapters.HTTPAdapter(pool_connections=20, pool_
 _FAILED_CHANNEL_WINDOW_CURSOR = 0
 
 
+def _resolve_consumer_shard():
+    count_raw = os.environ.get("OCR_QUEUE_CONSUMER_COUNT", "1")
+    index_raw = os.environ.get("OCR_QUEUE_CONSUMER_INDEX", "0")
+    try:
+        count = max(1, int(count_raw))
+    except Exception:
+        count = 1
+    try:
+        index = int(index_raw)
+    except Exception:
+        index = 0
+    if count <= 1:
+        return 1, 0
+    return count, index % count
+
+
+CONSUMER_SHARD_COUNT, CONSUMER_SHARD_INDEX = _resolve_consumer_shard()
+CONSUMER_LOCK_ID = (
+    "ocr_queue_consumer"
+    if CONSUMER_SHARD_COUNT <= 1
+    else f"ocr_queue_consumer_{CONSUMER_SHARD_INDEX + 1:02d}of{CONSUMER_SHARD_COUNT:02d}"
+)
+CONSUMER_SHARD_LABEL = f"{CONSUMER_SHARD_INDEX + 1}/{CONSUMER_SHARD_COUNT}"
+
+
 def _load_config():
     with open(CONFIG_FILE, encoding="utf-8-sig") as f:
         return json.load(f)
+
+
+def _lease_owned_by_current_process():
+    lease_path = STATE_DIR / f"{CONSUMER_LOCK_ID}.lease.json"
+    try:
+        data = json.loads(lease_path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return False
+    return int(data.get("ownerPid") or 0) == os.getpid()
 
 
 def _normalize_notify_ids(value):
@@ -66,6 +102,14 @@ def _normalize_notify_ids(value):
     if isinstance(value, list):
         return [str(item).strip() for item in value if str(item).strip()]
     return []
+
+
+def _channel_in_consumer_shard(channel_uuid):
+    if CONSUMER_SHARD_COUNT <= 1:
+        return True
+    digest = hashlib.sha1(str(channel_uuid).encode("utf-8")).digest()
+    slot = int.from_bytes(digest[:8], "big") % CONSUMER_SHARD_COUNT
+    return slot == CONSUMER_SHARD_INDEX
 
 
 def _channel_runtime_map(cfg):
@@ -109,6 +153,8 @@ def _resolve_batch_size(cfg):
 def _load_outbox_queues(list_channels, load_outbox):
     queues = {}
     for channel_uuid in list_channels():
+        if not _channel_in_consumer_shard(channel_uuid):
+            continue
         queue = load_outbox(channel_uuid)
         if queue:
             queues[channel_uuid] = queue
@@ -180,7 +226,7 @@ def _ocr_images_batch(image_key_to_b64, task_tid=None, ctx_by_key=None):
     return {image_key: text for image_key, text in zip(keys, results)}
 
 
-def _aistudio_only_images_batch(image_key_to_b64, task_tid=None, ctx_by_key=None):
+def _minimax_only_images_batch(image_key_to_b64, task_tid=None, ctx_by_key=None):
     if not image_key_to_b64:
         return {}
     keys = list(image_key_to_b64.keys())
@@ -191,12 +237,36 @@ def _aistudio_only_images_batch(image_key_to_b64, task_tid=None, ctx_by_key=None
     from importlib import import_module
 
     ocr_mod = import_module("ocr_engine")
-    results = ocr_mod.ocr_aistudio_only_batch(items, task_tid=task_tid, contexts=contexts)
+    results = ocr_mod.ocr_minimax_only_batch(items, task_tid=task_tid, contexts=contexts)
     return {image_key: text for image_key, text in zip(keys, results)}
 
 
 def _send_notify(text, notify_ids=None):
     _send_notify_impl(BASE_DIR, text, notify_ids=notify_ids)
+
+
+def _build_failed_status_ingest_messages(entries):
+    messages_by_id = {}
+    for entry in entries or []:
+        msg_id = str(entry.get("feishuMsgId") or "").strip()
+        image_key = str(entry.get("imageKey") or "").strip()
+        if not msg_id or not image_key:
+            continue
+        payload = messages_by_id.setdefault(
+            msg_id,
+            build_ingest_message(
+                msg_id,
+                entry.get("content") or "",
+                entry.get("createdAt") or "",
+                images=[],
+            ),
+        )
+        payload.setdefault("images", []).append({
+            "imageKey": image_key,
+            "ocrText": "",
+            "ocrStatus": "failed",
+        })
+    return list(messages_by_id.values())
 
 
 def _push_webhook_backfill(channel_uuid, group_name, webhooks, successful_ocr_texts, ingest_messages, task_tid):
@@ -305,8 +375,18 @@ def _handle_channel_batch(channel_uuid, queue, batch, retry_results, cfg, filter
         ok = ingest_to_msgflowweb(_HTTP, channel_uuid, ingest_messages, cfg)
         if ok:
             print(f"[OCR][consumer] updated {len(ingest_messages)} message(s) channel={channel_uuid}")
+            successful_entries = []
             for msg in ingest_messages:
                 update_message_state(channel_uuid, msg.get("feishuMsgId"), ocrStatus="ocr_success")
+                for image in coerce_ingest_images(msg.get("images")):
+                    original = entry_by_key.get(image.get("imageKey"))
+                    if original:
+                        successful_entries.append(original)
+            report_admin_reprocess_entries(
+                successful_entries,
+                "success",
+                config_file=CONFIG_FILE,
+            )
             _push_webhook_backfill(
                 channel_uuid,
                 group_name,
@@ -349,6 +429,7 @@ def _handle_failed_channel_batch(channel_uuid, queue, batch, retry_results, cfg,
     group_name = runtime.get("group_name") or channel_uuid
     webhooks = runtime.get("webhooks") or []
     rest = queue[len(batch):]
+    entry_by_key = {entry.get("imageKey"): entry for entry in batch if entry.get("imageKey")}
 
     import ocr_engine as _ocr_eng
 
@@ -368,22 +449,7 @@ def _handle_failed_channel_batch(channel_uuid, queue, batch, retry_results, cfg,
     for entry in retry_decision["filtered_entries"]:
         update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty", ocrFinalDiscarded=True)
 
-    # retry_later (rate limit / transient upstream) must not be discarded in the
-    # terminal tier: keep those entries in the failed outbox for a later pass.
-    retry_later_keys = {
-        entry.get("imageKey")
-        for entry in batch
-        if retry_later_marker is not None
-        and entry.get("imageKey")
-        and retry_results.get(entry.get("imageKey")) == retry_later_marker
-    }
-    final_failed_entries = []
-    deferred_entries = []
-    for entry in retry_decision["still_pending"]:
-        if entry.get("imageKey") in retry_later_keys:
-            deferred_entries.append(entry)
-        else:
-            final_failed_entries.append(entry)
+    final_failed_entries = list(retry_decision["still_pending"]) + list(retry_decision.get("exhausted_entries") or [])
 
     for entry in final_failed_entries:
         update_message_state(
@@ -393,22 +459,63 @@ def _handle_failed_channel_batch(channel_uuid, queue, batch, retry_results, cfg,
             ocrAttempts=entry.get("attempts"),
             ocrFinalDiscarded=True,
         )
-    if deferred_entries:
-        print(
-            f"[OCR][failed] deferred {len(deferred_entries)} rate-limited image(s) "
-            f"channel={channel_uuid}"
-        )
+
+    failed_status_messages = _build_failed_status_ingest_messages(
+        list(retry_decision["no_text_entries"])
+        + list(retry_decision["filtered_entries"])
+        + list(final_failed_entries)
+    )
+    if failed_status_messages:
+        ok = ingest_to_msgflowweb(_HTTP, channel_uuid, failed_status_messages, cfg)
+        if ok:
+            print(
+                f"[OCR][failed] synced {len(failed_status_messages)} failed-status message(s) "
+                f"channel={channel_uuid}"
+            )
+            report_admin_reprocess_entries(
+                list(retry_decision["no_text_entries"]),
+                "failed",
+                "ocr_no_text",
+                config_file=CONFIG_FILE,
+            )
+            report_admin_reprocess_entries(
+                list(retry_decision["filtered_entries"]),
+                "failed",
+                "ocr_filtered",
+                config_file=CONFIG_FILE,
+            )
+            report_admin_reprocess_entries(
+                list(final_failed_entries),
+                "failed",
+                "ocr_final_failed",
+                config_file=CONFIG_FILE,
+            )
+        else:
+            print(
+                f"[OCR][failed] failed-status sync failed "
+                f"channel={channel_uuid} count={len(failed_status_messages)}"
+            )
 
     ingest_messages = retry_decision["successful_messages"]
     successful_ocr_texts = retry_decision["successful_ocr_texts"]
-    failed_requeue = list(deferred_entries)
+    failed_requeue = []
 
     if ingest_messages:
         ok = ingest_to_msgflowweb(_HTTP, channel_uuid, ingest_messages, cfg)
         if ok:
             print(f"[OCR][failed] updated {len(ingest_messages)} message(s) channel={channel_uuid}")
+            successful_entries = []
             for msg in ingest_messages:
                 update_message_state(channel_uuid, msg.get("feishuMsgId"), ocrStatus="ocr_success", ocrFinalRecovered=True)
+                for image in coerce_ingest_images(msg.get("images")):
+                    original = entry_by_key.get(image.get("imageKey"))
+                    if original:
+                        successful_entries.append(original)
+            report_admin_reprocess_entries(
+                successful_entries,
+                "success",
+                config_file=CONFIG_FILE,
+            )
             _push_webhook_backfill(
                 channel_uuid,
                 group_name,
@@ -460,7 +567,7 @@ def drain_ocr_queue_once(task_tid=None):
         _CHANNEL_WINDOW_CURSOR = (_CHANNEL_WINDOW_CURSOR + len(selected_by_channel)) % channel_count
 
     print(
-        f"[OCR][consumer] draining channels={len(selected_by_channel)} "
+        f"[OCR][consumer][shard {CONSUMER_SHARD_LABEL}] draining channels={len(selected_by_channel)} "
         f"images={len(selected_flat)} backlog={sum(len(queue) for queue in queues_by_channel.values())}"
     )
 
@@ -484,7 +591,7 @@ def drain_ocr_queue_once(task_tid=None):
     if not download_items:
         return 0
 
-    key_to_b64 = download_images_batch(BASE_DIR, download_items)
+    key_to_b64 = download_images_batch(BASE_DIR, download_items, contexts=ctx_by_key)
     retry_results = _ocr_images_batch(key_to_b64, task_tid=task_tid, ctx_by_key=ctx_by_key)
 
     processed = 0
@@ -509,7 +616,8 @@ def drain_failed_ocr_queue_once(task_tid=None):
     global _FAILED_CHANNEL_WINDOW_CURSOR
     import ocr_engine as _ocr_eng
 
-    if not getattr(_ocr_eng, "_has_aistudio_token_source", lambda: False)():
+    has_minimax = getattr(_ocr_eng, "_has_minimax_key_source", lambda: False)()
+    if not has_minimax:
         return 0
 
     cfg = _load_config()
@@ -532,7 +640,7 @@ def drain_failed_ocr_queue_once(task_tid=None):
         _FAILED_CHANNEL_WINDOW_CURSOR = (_FAILED_CHANNEL_WINDOW_CURSOR + len(selected_by_channel)) % channel_count
 
     print(
-        f"[OCR][failed] draining channels={len(selected_by_channel)} "
+        f"[OCR][failed][shard {CONSUMER_SHARD_LABEL}] draining channels={len(selected_by_channel)} "
         f"images={len(selected_flat)} backlog={sum(len(queue) for queue in queues_by_channel.values())}"
     )
 
@@ -556,8 +664,8 @@ def drain_failed_ocr_queue_once(task_tid=None):
     if not download_items:
         return 0
 
-    key_to_b64 = download_images_batch(BASE_DIR, download_items)
-    retry_results = _aistudio_only_images_batch(key_to_b64, task_tid=task_tid, ctx_by_key=ctx_by_key)
+    key_to_b64 = download_images_batch(BASE_DIR, download_items, contexts=ctx_by_key)
+    retry_results = _minimax_only_images_batch(key_to_b64, task_tid=task_tid, ctx_by_key=ctx_by_key)
 
     processed = 0
     for channel_uuid, batch in selected_by_channel.items():
@@ -579,22 +687,17 @@ def drain_failed_ocr_queue_once(task_tid=None):
 def run_loop(once=False):
     with chat_file_lock(STATE_DIR, CONSUMER_LOCK_ID) as acquired:
         if not acquired:
-            print("[OCR][consumer] another consumer instance is active, exit")
+            print(f"[OCR][consumer][shard {CONSUMER_SHARD_LABEL}] another shard instance is active, exit")
             return 0
-        print("[OCR][consumer] started")
+        print(f"[OCR][consumer][shard {CONSUMER_SHARD_LABEL}] started lock_id={CONSUMER_LOCK_ID}")
         while True:
+            if not _lease_owned_by_current_process():
+                print(f"[OCR][consumer][shard {CONSUMER_SHARD_LABEL}] lease lost, exit")
+                return 0
             try:
-                drained = 0
-                while True:
-                    processed = drain_ocr_queue_once()
-                    if processed <= 0:
-                        break
-                    drained += processed
-                while True:
-                    processed = drain_failed_ocr_queue_once()
-                    if processed <= 0:
-                        break
-                    drained += processed
+                processed_main = drain_ocr_queue_once()
+                processed_failed = drain_failed_ocr_queue_once()
+                drained = processed_main + processed_failed
                 if once:
                     return 0
                 time.sleep(DEFAULT_IDLE_SLEEP_SEC if drained == 0 else DEFAULT_BUSY_SLEEP_SEC)

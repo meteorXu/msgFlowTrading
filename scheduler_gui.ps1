@@ -14,15 +14,16 @@ $RESET_SCRIPT = Join-Path $BASE_DIR "reset_init_time.ps1"
 $STOCK_SCRIPT = Join-Path $BASE_DIR "stock_temperature.py"
 $STOCK_WRAPPER = Join-Path $BASE_DIR "stock_temperature.ps1"
 
-# Python interpreter path. The PATH version (C:\Users\...\WindowsApps\python.exe) is
-# a Microsoft Store AppX alias that only resolves in interactive user sessions —
-# Task Scheduler runs non-interactively and gets 267011. Use the real interpreter.
-$PYTHON_EXE = "C:\Users\Administrator\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.13_qbz5n2kfra8p0\python.exe"
+# Keep GUI-launched consumers on the same interpreter as msgflowtrading.ps1.
+# The WindowsApps Store alias can point at a different site-packages set and
+# was the direct cause of "No module named 'cv2'" in OCR consumer logs.
+$PYTHON_EXE = "D:\Python\Python313\python.exe"
 if (-not (Test-Path $PYTHON_EXE)) {
     $fallbacks = @(
         "C:\Python313\python.exe",
         "C:\Python312\python.exe",
-        "C:\Python311\python.exe"
+        "C:\Python311\python.exe",
+        "C:\Users\Administrator\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.13_qbz5n2kfra8p0\python.exe"
     )
     foreach ($f in $fallbacks) {
         if (Test-Path $f) { $PYTHON_EXE = $f; break }
@@ -202,7 +203,7 @@ $txtInterval = New-Object System.Windows.Forms.TextBox
 $txtInterval.Location = New-Object System.Drawing.Point(140, 28)
 $txtInterval.Size = New-Object System.Drawing.Size(70, 24)
 $txtInterval.TextAlign = [System.Windows.Forms.HorizontalAlignment]::Right
-$txtInterval.Text = "30"
+$txtInterval.Text = "60"
 $txtInterval.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 10)
 
 $lblHint = New-Object System.Windows.Forms.Label
@@ -292,6 +293,104 @@ function Refresh-TaskList {
         $tasks | ForEach-Object {
             $txtLog.AppendText("  $($_.Name) | $($_.State) | Next:$($_.NextRun)`r`n")
         }
+    }
+}
+
+function Get-MsgFlowProcesses {
+    $baseEscaped = [regex]::Escape($BASE_DIR)
+    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.CommandLine -and (
+                $_.CommandLine -match "$baseEscaped\\msgflowtrading\.py" -or
+                $_.CommandLine -match "$baseEscaped\\ocr_queue_consumer\.py" -or
+                $_.CommandLine -match "$baseEscaped\\msgflowtrading\.ps1"
+            )
+        } |
+        Select-Object ProcessId, ParentProcessId, Name, CommandLine
+}
+
+function Stop-MsgFlowProcesses {
+    param([switch]$ConsumerOnly)
+
+    $rows = @(Get-MsgFlowProcesses)
+    if ($ConsumerOnly) {
+        $rows = @($rows | Where-Object { $_.CommandLine -match "ocr_queue_consumer\.py" })
+    }
+    foreach ($row in $rows) {
+        Stop-Process -Id $row.ProcessId -Force -ErrorAction SilentlyContinue
+        Log "Killed PID=$($row.ProcessId)"
+    }
+}
+
+function Clear-OcrConsumerLeases {
+    Get-ChildItem $STATE_DIR -Filter "ocr_queue_consumer*.lease.json" -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
+function Get-OcrConsumerCount {
+    try {
+        $cfg = Get-Content $CONFIG_FILE -Raw | ConvertFrom-Json
+        $count = [int]($cfg.ocr_queue_consumer_count)
+        if ($count -gt 0) { return $count }
+    } catch {}
+    return 1
+}
+
+function Get-RunningOcrConsumers {
+    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.CommandLine -like "*ocr_queue_consumer.py*"
+        }
+}
+
+function Start-OcrConsumers {
+    $count = Get-OcrConsumerCount
+    Stop-MsgFlowProcesses -ConsumerOnly
+    Clear-OcrConsumerLeases
+    $started = @()
+
+    for ($index = 0; $index -lt $count; $index++) {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $PYTHON_EXE
+        $psi.Arguments = "`"$BASE_DIR\ocr_queue_consumer.py`""
+        $psi.WorkingDirectory = $BASE_DIR
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $false
+        $psi.RedirectStandardError = $false
+        $psi.CreateNoWindow = $true
+        $psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8"
+        $psi.EnvironmentVariables["OCR_QUEUE_CONSUMER_COUNT"] = [string]$count
+        $psi.EnvironmentVariables["OCR_QUEUE_CONSUMER_INDEX"] = [string]$index
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        if ($proc) {
+            $started += [PSCustomObject]@{
+                Index = $index
+                Proc  = $proc
+            }
+            Log "Started OCR consumer shard=$($index + 1)/$count pid=$($proc.Id)"
+        } else {
+            Log "Failed to start OCR consumer shard=$($index + 1)/$count"
+        }
+    }
+
+    Start-Sleep -Milliseconds 1200
+    foreach ($entry in $started) {
+        $shardLabel = "$($entry.Index + 1)/$count"
+        try {
+            $proc = $entry.Proc
+            if ($proc.HasExited) {
+                Log "OCR consumer shard=$shardLabel exited immediately code=$($proc.ExitCode)"
+            } else {
+                Log "OCR consumer shard=$shardLabel alive pid=$($proc.Id)"
+            }
+        } catch {
+            Log "OCR consumer shard=$shardLabel status check failed: $($_.Exception.Message)"
+        }
+    }
+
+    $runningCount = @(Get-RunningOcrConsumers).Count
+    if ($runningCount -lt $count) {
+        Log "OCR consumer health check failed expected=$count running=$runningCount"
     }
 }
 
@@ -693,6 +792,7 @@ $btnStart.Add_Click({
         Log "  Created: $taskName (trigger: $($at.ToString('HH:mm:ss')))"
     }
 
+    Start-OcrConsumers
     Log "Installation complete"
     Refresh-TaskList
     Update-FeishuStatus
@@ -707,6 +807,7 @@ $btnStop.Add_Click({
     Get-ScheduledTask -TaskName "mf_*" -ErrorAction SilentlyContinue |
         Where-Object { $_.TaskName -notin @("mf_stock", "mf_reset_init_time") } |
         Unregister-ScheduledTask -Confirm:$false
+    Stop-MsgFlowProcesses
     Log "All feishu tasks stopped"
     Refresh-TaskList
     Update-FeishuStatus

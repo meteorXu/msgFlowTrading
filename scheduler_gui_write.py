@@ -46,7 +46,7 @@ $txtStockInterval = New-Object System.Windows.Forms.TextBox
 $txtStockInterval.Location = New-Object System.Drawing.Point(280, 28)
 $txtStockInterval.Size = New-Object System.Drawing.Size(60, 24)
 $txtStockInterval.TextAlign = [System.Windows.Forms.HorizontalAlignment]::Right
-$txtStockInterval.Text = "30"
+$txtStockInterval.Text = "60"
 $txtStockInterval.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 10)
 
 $btnStockStart = New-Object System.Windows.Forms.Button
@@ -102,7 +102,7 @@ $txtInterval = New-Object System.Windows.Forms.TextBox
 $txtInterval.Location = New-Object System.Drawing.Point(140, 28)
 $txtInterval.Size = New-Object System.Drawing.Size(70, 24)
 $txtInterval.TextAlign = [System.Windows.Forms.HorizontalAlignment]::Right
-$txtInterval.Text = "30"
+$txtInterval.Text = "60"
 $txtInterval.Font = New-Object System.Drawing.Font("Microsoft Sans Serif", 10)
 
 $lblHint = New-Object System.Windows.Forms.Label

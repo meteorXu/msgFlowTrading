@@ -26,7 +26,7 @@ if ($mftasks) {
 # 2. 杀掉残留的 msgflowtrading Python 进程
 $procs = Get-Process | Where-Object {
     $_.ProcessName -like "python*" -and
-    $_.CommandLine -match "msgflowtrading"
+    $_.CommandLine -match "msgflowtrading|ocr_queue_consumer"
 } -ErrorAction SilentlyContinue
 
 if ($procs) {
