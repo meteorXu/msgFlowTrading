@@ -2,10 +2,13 @@ import re
 import unittest
 
 from worker_message_pipeline import (
+    build_baidu_pan_notify_text,
     build_failed_ocr_retry_entries,
     build_final_message_text,
     build_image_ingest_entries,
     build_message_ingest_payload,
+    contains_baidu_pan_content,
+    contains_vip_publish_group_content,
     collect_ingest_links,
     has_structured_message_payload,
     message_has_time_head,
@@ -136,6 +139,33 @@ class WorkerMessagePipelineTests(unittest.TestCase):
         self.assertTrue(message_matches_filter_content("XYZ 正文", ["ABC", "XYZ"]))
         self.assertFalse(message_matches_filter_content("", "ABC"))
         self.assertTrue(message_matches_filter_content("", None))
+
+    def test_contains_baidu_pan_content_matches_text_and_raw_links(self):
+        self.assertTrue(contains_baidu_pan_content("下载链接 pan.baidu.com/s/abcd"))
+        self.assertTrue(contains_baidu_pan_content("", [{"url": "https://pan.baidu.com/s/efgh"}]))
+        self.assertFalse(contains_baidu_pan_content("https://example.com/file", [{"url": "https://example.com"}]))
+
+    def test_build_baidu_pan_notify_text_includes_all_available_context(self):
+        text = build_baidu_pan_notify_text(
+            "group-a",
+            "msg-1",
+            content="main body",
+            raw_links=[{"url": "https://pan.baidu.com/s/abcd"}],
+            image_key="img-1",
+            ocr_text="pan.baidu.com/s/efgh code1234",
+        )
+
+        self.assertIn("pan.baidu.com notify-only", text)
+        self.assertIn("group-a", text)
+        self.assertIn("msg_id=msg-1", text)
+        self.assertIn("image_key=img-1", text)
+        self.assertIn("content:\nmain body", text)
+        self.assertIn("raw_links:\nhttps://pan.baidu.com/s/abcd", text)
+        self.assertIn("ocr_text:\npan.baidu.com/s/efgh code1234", text)
+
+    def test_contains_vip_publish_group_content_matches_marker(self):
+        self.assertTrue(contains_vip_publish_group_content("prefix VIP\u4fe1\u606f\u53d1\u5e03\u7fa4 suffix"))
+        self.assertFalse(contains_vip_publish_group_content("ordinary content"))
 
     def test_structured_payload_helpers_match_worker_skip_rules(self):
         self.assertFalse(has_structured_message_payload([], []))

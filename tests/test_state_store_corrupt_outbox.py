@@ -1,0 +1,45 @@
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+import state_store
+
+
+class StateStoreCorruptOutboxTests(unittest.TestCase):
+    def test_load_ocr_retry_outbox_recovers_missing_content_quote_and_rewrites_file(self):
+        original_state_dir = state_store.STATE_DIR
+        td = Path.cwd() / f"tmp_state_store_test_{next(tempfile._get_candidate_names())}"
+        try:
+            td.mkdir(parents=True, exist_ok=True)
+            state_store.STATE_DIR = td
+            path = state_store.ocr_retry_outbox_path("channel-1")
+            raw = (
+                '[{"feishuMsgId": "msg-1", "messageId": "msg-1", "imageKey": "img-1", '
+                '"content": "broken text, "createdAt": "2026-07-28T03:05:27Z", "attempts": 0}, '
+                '{"feishuMsgId": "msg-2", "messageId": "msg-2", "imageKey": "img-2", '
+                '"content": "", "createdAt": "2026-07-28T03:09:46Z", "attempts": 1}]'
+            )
+            path.write_text(raw, encoding="utf-8")
+
+            recovered = state_store.load_ocr_retry_outbox("channel-1")
+
+            self.assertEqual(len(recovered), 2)
+            self.assertEqual(recovered[0]["feishuMsgId"], "msg-1")
+            self.assertEqual(recovered[0]["content"], "broken text")
+            self.assertEqual(recovered[1]["attempts"], 1)
+
+            repaired = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(len(repaired), 2)
+            self.assertEqual(repaired[0]["content"], "broken text")
+
+            backups = list(td.glob("ocr_retry_outbox_channel-1.json.corrupt.*"))
+            self.assertEqual(len(backups), 1)
+        finally:
+            state_store.STATE_DIR = original_state_dir
+            shutil.rmtree(td, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

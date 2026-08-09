@@ -39,6 +39,72 @@ def remove_if_exists(path):
         print(f"[STATE] cleanup failed path={path.name}: {exc}")
 
 
+_OCR_OUTBOX_RECOVERY_RE = re.compile(
+    r'\{"feishuMsgId":\s*"(?P<feishuMsgId>[^"]+)",\s*'
+    r'"messageId":\s*"(?P<messageId>[^"]+)",\s*'
+    r'"imageKey":\s*"(?P<imageKey>[^"]+)",\s*'
+    r'"content":\s*"(?P<content>.*?)(?:"?,\s*"createdAt":\s*"(?P<createdAt>[^"]+)",\s*'
+    r'"attempts":\s*(?P<attempts>-?\d+)\s*\})',
+    re.DOTALL,
+)
+
+
+def _decode_jsonish_string(value):
+    if value is None:
+        return ""
+    try:
+        return json.loads(f'"{value}"')
+    except Exception:
+        return value
+
+
+def _backup_corrupt_state_file(path, raw):
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    backup = path.with_name(f"{path.name}.corrupt.{stamp}")
+    try:
+        backup.write_text(raw, encoding="utf-8")
+        return backup.name
+    except Exception as exc:
+        print(f"[STATE] corrupt backup failed path={path.name}: {exc}")
+        return None
+
+
+def _recover_ocr_outbox_entries(path, label):
+    raw = path.read_text(encoding="utf-8-sig")
+    recovered = []
+    for match in _OCR_OUTBOX_RECOVERY_RE.finditer(raw):
+        recovered.append({
+            "feishuMsgId": match.group("feishuMsgId"),
+            "messageId": match.group("messageId"),
+            "imageKey": match.group("imageKey"),
+            "content": _decode_jsonish_string(match.group("content")),
+            "createdAt": match.group("createdAt"),
+            "attempts": int(match.group("attempts")),
+        })
+    if not recovered:
+        print(f"[{label}] outbox corrupt and unrecoverable file={path.name}")
+        return []
+    backup_name = _backup_corrupt_state_file(path, raw)
+    extra = f" backup={backup_name}" if backup_name else ""
+    print(f"[{label}] recovered {len(recovered)} entry(s) from corrupt outbox file={path.name}{extra}")
+    return recovered
+
+
+def _load_ocr_outbox(path, label):
+    if not path.exists():
+        return [], False
+    raw = path.read_text(encoding="utf-8-sig")
+    try:
+        data = json.loads(raw)
+    except Exception as exc:
+        print(f"[{label}] outbox parse failed file={path.name}: {exc}")
+        return _recover_ocr_outbox_entries(path, label), True
+    if isinstance(data, list):
+        return data, False
+    print(f"[{label}] outbox ignored non-list payload file={path.name}")
+    return [], False
+
+
 def ingest_outbox_path(channel_uuid):
     return STATE_DIR / f"ingest_outbox_{safe_state_key(channel_uuid)}.json"
 
@@ -98,6 +164,38 @@ def ocr_retry_outbox_path(channel_uuid):
     return STATE_DIR / f"ocr_retry_outbox_{safe_state_key(channel_uuid)}.json"
 
 
+def ocr_failed_outbox_path(channel_uuid):
+    return STATE_DIR / f"ocr_failed_outbox_{safe_state_key(channel_uuid)}.json"
+
+
+def list_ocr_retry_outbox_channels():
+    prefix = "ocr_retry_outbox_"
+    suffix = ".json"
+    channels = []
+    for path in STATE_DIR.glob(f"{prefix}*{suffix}"):
+        name = path.name
+        if not name.startswith(prefix) or not name.endswith(suffix):
+            continue
+        channel_uuid = name[len(prefix):-len(suffix)]
+        if channel_uuid:
+            channels.append(channel_uuid)
+    return sorted(set(channels))
+
+
+def list_ocr_failed_outbox_channels():
+    prefix = "ocr_failed_outbox_"
+    suffix = ".json"
+    channels = []
+    for path in STATE_DIR.glob(f"{prefix}*{suffix}"):
+        name = path.name
+        if not name.startswith(prefix) or not name.endswith(suffix):
+            continue
+        channel_uuid = name[len(prefix):-len(suffix)]
+        if channel_uuid:
+            channels.append(channel_uuid)
+    return sorted(set(channels))
+
+
 def save_ocr_retry_outbox(channel_uuid, entries):
     if not channel_uuid:
         return
@@ -109,6 +207,19 @@ def save_ocr_retry_outbox(channel_uuid, entries):
         atomic_write_json(path, entries)
     except Exception as exc:
         print(f"[OCR][retry] outbox save failed: {exc}")
+
+
+def save_ocr_failed_outbox(channel_uuid, entries):
+    if not channel_uuid:
+        return
+    path = ocr_failed_outbox_path(channel_uuid)
+    if not entries:
+        remove_if_exists(path)
+        return
+    try:
+        atomic_write_json(path, entries)
+    except Exception as exc:
+        print(f"[OCR][failed] outbox save failed: {exc}")
 
 
 def drop_ocr_zombies(entries):
@@ -125,7 +236,9 @@ def load_ocr_retry_outbox(channel_uuid):
     if not channel_uuid:
         return []
     path = ocr_retry_outbox_path(channel_uuid)
-    data = read_json(path, [])
+    data, recovered = _load_ocr_outbox(path, "OCR][retry")
+    if recovered and data:
+        save_ocr_retry_outbox(channel_uuid, data)
     if not isinstance(data, list):
         return []
     keep, dropped = drop_ocr_zombies(data)
@@ -133,6 +246,18 @@ def load_ocr_retry_outbox(channel_uuid):
         print(f"[OCR][retry] dropped {dropped} zombie image(s) (attempts>=100)")
         save_ocr_retry_outbox(channel_uuid, keep)
     return keep
+
+
+def load_ocr_failed_outbox(channel_uuid):
+    if not channel_uuid:
+        return []
+    path = ocr_failed_outbox_path(channel_uuid)
+    data, recovered = _load_ocr_outbox(path, "OCR][failed")
+    if recovered and data:
+        save_ocr_failed_outbox(channel_uuid, data)
+    if isinstance(data, list):
+        return data
+    return []
 
 
 def cleanup_zombie_ocr_outboxes():
