@@ -31,7 +31,7 @@ msgFlowTrading 从指定的飞书群拉取消息，解析富文本（含图片 O
 ### 3. 图片 OCR 识别
 
 - 并发下载图片（6 线程），超时 30s 自动跳过
-- 调用 MiniMax VLM API 进行 OCR
+- 调用 SiliconFlow PaddleOCR-VL API 进行 OCR
 - 自适应压缩：根据图片大小和类型自动选择压缩参数（文字截图 vs 照片/K线）
   - 文字图片质量 80%，其他图片质量 65%，最大尺寸 2048px
 - 支持 Task 级独立日志：`logs/llm_task_N_YYYY-MM-DD.log` 和 `logs/ocr_task_N_YYYY-MM-DD.log`
@@ -129,7 +129,7 @@ msgFlowTrading 从指定的飞书群拉取消息，解析富文本（含图片 O
 ```
 msgflowtrading/
 ├── msgflow_worker.py          # 主 worker，处理消息拉取、解析、推送
-├── ocr_engine.py              # OCR 引擎，调用 MiniMax VLM，日志按 Task 独立
+├── ocr_engine.py              # OCR 引擎，调用 SiliconFlow PaddleOCR-VL，日志按 Task 独立
 ├── sync_config.json           # 配置文件（task 定义、webhook、过滤规则）
 ├── msgflowtrading.ps1         # PowerShell 主调度器，全天轮询
 ├── reset_init_time.ps1        # 每日 init_time 重置脚本（01:00 执行）
@@ -187,6 +187,6 @@ A: 运行 `lark-cli auth login` 重新登录。
 - Python 3.x
 - lark-cli（飞书 CLI 工具）
 - PowerShell（Windows 计划任务）
-- MiniMax API（OCR / VLM）
+- SiliconFlow API（OCR / VLM）
 - beautifulsoup4（仅用于有道云笔记解析）
 - python-docx（仅用于 docx 解析）

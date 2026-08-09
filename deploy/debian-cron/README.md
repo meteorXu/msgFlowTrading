@@ -123,7 +123,7 @@ systemctl status cron
 期望输出（写到 `/var/log/msgflow-cron.log`）：
 ```
 [2026-06-10 09:15:00+0800] -> brief (force=1)
-[2026-06-10 09:16:23+0800] brief OK dur=83s true | model=MiniMax-... | err=-
+[2026-06-10 09:16:23+0800] brief OK dur=83s true | model=PaddlePaddle/PaddleOCR-VL-1.5 | err=-
 ```
 
 看到 `OK` + 有 `model` 字段 = 通。
