@@ -3,12 +3,28 @@ import re
 
 
 _EXTRACT_URL_RE = re.compile(r"https?://[^\s\)\]\"'>]+")
+_TRAILING_URL_PUNCTUATION_RE = re.compile(r"[),.;:!?\u3002\uff0c\uff1b\uff1a\uff01\uff1f\u3001\uff09\u300b\u3011\u201d\u2019]+$")
+_ATTACHMENT_META_SUFFIX_RE = re.compile(
+    r"[,，](?:fileName|filename|name|objectName|downloadName|attname)\s*=.*$",
+    re.IGNORECASE,
+)
 
 
 def extract_urls(text):
     if not text:
         return []
-    return list(dict.fromkeys(_EXTRACT_URL_RE.findall(text)))
+    return list(dict.fromkeys(normalize_extracted_url(url) for url in _EXTRACT_URL_RE.findall(text) if normalize_extracted_url(url)))
+
+
+def normalize_extracted_url(url):
+    if not url:
+        return ""
+    cleaned = str(url).strip()
+    cleaned = _ATTACHMENT_META_SUFFIX_RE.sub("", cleaned)
+    cleaned = cleaned.replace("&amp;", "&")
+    cleaned = cleaned.rstrip(")]}\"'<>")
+    cleaned = cleaned.replace("\u00a0", " ").strip()
+    return _TRAILING_URL_PUNCTUATION_RE.sub("", cleaned)
 
 
 def url_type(url):
@@ -32,7 +48,7 @@ def link_ingest_entry(url, source="raw"):
 def append_link(url, link_entries, seen_link_urls, source="raw"):
     if not url:
         return
-    cleaned = url.strip()
+    cleaned = normalize_extracted_url(url)
     if not cleaned.startswith(("http://", "https://")):
         return
     if cleaned in seen_link_urls:

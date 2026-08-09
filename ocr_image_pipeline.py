@@ -13,6 +13,7 @@ from pathlib import Path
 
 from image_meta import image_dims_from_bytes, is_extreme_long_image
 from lark_client import build_env
+from ocr_logging import ocr_event
 
 
 COMPRESS_THRESHOLD_KB = 500
@@ -136,11 +137,11 @@ def _should_preserve_for_long_split(img_path):
 
 
 def _download_image_single(base_dir, args):
-    image_key, message_id = args
+    image_key, message_id, _ctx = args
     safe_key = re.sub(r"[^a-zA-Z0-9_-]", "", image_key)
     if not safe_key or safe_key != image_key:
         print(f"[OCR][download] Invalid image_key rejected: {image_key[:40]}...")
-        return (image_key, None)
+        return (image_key, None, "invalid_image_key")
     img_path = base_dir / f"tmp_ocr_{safe_key}.png"
     img_filename = img_path.name
     if img_path.exists():
@@ -168,17 +169,18 @@ def _download_image_single(base_dir, args):
     except subprocess.TimeoutExpired:
         proc.kill()
         print(f"[OCR][download] TIMEOUT >30s msg_id={message_id} image_key={image_key}")
-        return (image_key, None)
+        return (image_key, None, "timeout>30s")
 
     if not img_path.exists() or img_path.stat().st_size == 0:
         out = stdout.decode("utf-8", errors="replace").strip()
+        err = stderr.decode("utf-8", errors="replace").strip()
         try:
             err_json = json.loads(out)
             reason = err_json.get("error", {}).get("message", out[:200])
         except Exception:
-            reason = out[:200]
+            reason = (out or err)[:200]
         print(f"[OCR][download] FAILED image_key={image_key} reason={reason}")
-        return (image_key, None)
+        return (image_key, None, reason)
 
     img_size = img_path.stat().st_size
     if img_size > COMPRESS_THRESHOLD_KB * 1024:
@@ -196,23 +198,42 @@ def _download_image_single(base_dir, args):
     try:
         b64 = base64.b64encode(img_path.read_bytes()).decode("utf-8")
         img_path.unlink()
-        return (image_key, b64)
+        return (image_key, b64, None)
     except Exception as e:
         print(f"[OCR] Read/delete image failed for {image_key}: {e}")
-        return (image_key, None)
+        return (image_key, None, f"read_failed:{type(e).__name__}:{e}")
 
 
-def download_images_batch(base_dir, items):
+def download_images_batch(base_dir, items, contexts=None):
     if not items:
         return {}
     results = {}
+    contexts = contexts or {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as executor:
-        futures = {executor.submit(_download_image_single, base_dir, (ik, mid)): ik for ik, mid in items}
+        futures = {
+            executor.submit(_download_image_single, base_dir, (ik, mid, contexts.get(ik) or {})): ik
+            for ik, mid in items
+        }
         for future in concurrent.futures.as_completed(futures):
             try:
-                image_key, b64 = future.result()
+                image_key, b64, reason = future.result()
                 if b64:
                     results[image_key] = b64
+                else:
+                    ctx = contexts.get(image_key) or {}
+                    if ctx:
+                        ocr_event({
+                            "channel_name": ctx.get("channel_name"),
+                            "channel_uuid": ctx.get("channel_uuid"),
+                            "chat_id": ctx.get("chat_id"),
+                            "message_id": ctx.get("message_id"),
+                            "image_key": image_key,
+                            "attempts": ctx.get("attempts"),
+                            "stage": "download",
+                            "provider": "lark",
+                            "status": "error",
+                            "error_code": str(reason or "download_failed")[:200],
+                        })
             except Exception as e:
                 ik = futures[future]
                 print(f"[OCR][download] thread exception {ik}: {e}")

@@ -29,3 +29,15 @@ def test_clean_text_preserves_short_text_around_plant_promo():
 def test_clean_text_removes_large_plant_promo_variants():
     assert clean_text("26.07.01 \u52a0\u5927\u690d\u7269\u5fae\u4fe1 \u5927\u91d1\u878d") == "26.07.01  \u5927\u91d1\u878d"
     assert clean_text("26.07.01 \u690d\u7269\u5fae\u5fae\u673a\u5668\u4eba") == "26.07.01 \u673a\u5668\u4eba"
+
+
+
+def test_clean_text_removes_syr_png_noise_path():
+    assert clean_text(r"alpha C:\Users\Administrator\Desktop\syr.png omega") == "alpha  omega"
+    assert clean_text(r"alpha C:/Users/Administrator/Desktop/syr.png omega") == "alpha  omega"
+
+
+def test_clean_text_removes_truncated_plant_promo_fragments():
+    assert clean_text("1D: 100079\n\u52a0\u5c0f\u690d\u7269\u5fae\n\u7b2c\u4e8c\u6761\u817f") == "\u7b2c\u4e8c\u6761\u817f"
+    assert clean_text("\u52a0\u5fae") == ""
+    assert clean_text("\u690d\u7269\u5fae") == ""
