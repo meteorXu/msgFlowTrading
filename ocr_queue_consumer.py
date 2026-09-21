@@ -313,29 +313,31 @@ def _handle_channel_batch(channel_uuid, queue, batch, retry_results, cfg, filter
     for entry in batch:
         image_key = entry.get("imageKey")
         raw = retry_results.get(image_key)
-        if has_ocr_text(raw) and contains_baidu_pan_content(raw):
-            pan_notify_only_entries.append((entry, raw))
-            continue
+        # NOTE: 百度网盘链接过滤已禁用，现在允许这些链接进入 ingestdb
+        # if has_ocr_text(raw) and contains_baidu_pan_content(raw):
+        #     pan_notify_only_entries.append((entry, raw))
+        #     continue
         retry_batch.append(entry)
         if image_key:
             retry_results_for_ingest[image_key] = raw
 
-    for entry, raw in pan_notify_only_entries:
-        update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
-        print(
-            f"[OCR][consumer] DROP pan_notify_only channel={group_name} "
-            f"msg={log_msg_id(entry.get('feishuMsgId'))} image_key={entry.get('imageKey')}"
-        )
-        _send_notify(
-            build_baidu_pan_notify_text(
-                group_name,
-                entry.get("feishuMsgId"),
-                content=entry.get("content"),
-                image_key=entry.get("imageKey"),
-                ocr_text=raw,
-            ),
-            notify_ids=notify_ids,
-        )
+    # NOTE: 百度网盘通知逻辑已禁用
+    # for entry, raw in pan_notify_only_entries:
+    #     update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
+    #     print(
+    #         f"[OCR][consumer] DROP pan_notify_only channel={group_name} "
+    #         f"msg={log_msg_id(entry.get('feishuMsgId'))} image_key={entry.get('imageKey')}"
+    #     )
+    #     _send_notify(
+    #         build_baidu_pan_notify_text(
+    #             group_name,
+    #             entry.get("feishuMsgId"),
+    #             content=entry.get("content"),
+    #             image_key=entry.get("imageKey"),
+    #             ocr_text=raw,
+    #         ),
+    #         notify_ids=notify_ids,
+    #     )
 
     entry_by_key = {entry.get("imageKey"): entry for entry in retry_batch if entry.get("imageKey")}
     retry_decision = process_ocr_retry_results(

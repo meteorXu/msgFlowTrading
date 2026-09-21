@@ -250,29 +250,31 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
     for entry in batch:
         image_key = entry.get("imageKey")
         raw = retry_results.get(image_key)
-        if has_ocr_text(raw) and contains_baidu_pan_content(raw):
-            pan_notify_only_entries.append((entry, raw))
-            continue
+        # NOTE: 百度网盘链接过滤已禁用，现在允许这些链接进入 ingestdb
+        # if has_ocr_text(raw) and contains_baidu_pan_content(raw):
+        #     pan_notify_only_entries.append((entry, raw))
+        #     continue
         retry_batch.append(entry)
         if image_key:
             retry_results_for_ingest[image_key] = raw
 
-    for entry, raw in pan_notify_only_entries:
-        update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
-        print(
-            f"[OCR][retry] DROP pan_notify_only channel={group_name} "
-            f"msg={_log_msg_id(entry.get('feishuMsgId'))} image_key={entry.get('imageKey')}"
-        )
-        send_notify(
-            build_baidu_pan_notify_text(
-                group_name or channel_uuid or "OCR retry",
-                entry.get("feishuMsgId"),
-                content=entry.get("content"),
-                image_key=entry.get("imageKey"),
-                ocr_text=raw,
-            ),
-            notify_ids=notify_ids,
-        )
+    # NOTE: 百度网盘通知逻辑已禁用
+    # for entry, raw in pan_notify_only_entries:
+    #     update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
+    #     print(
+    #         f"[OCR][retry] DROP pan_notify_only channel={group_name} "
+    #         f"msg={_log_msg_id(entry.get('feishuMsgId'))} image_key={entry.get('imageKey')}"
+    #     )
+    #     send_notify(
+    #         build_baidu_pan_notify_text(
+    #             group_name or channel_uuid or "OCR retry",
+    #             entry.get("feishuMsgId"),
+    #             content=entry.get("content"),
+    #             image_key=entry.get("imageKey"),
+    #             ocr_text=raw,
+    #         ),
+    #         notify_ids=notify_ids,
+    #     )
 
     entry_by_key = {entry.get("imageKey"): entry for entry in retry_batch if entry.get("imageKey")}
     retry_decision = process_ocr_retry_results(
@@ -772,20 +774,21 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                                url_patterns=url_patterns,
                                url_pattern_res=url_pattern_res)
 
-            if contains_baidu_pan_content(final_text, raw_links):
-                print(f"[{tid}] Chat {chat_id} pan.baidu.com notify-only skip: msg={_log_msg_id(msg_id)}")
-                send_notify(
-                    build_baidu_pan_notify_text(
-                        group_name,
-                        msg_id,
-                        content=final_text,
-                        raw_links=raw_links,
-                    ),
-                    notify_ids=notify_ids,
-                )
-                if msg_id:
-                    _write_cursor(cur, msg_id, ct)
-                continue
+            # NOTE: 百度网盘链接过滤已禁用，现在允许这些链接进入 ingestdb
+            # if contains_baidu_pan_content(final_text, raw_links):
+            #     print(f"[{tid}] Chat {chat_id} pan.baidu.com notify-only skip: msg={_log_msg_id(msg_id)}")
+            #     send_notify(
+            #         build_baidu_pan_notify_text(
+            #             group_name,
+            #             msg_id,
+            #             content=final_text,
+            #             raw_links=raw_links,
+            #         ),
+            #         notify_ids=notify_ids,
+            #     )
+            #     if msg_id:
+            #         _write_cursor(cur, msg_id, ct)
+            #     continue
 
             skip_ingest_only = contains_vip_publish_group_content(clean)
             if skip_ingest_only:
