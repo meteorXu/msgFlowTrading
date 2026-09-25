@@ -50,6 +50,13 @@ except Exception:
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
+# 禁用 requests 库的代理，避免读取 Windows Internet 设置中的代理配置
+os.environ.pop('HTTP_PROXY', None)
+os.environ.pop('HTTPS_PROXY', None)
+os.environ.pop('http_proxy', None)
+os.environ.pop('https_proxy', None)
+os.environ['NO_PROXY'] = '*'
+
 BASE_DIR = Path(__file__).parent.resolve()
 STATE_DIR = BASE_DIR / "tmp_state"
 STATE_DIR.mkdir(exist_ok=True)
@@ -289,11 +296,11 @@ OCR_PRIMARY_SKIP_ASPECT_MIN_LONG = int(os.environ.get("OCR_PRIMARY_SKIP_ASPECT_M
 OCR_LONG_SPLIT_ENABLED = os.environ.get("OCR_LONG_SPLIT_ENABLED", "1") not in ("0", "false", "False", "")
 OCR_LONG_SPLIT_ASPECT = float(os.environ.get("OCR_LONG_SPLIT_ASPECT", "6"))
 OCR_LONG_SPLIT_MIN_LONG = int(os.environ.get("OCR_LONG_SPLIT_MIN_LONG", "3000"))
-OCR_LONG_SPLIT_SEG_HEIGHT = int(os.environ.get("OCR_LONG_SPLIT_SEG_HEIGHT", "1200"))
-OCR_LONG_SPLIT_OVERLAP = int(os.environ.get("OCR_LONG_SPLIT_OVERLAP", "100"))
+OCR_LONG_SPLIT_SEG_HEIGHT = int(os.environ.get("OCR_LONG_SPLIT_SEG_HEIGHT", "900"))
+OCR_LONG_SPLIT_OVERLAP = int(os.environ.get("OCR_LONG_SPLIT_OVERLAP", "160"))
 OCR_LONG_SPLIT_TARGET_WIDTH = int(os.environ.get("OCR_LONG_SPLIT_TARGET_WIDTH", "1100"))
 OCR_LONG_SPLIT_MAX_SCALE = float(os.environ.get("OCR_LONG_SPLIT_MAX_SCALE", "3"))
-OCR_LONG_SPLIT_MAX_SEGMENTS = int(os.environ.get("OCR_LONG_SPLIT_MAX_SEGMENTS", "16"))
+OCR_LONG_SPLIT_MAX_SEGMENTS = int(os.environ.get("OCR_LONG_SPLIT_MAX_SEGMENTS", "24"))
 OCR_LONG_SPLIT_MIN_SUB_HEIGHT = int(os.environ.get("OCR_LONG_SPLIT_MIN_SUB_HEIGHT", "450"))
 OCR_LONG_SPLIT_MAX_DEPTH = int(os.environ.get("OCR_LONG_SPLIT_MAX_DEPTH", "3"))
 OCR_LONG_SPLIT_SUB_OVERLAP = int(os.environ.get("OCR_LONG_SPLIT_SUB_OVERLAP", "40"))
