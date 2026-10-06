@@ -1,4 +1,4 @@
-﻿{
+{
   "global_filters": {
     "keywords": [
       "防断更\\+微信：522513733一手订阅",
@@ -496,7 +496,10 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "keywords": [
+        "@修仙之路"
+      ]
     },
     {
       "group_name": "老多",
