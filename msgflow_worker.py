@@ -767,10 +767,15 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     continue
 
             # ============================================================
-            # ??????????
+            # 内容清理：合并 global + task-level keywords 黑名单过滤
             # ============================================================
+            # 合并全局过滤和任务级过滤
+            global_keywords = filters.get("keywords", [])
+            task_keywords = task.get("keywords", [])
+            merged_keywords = list(global_keywords) + list(task_keywords) if task_keywords else global_keywords
+
             clean = clean_text(final_text,
-                               kws=filters.get("keywords"),
+                               kws=merged_keywords,
                                url_patterns=url_patterns,
                                url_pattern_res=url_pattern_res)
 
