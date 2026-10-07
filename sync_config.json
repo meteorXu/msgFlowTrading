@@ -1,4 +1,4 @@
-{
+﻿{
   "global_filters": {
     "keywords": [
       "防断更\\+微信：522513733一手订阅",
@@ -95,7 +95,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "skip_url_filters": true
     },
     {
       "group_name": "潘凤",

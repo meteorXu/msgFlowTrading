@@ -663,11 +663,17 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
     count = 0
     header_label = chat_group_name if len(_normalize_chat_ids(task.get("chat_ids", []))) > 1 else None
     ingest_only = bool(task.get("channelUuid")) and not webhooks
-    url_patterns = filters.get("url_patterns", [])
+
+    # URL 过滤：支持任务级别的 skip_url_filters 例外
+    skip_url_filters = task.get("skip_url_filters", False)
+    url_patterns = filters.get("url_patterns", []) if not skip_url_filters else []
     url_pattern_res = [
         re.compile(r"https?://" + re.escape(pat) + r"[^\s]*")
         for pat in url_patterns
     ] if url_patterns else []
+
+    if skip_url_filters:
+        print(f"[{tid}] Chat {chat_id} skip_url_filters=True, 允许所有 URL（包括百度网盘）")
 
     # 续跑：用 cursor 中存储的 create_time（不需要查 API）
     # 只接受数字格式（13 位毫秒时间戳），字符串格式（如 "2026-05-29 15:20"）则降级用 ts 或 start_time
