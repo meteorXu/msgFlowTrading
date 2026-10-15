@@ -27,6 +27,8 @@ from ocr_orphan_reconcile import reconcile_ocr_orphans as _reconcile_ocr_orphans
 from pathlib import Path
 from urllib.parse import urlparse
 
+IS_WINDOWS = sys.platform == "win32"
+
 BASE_DIR = Path(__file__).parent.resolve()
 CONFIG_FILE = BASE_DIR / "sync_config.json"
 STATE_DIR = BASE_DIR / "tmp_state"
@@ -272,16 +274,24 @@ def _lease_is_alive(path):
             return False
         if pid <= 0:
             return False
-        handle = ctypes.windll.kernel32.OpenProcess(0x1000 | 0x00100000, False, pid)
-        if not handle:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+
+        if IS_WINDOWS:
+            handle = ctypes.windll.kernel32.OpenProcess(0x1000 | 0x00100000, False, pid)
+            if not handle:
                 return False
-            return code.value == 259
-        finally:
-            ctypes.windll.kernel32.CloseHandle(handle)
+            try:
+                code = ctypes.c_ulong()
+                if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return False
+                return code.value == 259
+            finally:
+                ctypes.windll.kernel32.CloseHandle(handle)
+        else:
+            try:
+                os.kill(pid, 0)
+                return True
+            except OSError:
+                return False
     except Exception:
         return False
 
@@ -335,7 +345,7 @@ def ensure_ocr_queue_consumers(cfg):
         env["PYTHONIOENCODING"] = "utf-8"
         env["OCR_QUEUE_CONSUMER_COUNT"] = str(count)
         env["OCR_QUEUE_CONSUMER_INDEX"] = str(index)
-        creationflags = subprocess.CREATE_NO_WINDOW
+        creationflags = subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0
         for attr in (
             "DETACHED_PROCESS",
             "CREATE_NEW_PROCESS_GROUP",
@@ -380,7 +390,7 @@ def run_worker(tid, group_name, task):
             [python_exe, str(BASE_DIR / "msgflow_worker.py"), str(tid)],
             stdout=f, stderr=subprocess.STDOUT,
             cwd=str(BASE_DIR),
-            creationflags=subprocess.CREATE_NO_WINDOW
+            creationflags=subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0
         )
         worker_timeout = int(task.get("worker_timeout_sec") or DEFAULT_WORKER_TIMEOUT_SEC)
         try:
@@ -405,6 +415,12 @@ def run_batch(interval):
     with open(CONFIG_FILE, encoding="utf-8-sig") as f:
         cfg = json.load(f)
     tasks = cfg["tasks"]
+    try:
+        started = ensure_ocr_queue_consumers(cfg)
+        if started:
+            print(f"[msgflowtrading] OCR queue consumers started={started}")
+    except Exception as exc:
+        print(f"[msgflowtrading] ensure OCR consumers failed: {exc}")
     try:
         admin_reocr = _run_hourly_admin_ocr_housekeeping(CONFIG_FILE, _msgflowweb_base_url)
         if not admin_reocr.get("skipped"):
