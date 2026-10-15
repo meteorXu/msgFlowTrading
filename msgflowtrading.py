@@ -68,11 +68,21 @@ def _send_disable_notify(tid, group_name):
             f.write(data)
         with open(params_file, "w", encoding="utf-8") as f:
             f.write(json.dumps({"receive_id": uid, "msg_type": "text"}, ensure_ascii=False))
-        sub = subprocess.run(
-            ["powershell", "-ExecutionPolicy", "Bypass", "-Command",
-             f"& lark-cli im messages send-text --receive-id-type user --receive-id {uid} --content '⚠️ Task {tid} [{group_name}] 连续10次推送失败，已禁用'"],
-            capture_output=True, timeout=15
-        )
+
+        if IS_WINDOWS:
+            sub = subprocess.run(
+                ["powershell", "-ExecutionPolicy", "Bypass", "-Command",
+                 f"& lark-cli im messages send-text --receive-id-type user --receive-id {uid} --content '⚠️ Task {tid} [{group_name}] 连续10次推送失败，已禁用'"],
+                capture_output=True, timeout=15
+            )
+        else:
+            sub = subprocess.run(
+                ["lark-cli", "im", "messages", "send-text",
+                 "--receive-id-type", "user",
+                 "--receive-id", uid,
+                 "--content", f"⚠️ Task {tid} [{group_name}] 连续10次推送失败，已禁用"],
+                capture_output=True, timeout=15
+            )
     except Exception as e:
         print(f"[_send_disable_notify] failed: {e}")
 
