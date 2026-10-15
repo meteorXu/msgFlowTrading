@@ -8,12 +8,22 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
+
+IS_WINDOWS = sys.platform == "win32"
+
 from pathlib import Path
 
 from image_meta import image_dims_from_bytes, is_extreme_long_image
 from lark_client import build_env
 from ocr_logging import ocr_event
+
+try:
+    from image_compress_crossplatform import compress_image as pillow_compress_image
+    HAS_PILLOW = True
+except ImportError:
+    HAS_PILLOW = False
 
 
 COMPRESS_THRESHOLD_KB = 500
@@ -55,6 +65,14 @@ def _classify_image(img_path):
 
 
 def _compress_image(img_path, image_key):
+    if not IS_WINDOWS and HAS_PILLOW:
+        pillow_compress_image(img_path, image_key)
+        return img_path
+
+    if not IS_WINDOWS:
+        print(f"[OCR] Skipping compression on Linux (Pillow not available): {image_key}")
+        return img_path
+
     input_path = Path(img_path).resolve()
     output_path = Path(img_path).with_suffix(".compress.jpg").resolve()
 
@@ -92,7 +110,7 @@ def _compress_image(img_path, image_key):
         result = subprocess.run(
             ["powershell", "-ExecutionPolicy", "Bypass", "-Command", script],
             capture_output=True, timeout=30,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0,
         )
         if result.returncode == 0 and output_path.exists() and output_path.stat().st_size > 0:
             try:
@@ -150,20 +168,36 @@ def _download_image_single(base_dir, args):
         except Exception:
             pass
 
-    cmd = (
-        f"& lark-cli im +messages-resources-download "
-        f"--message-id '{message_id}' --file-key '{image_key}' "
-        f"--type image --output '{img_filename}' 2>&1"
-    )
-    proc = subprocess.Popen(
-        ["powershell", "-ExecutionPolicy", "Bypass", "-Command", cmd],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=build_env(),
-        cwd=str(base_dir),
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
+    if IS_WINDOWS:
+        cmd = (
+            f"& lark-cli im +messages-resources-download "
+            f"--message-id '{message_id}' --file-key '{image_key}' "
+            f"--type image --output '{img_filename}' 2>&1"
+        )
+        proc = subprocess.Popen(
+            ["powershell", "-ExecutionPolicy", "Bypass", "-Command", cmd],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=build_env(),
+            cwd=str(base_dir),
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    else:
+        proc = subprocess.Popen(
+            [
+                "lark-cli", "im", "+messages-resources-download",
+                "--message-id", message_id,
+                "--file-key", image_key,
+                "--type", "image",
+                "--output", img_filename
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=build_env(),
+            cwd=str(base_dir),
+        )
     try:
         stdout, stderr = proc.communicate(timeout=30)
     except subprocess.TimeoutExpired:
