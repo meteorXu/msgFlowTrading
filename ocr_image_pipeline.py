@@ -181,7 +181,7 @@ def _download_image_single(base_dir, args):
             stderr=subprocess.PIPE,
             env=build_env(),
             cwd=str(base_dir),
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0,
         )
     else:
         proc = subprocess.Popen(
