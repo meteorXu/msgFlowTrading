@@ -160,11 +160,17 @@ def _download_image_single(base_dir, args):
     if not safe_key or safe_key != image_key:
         print(f"[OCR][download] Invalid image_key rejected: {image_key[:40]}...")
         return (image_key, None, "invalid_image_key")
-    img_path = base_dir / f"tmp_ocr_{safe_key}.png"
-    # Use filename only (relative to cwd) for both Windows and Linux
-    # lark-cli resolves relative paths within the current working directory (cwd=base_dir)
-    # This works on Windows, so it should work on Linux too
-    img_filename = img_path.name
+
+    # CRITICAL FIX: lark-cli 1.0.98+ blocks downloads to /root directory
+    # Must use /tmp which is in the allowed list
+    if IS_WINDOWS:
+        img_path = base_dir / f"tmp_ocr_{safe_key}.png"
+        img_filename = img_path.name  # Relative filename for Windows
+    else:
+        # Linux: use /tmp directory to avoid lark-cli's /root denylist
+        img_path = Path("/tmp") / f"tmp_ocr_{safe_key}.png"
+        img_filename = str(img_path)  # Absolute path in /tmp
+
     if img_path.exists():
         try:
             img_path.unlink()
