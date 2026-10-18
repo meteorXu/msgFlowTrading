@@ -39,6 +39,15 @@ OCR_CONSUMER_LEASE = STATE_DIR / "ocr_queue_consumer.lease.json"
 
 _config_lock = threading.Lock()
 
+# Platform identification for logs
+_PLATFORM = "Windows" if IS_WINDOWS else "Linux"
+_HOSTNAME = socket.gethostname()
+_LOG_PREFIX = f"[{_PLATFORM}@{_HOSTNAME}]"
+
+def log(msg):
+    """统一日志输出，带平台和主机名标识"""
+    print(f"{_LOG_PREFIX} {msg}")
+
 def build_env():
     import os as _os
     npm_bin = Path(r"C:\Users\Administrator\AppData\Local\npm-cache\_npx\8f08eae71a6e4041\node_modules\.bin")
@@ -84,7 +93,7 @@ def _send_disable_notify(tid, group_name):
                 capture_output=True, timeout=15
             )
     except Exception as e:
-        print(f"[_send_disable_notify] failed: {e}")
+        log(f"[_send_disable_notify] failed: {e}")
 
 def _save_config(cfg):
     """将更新后的配置写回 sync_config.json（原子写入，防并发损坏）"""
@@ -95,7 +104,7 @@ def _save_config(cfg):
                 json.dump(cfg, f, ensure_ascii=False, indent=2)
             tmp.replace(CONFIG_FILE)
         except Exception as e:
-            print(f"[_save_config] failed: {e}")
+            log(f"[_save_config] failed: {e}")
             if tmp.exists():
                 try:
                     tmp.unlink()
@@ -177,7 +186,7 @@ def _refresh_tasks_from_msgflowweb(cfg):
     base_url = _msgflowweb_base_url(cfg)
     token = str(cfg.get("msgflowweb_ingest_token") or os.environ.get("INGEST_SECRET") or "").strip()
     if not base_url or not token:
-        print("[msgflowtrading] skip web channel refresh: msgflowweb base/token missing")
+        log("[msgflowtrading] skip web channel refresh: msgflowweb base/token missing")
         return False
 
     # 清理可能残留的旧开关键(0 订阅自动关 OCR 的逻辑已移除,不再使用)。
@@ -190,11 +199,11 @@ def _refresh_tasks_from_msgflowweb(cfg):
             timeout=(8, 20),
         )
         if resp.status_code != 200:
-            print(f"[msgflowtrading] web channel refresh failed: HTTP {resp.status_code} {resp.text[:120]}")
+            log(f"[msgflowtrading] web channel refresh failed: HTTP {resp.status_code} {resp.text[:120]}")
             return False
         channels = resp.json().get("channels", [])
     except Exception as exc:
-        print(f"[msgflowtrading] web channel refresh failed: {exc}")
+        log(f"[msgflowtrading] web channel refresh failed: {exc}")
         return False
 
     tasks = cfg.setdefault("tasks", [])
@@ -264,12 +273,12 @@ def _refresh_tasks_from_msgflowweb(cfg):
 
     if changed:
         _save_config(cfg)
-        print(
+        log(
             "[msgflowtrading] refreshed channels from web: "
             f"added={added}, updated={updated}"
         )
     else:
-        print("[msgflowtrading] web channel refresh: no changes")
+        log("[msgflowtrading] web channel refresh: no changes")
     return changed
 
 def reconcile_ocr_orphans():
@@ -374,7 +383,7 @@ def ensure_ocr_queue_consumers(cfg):
                 creationflags=creationflags,
                 close_fds=True,
             )
-        print(f"[msgflowtrading] started OCR queue consumer shard={index + 1}/{count}")
+        log(f"[msgflowtrading] started OCR queue consumer shard={index + 1}/{count}")
         started += 1
     return started
 
@@ -428,19 +437,19 @@ def run_batch(interval):
     try:
         started = ensure_ocr_queue_consumers(cfg)
         if started:
-            print(f"[msgflowtrading] OCR queue consumers started={started}")
+            log(f"[msgflowtrading] OCR queue consumers started={started}")
     except Exception as exc:
-        print(f"[msgflowtrading] ensure OCR consumers failed: {exc}")
+        log(f"[msgflowtrading] ensure OCR consumers failed: {exc}")
     try:
         admin_reocr = _run_hourly_admin_ocr_housekeeping(CONFIG_FILE, _msgflowweb_base_url)
         if not admin_reocr.get("skipped"):
-            print(f"[msgflowtrading] admin OCR housekeeping: {admin_reocr}")
+            log(f"[msgflowtrading] admin OCR housekeeping: {admin_reocr}")
     except Exception as exc:
-        print(f"[msgflowtrading] admin OCR housekeeping failed: {exc}")
+        log(f"[msgflowtrading] admin OCR housekeeping failed: {exc}")
 
     reachable, reason = _lark_api_reachable()
     if not reachable:
-        print(f"[msgflowtrading] Lark API DNS unavailable, skip batch without touching cursors: {reason}")
+        log(f"[msgflowtrading] Lark API DNS unavailable, skip batch without touching cursors: {reason}")
         return []
 
     # 初始化：每个 task 确保有 enable 和 fail_count 字段
@@ -458,7 +467,7 @@ def run_batch(interval):
     for i, t in enumerate(tasks):
         if not t.get("enable", True):
             skipped.append((i+1, t["group_name"]))
-            print(f"[msgflowtrading] Task {i+1} [{t['group_name']}] disabled, skipped")
+            log(f"[msgflowtrading] Task {i+1} [{t['group_name']}] disabled, skipped")
         else:
             pending.append((i+1, t))
 
@@ -476,9 +485,9 @@ def run_batch(interval):
             try:
                 tid, group_name, code, output = future.result()
                 results.append((tid, group_name, code, output))
-                print(f"[msgflowtrading] Task {tid} [{group_name}] exit={code}")
+                log(f"[msgflowtrading] Task {tid} [{group_name}] exit={code}")
             except Exception as e:
-                print(f"[msgflowtrading] Task {tid} [{group_name}] ERROR: {e}")
+                log(f"[msgflowtrading] Task {tid} [{group_name}] ERROR: {e}")
                 results.append((tid, group_name, -1, str(e)))
 
     summary = {
@@ -503,12 +512,12 @@ def run_batch(interval):
         for _, errors in re.findall(r"BATCH SUMMARY.*?success=(\d+)\s+error=(\d+)", output):
             summary["ocr_failed"] += int(errors)
 
-    print(
+    log(
         "__BATCH_SUMMARY__ "
         + " ".join(f"{key}={value}" for key, value in summary.items())
     )
     if pending and summary["pushed"] == 0 and summary["ingested"] == 0:
-        print("[WATCHDOG] no PUSH_OK or INGEST_NEW in this batch")
+        log("[WATCHDOG] no PUSH_OK or INGEST_NEW in this batch")
 
     # 分析每条 output，更新 fail_count / enable
     for tid, group_name, code, output in results:
@@ -525,23 +534,23 @@ def run_batch(interval):
             task["fail_count"] = 0
             if not task.get("enable", True):
                 task["enable"] = True
-                print(f"[msgflowtrading] Task {tid} [{group_name}] 恢复启用 (fail_count=0)")
+                log(f"[msgflowtrading] Task {tid} [{group_name}] 恢复启用 (fail_count=0)")
         elif pushed_fail:
             # 有消息推送失败（但task本身没崩），累加 fail_count
             task["fail_count"] = task.get("fail_count", 0) + 1
             fc = task["fail_count"]
             if fc >= 10:
                 task["enable"] = False
-                print(f"[msgflowtrading] Task {tid} [{group_name}] 连续{fc}次失败，已禁用")
+                log(f"[msgflowtrading] Task {tid} [{group_name}] 连续{fc}次失败，已禁用")
                 _send_disable_notify(tid, group_name)
             else:
-                print(f"[msgflowtrading] Task {tid} [{group_name}] fail_count={fc} (10次后禁用)")
+                log(f"[msgflowtrading] Task {tid} [{group_name}] fail_count={fc} (10次后禁用)")
         # else: worker 崩了（code!=0），由 send_notify 处理，fail_count 不累加
 
     # 写回配置文件
     _save_config(cfg)
 
-    print(f"[msgflowtrading] Batch done. skipped={len(skipped)}, ran={len(results)}, max_workers={max_workers}, interval={interval}s")
+    log(f"[msgflowtrading] Batch done. skipped={len(skipped)}, ran={len(results)}, max_workers={max_workers}, interval={interval}s")
     return results
 
 def main():
@@ -569,7 +578,7 @@ def main():
         try:
             interval = int(sys.argv[1])
         except ValueError:
-            print(f"[msgflowtrading] Invalid interval: {sys.argv[1]}")
+            log(f"[msgflowtrading] Invalid interval: {sys.argv[1]}")
             sys.exit(1)
 
     # Run exactly one batch and exit.
