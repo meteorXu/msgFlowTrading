@@ -1,12 +1,21 @@
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 
 BASE_DIR = Path(__file__).parent.resolve()
-NPM_BIN = Path(r"C:\Users\Administrator\AppData\Local\npm-cache\_npx\8f08eae71a6e4041\node_modules\.bin")
-JQ_BIN = Path(r"C:\Users\Administrator\AppData\Local\Microsoft\WinGet\Packages\jqlang.jq_Microsoft.Winget.Source_8wekyb3d8bbwe")
+IS_WINDOWS = sys.platform == "win32"
+
+if IS_WINDOWS:
+    NPM_BIN = Path(r"C:\Users\Administrator\AppData\Local\npm-cache\_npx\8f08eae71a6e4041\node_modules\.bin")
+    JQ_BIN = Path(r"C:\Users\Administrator\AppData\Local\Microsoft\WinGet\Packages\jqlang.jq_Microsoft.Winget.Source_8wekyb3d8bbwe")
+    LARK_CLI_CMD = "lark-cli.cmd"
+else:
+    NPM_BIN = None
+    JQ_BIN = None
+    LARK_CLI_CMD = "lark-cli"
 
 _BASE_ENV = None
 
@@ -16,7 +25,8 @@ def build_env():
     if _BASE_ENV is not None:
         return _BASE_ENV
     env = os.environ.copy()
-    env["PATH"] = f"{NPM_BIN};{JQ_BIN};" + env.get("PATH", "")
+    if IS_WINDOWS and NPM_BIN and JQ_BIN:
+        env["PATH"] = f"{NPM_BIN};{JQ_BIN};" + env.get("PATH", "")
     _BASE_ENV = env
     return _BASE_ENV
 
@@ -26,7 +36,13 @@ def parse_out(proc):
     err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
     if out:
         try:
-            return json.loads(out)
+            result = json.loads(out)
+            if result.get("ok"):
+                return {"code": 0, "data": result.get("data", {}), "msg": "success"}
+            elif "error" in result:
+                error = result.get("error", {})
+                return {"code": error.get("code", -1), "msg": error.get("message", str(error))}
+            return result
         except Exception:
             pass
     return {"code": -1, "msg": out + err}
@@ -37,41 +53,53 @@ def parse_raw(stdout, stderr):
     err = stderr.decode("utf-8", errors="replace").strip()
     if out:
         try:
-            return json.loads(out)
+            result = json.loads(out)
+            if result.get("ok"):
+                return {"code": 0, "data": result.get("data", {}), "msg": "success"}
+            elif "error" in result:
+                error = result.get("error", {})
+                return {"code": error.get("code", -1), "msg": error.get("message", str(error))}
+            return result
         except Exception:
             pass
     return {"code": -1, "msg": out + err}
 
 
 def run_lark(method, path, *, data=None, params=None, timeout=15):
-    json_bytes = None
+    json_payload = None
     if data is not None:
-        json_bytes = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        json_payload = data
     elif params is not None:
-        json_bytes = json.dumps(params, ensure_ascii=False).encode("utf-8")
+        json_payload = params
 
-    if json_bytes is None:
+    # Platform-specific subprocess flags
+    creation_flags = subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0
+
+    if json_payload is None:
         proc = subprocess.run(
-            ["powershell", "-ExecutionPolicy", "Bypass", "-Command", f"& lark-cli api {method} {path}"],
+            [LARK_CLI_CMD, "api", method, path],
             capture_output=True,
             env=build_env(),
             cwd=str(BASE_DIR),
             timeout=timeout,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=creation_flags,
+            shell=False,
         )
         return parse_out(proc)
 
+    # Use stdin pipe to pass JSON params
     proc = subprocess.Popen(
-        ["powershell", "-ExecutionPolicy", "Bypass", "-Command", f"& lark-cli api {method} {path} --params -"],
+        [LARK_CLI_CMD, "api", method, path, "--params", "-"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=build_env(),
         cwd=str(BASE_DIR),
-        creationflags=subprocess.CREATE_NO_WINDOW,
+        creationflags=creation_flags,
     )
     try:
-        stdout, stderr = proc.communicate(input=json_bytes, timeout=timeout)
+        json_str = json.dumps(json_payload, ensure_ascii=False)
+        stdout, stderr = proc.communicate(input=json_str.encode('utf-8'), timeout=timeout)
     except subprocess.TimeoutExpired:
         proc.kill()
         return {"code": -2, "msg": f"timeout ({timeout}s)"}
