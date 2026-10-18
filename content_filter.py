@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Content cleaning and paragraph splitting helpers for msgflow worker."""
 
+import html
 import re
 
 
@@ -35,8 +36,89 @@ PROMO_VX_RE = re.compile(r"(?i)(?:vx|v信)\s*[：:]")
 NOISE_ONLY_LINE_RE = re.compile(r"(?i)^\s*(?:加|添加|[1I]D\s*[：:]?)\s*$")
 
 
+HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+HTML_DROP_BLOCK_RE = re.compile(
+    r"<(?:script|style|noscript|template|svg|iframe|object|textarea)\b[^>]*>.*?</(?:script|style|noscript|template|svg|iframe|object|textarea)\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+HTML_IMAGE_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE | re.DOTALL)
+HTML_BREAK_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+HTML_BLOCK_OPEN_RE = re.compile(
+    r"<(?:address|article|aside|blockquote|dd|div|dl|dt|figcaption|figure|footer|"
+    r"h[1-6]|header|hr|li|main|nav|ol|p|pre|section|table|tbody|td|tfoot|th|thead|tr|ul)"
+    r"\b[^>]*>",
+    re.IGNORECASE | re.DOTALL,
+)
+HTML_BLOCK_CLOSE_RE = re.compile(
+    r"</(?:address|article|aside|blockquote|dd|div|dl|dt|figcaption|figure|footer|"
+    r"h[1-6]|header|hr|li|main|nav|ol|p|pre|section|table|tbody|td|tfoot|th|thead|tr|ul)\s*>",
+    re.IGNORECASE,
+)
+HTML_TAG_RE = re.compile(r"</?[A-Za-z][^>]*>", re.IGNORECASE | re.DOTALL)
+HTML_ANCHOR_OPEN_RE = re.compile(r"<a\b([^>]*)>", re.IGNORECASE | re.DOTALL)
+HTML_HREF_RE = re.compile(r"\bhref\s*=\s*(['\"])(.*?)\1", re.IGNORECASE | re.DOTALL)
+HTML_SELF_CLOSING_RE = re.compile(r"<([A-Za-z][\w:-]*)\b([^>]*)/\s*>", re.IGNORECASE | re.DOTALL)
+
+
 def _is_regex(s):
     return s[0:1] in ("^", "(", "[") or s.startswith(("\\d", "\\w", "\\s", "\\b"))
+
+
+def _anchor_to_text(match):
+    attrs = match.group(1) or ""
+    href_match = HTML_HREF_RE.search(attrs)
+    if not href_match:
+        return ""
+    return f" {_decode_embedded_attribute(href_match.group(2))} "
+
+
+def _decode_embedded_attribute(value):
+    decoded = html.unescape(value)
+    try:
+        from urllib.parse import unquote
+
+        return unquote(decoded)
+    except Exception:
+        return decoded
+
+
+def _self_closing_tag_to_text(match):
+    if match.group(1).lower() == "img":
+        return ""
+    attrs = match.group(2) or ""
+    semantic_match = re.search(
+        r"\b(?:title|alt|label|text|value)\s*=\s*(['\"])(.*?)\1",
+        attrs,
+        re.IGNORECASE | re.DOTALL,
+    )
+    href_match = HTML_HREF_RE.search(attrs)
+    semantic_value = semantic_match.group(2) if semantic_match else (href_match.group(2) if href_match else "")
+    return f" {_decode_embedded_attribute(semantic_value)} " if semantic_value else ""
+
+
+def sanitize_html_text(content):
+    """Keep readable text while removing HTML/CSS presentation markup."""
+    text = str(content or "").replace("\r\n", "\n").replace("\r", "\n")
+
+    # Decode escaped tags first, then run the same stripping pass again.
+    for _ in range(2):
+        text = html.unescape(text)
+        text = HTML_COMMENT_RE.sub("", text)
+        text = HTML_DROP_BLOCK_RE.sub("", text)
+        text = HTML_IMAGE_RE.sub("", text)
+        text = HTML_BREAK_RE.sub("\n", text)
+        text = HTML_BLOCK_OPEN_RE.sub("\n", text)
+        text = HTML_BLOCK_CLOSE_RE.sub("\n", text)
+        text = HTML_ANCHOR_OPEN_RE.sub(_anchor_to_text, text)
+        text = HTML_SELF_CLOSING_RE.sub(_self_closing_tag_to_text, text)
+        text = HTML_TAG_RE.sub("", text)
+
+    text = html.unescape(text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n[ \t]+", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
 
 
 def _keyword_variants(keyword):
@@ -53,6 +135,8 @@ def _keyword_variants(keyword):
 
 
 def clean_text(content, kws=None, url_patterns=None, url_pattern_res=None):
+    """Apply HTML, keyword, URL, OCR-noise, and phone cleanup."""
+    content = sanitize_html_text(content)
     """过滤关键词、URL、OCR 失效提示和手机号,返回干净文本"""
     content = OCR_NOISE_RE.sub("", content)
     content = SYR_PNG_NOISE_RE.sub("", content)

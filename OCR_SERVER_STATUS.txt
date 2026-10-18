@@ -1,0 +1,126 @@
+=== 批次摘要和图片相关日志 ===
+Oct 16 00:52:45 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:52:45 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:52:45 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:54:16 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:54:16 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:54:16 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:55:48 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:55:48 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:55:48 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:57:19 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:57:19 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:57:19 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:58:51 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:58:51 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:58:51 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:00:22 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:00:22 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:00:22 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:01:53 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:01:53 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:01:53 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:03:26 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:03:26 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:03:26 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:04:57 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:04:57 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:04:57 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+
+
+=== OCR Consumer 进程 ===
+root     2346488  0.1  1.3  49840 27368 ?        Ss   00:39   0:02 /usr/bin/python3 /root/msgflowtrading/msgflow_dynamic_worker.py
+root     2365153  0.0  2.2 129400 44316 ?        Sl   00:46   0:00 /usr/bin/python3 /root/msgflowtrading/ocr_queue_consumer.py
+root     2365154  0.0  2.2 128376 43812 ?        Sl   00:46   0:00 /usr/bin/python3 /root/msgflowtrading/ocr_queue_consumer.py
+root     2365155  0.0  2.2 129400 44388 ?        Sl   00:46   0:00 /usr/bin/python3 /root/msgflowtrading/ocr_queue_consumer.py
+root     2379530  0.0  1.6 192476 32592 ?        Ss   00:51   0:00 /usr/bin/python3 /opt/msgflow/msgflowtrading/webhook_server.py
+
+
+=== 最近1小时所有OCR日志 ===
+Oct 16 00:57:19 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:58:51 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:58:51 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 00:58:51 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:00:22 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:00:22 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:00:22 VM-0-6-debian python3[2346488]: [msgflowtrading] admin OCR housekeeping: {'skipped': False, 'sync': {'created': 0, 'skipped': 0, 'sent': 0}, 'queue': {'claimed': 0, 'queued': 0, 'failed': 0}}
+Oct 16 01:00:22 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:01:53 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:01:53 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:01:53 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:03:26 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:03:26 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:03:26 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:04:57 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:04:57 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:04:57 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+
+
+=== 查看最近批次详情 ===
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 12 [复盘哥] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 13 [黑火信息差] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 14 [大师兄] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 15 [震哥] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 16 [大成路] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 17 [坦途宏观] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 18 [橙子橙] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 19 [嗅嗅挖金] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 20 [洪灏] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 21 [小A滚雪球] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 22 [傅里叶的猫] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 23 [苏三] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 24 [投星资产] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 25 [金融小妖女] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 26 [李梦尘] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 27 [老多] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 28 [星星奶爸] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 29 [姆爷的守护] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 30 [壹霆] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 32 [信息早知道] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 31 [水木调研] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 33 [信息平权] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 34 [春秋研究院] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 35 [舒九的小酒馆] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 36 [格知研究] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 37 [调研组-bro哥] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 38 [科学玩吧] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 39 [丸子] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 40 [李一恩] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 41 [鑫多多] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 42 [冷眼局中人] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 43 [三线文案大锅饭] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 44 [2030FY] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 45 [主升战神] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 46 [时冲] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 47 [悟道寻龙] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 49 [若冰] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 48 [星星寻龙] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 50 [夏天晴] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 51 [即时消息合集] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 52 [幻神] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 53 [缠中学禅] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 54 [股海听桥] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 55 [求道作手哥] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 56 [义水北路] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 57 [唐史主任] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 58 [年大] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Task 59 [新生代柚子] exit=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: __BATCH_SUMMARY__ fetched=43 pushed=0 push_failed=0 ingested=30 ingest_skipped=0 ocr_success=0 ocr_failed=0 quota_blocked=0
+Oct 16 01:06:28 VM-0-6-debian python3[2346488]: [msgflowtrading] Batch done. skipped=0, ran=59, max_workers=4, interval=Nones
+
+=== 最近2小时带图片消息数 ===
+查询失败
+
+=== 壹霆频道最近5条消息 ===
+查询失败
+=== 服务器代码版本 ===
+
+
+=== msgflow_worker.py OCR队列逻辑 ===
+未找到OCR队列相关代码

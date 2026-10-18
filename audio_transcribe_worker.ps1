@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 
 $base = Split-Path -Parent $MyInvocation.MyCommand.Path
-$python = "D:\Python\Python313\python.exe"
+$python = "E:\Python\Python313\python.exe"
 if (-not (Test-Path $python)) {
   $python = "python"
 }

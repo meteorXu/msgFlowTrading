@@ -1,11 +1,11 @@
 # run_cron_brief.ps1
 # 一次性手动触发 盘前早知道 + 智库聚合
 # 用法(管理员 PowerShell):
-#   powershell -ExecutionPolicy Bypass -File "D:\msgflow\msgflowtrading\run_cron_brief.ps1"
-# 或直接在 PowerShell 里: & "D:\msgflow\msgflowtrading\run_cron_brief.ps1"
+#   powershell -ExecutionPolicy Bypass -File "E:\msgflow\msgflowtrading\run_cron_brief.ps1"
+# 或直接在 PowerShell 里: & "E:\msgflow\msgflowtrading\run_cron_brief.ps1"
 
 $ErrorActionPreference = "Stop"
-$envFile = "D:\msgflow\msgFlowWeb\.env.production"
+$envFile = "E:\msgflow\msgFlowWeb\.env.production"
 $baseUrl = "https://www.msgflow.vip"
 
 # --- 从 .env.production 读 CRON_SECRET (不进 transcript 之外) ---

@@ -1,0 +1,26 @@
+=== 重置壹霆频道 cursor ===
+已清空壹霆频道状态文件
+
+=== 手动运行壹霆频道拉取 ===
+[Task 30 CRASH] RuntimeError: generator didn't stop after throw()
+Traceback (most recent call last):
+
+  File "/root/msgflowtrading/lease_lock.py", line 67, in chat_file_lock
+    yield True
+
+  File "/root/msgflowtrading/msgflow_worker.py", line 590, in _process_one_chat
+    return _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filters, chat_group_name, notify_ids, ingest_queue, ingest_flush)
+
+  File "/root/msgflowtrading/msgflow_worker.py", line 692, in _process_one_chat_locked
+    r = run_lark("get", "/open-apis/im/v1/messages", params=
+Task 30 running...
+[30] Chat oc_8961de2a9b33910712a9501c8a881360 resume from cursor ct=1792061170727, start_time=1792061172
+[LEASE] acquire failed chat=oc_8961de2a9b33910712a9501c8a881360: module 'subprocess' has no attribute 'CREATE_NO_WINDOW'
+[Notify] Failed to oc_efbc1e8c0b56318b0...: stderr={
+  "ok": false,
+  "identity": "user",
+  "error": {
+    "type": "validation",
+    "subtype": "invalid_argument",
+    "message": "--params: invalid file path \"/root/msgflowtrading/_notify_params_e8ae5 | returncode=2
+

@@ -17,9 +17,10 @@ $STOCK_WRAPPER = Join-Path $BASE_DIR "stock_temperature.ps1"
 # Keep GUI-launched consumers on the same interpreter as msgflowtrading.ps1.
 # The WindowsApps Store alias can point at a different site-packages set and
 # was the direct cause of "No module named 'cv2'" in OCR consumer logs.
-$PYTHON_EXE = "D:\Python\Python313\python.exe"
+$PYTHON_EXE = "E:\Python\Python313\python.exe"
 if (-not (Test-Path $PYTHON_EXE)) {
     $fallbacks = @(
+        "D:\Python\Python313\python.exe",
         "C:\Python313\python.exe",
         "C:\Python312\python.exe",
         "C:\Python311\python.exe",

@@ -120,18 +120,14 @@ def main():
     print(f"[Worker] Python: {sys.version}", flush=True)
     print(f"[Worker] Working dir: {os.getcwd()}", flush=True)
     print(f"[Worker] Settings API: {SETTINGS_API}", flush=True)
-    print(f"[Worker] Channels sync API: {CHANNELS_SYNC_API}", flush=True)
+    print(f"[Worker] NOTE: Channels sync now handled by webhook /sync-channels", flush=True)
     print(f"[Worker] ========================================", flush=True)
     sys.stdout.flush()
 
     print(f"[Worker] Step 1: Getting fetch interval...", flush=True)
     current_interval = get_fetch_interval()
     print(f"[Worker] Initial fetch interval: {current_interval}s", flush=True)
-
-    # Initial channel sync
-    print(f"[Worker] Step 2: Initial channel sync...", flush=True)
-    sync_channels()
-    print(f"[Worker] Step 3: Entering main loop...", flush=True)
+    print(f"[Worker] Step 2: Entering main loop...", flush=True)
     sys.stdout.flush()
 
     last_config_check = time.time()
@@ -146,9 +142,6 @@ def main():
             if new_interval != current_interval:
                 print(f"[Worker] Interval changed: {current_interval}s -> {new_interval}s")
                 current_interval = new_interval
-
-            # Sync channels on each config check
-            sync_channels()
 
             last_config_check = now
 

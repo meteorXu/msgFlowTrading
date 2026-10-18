@@ -1,0 +1,29 @@
+=== /opt/msgflow 目录 ===
+drwxr-xr-x  5 root root 4096 Oct 16 00:52 msgflowtrading
+drwxr-xr-x  4 root root 4096 Oct 16 00:25 msgflowtrading_old
+-rw-r--r--  1 root root 1623 Sep 30 19:49 msgflowweb.env
+-rw-r--r--  1 root root 1467 Sep 30 00:53 msgflowweb.env.backup_1790700834
+-rw-r--r--  1 root root 1467 Sep 25 09:42 msgflowweb.env.backup.20260925_094235
+-rw-------  1 root root 1446 Jun 25 21:22 msgflowweb.env.bak
+-rw-r--r--  1 root root 1144 Jun 15 08:20 msgflowweb.env.bak.20260615082005
+-rw-r--r--  1 root root 1144 Jun 15 08:29 msgflowweb.env.bak.20260615082935
+-rw-------  1 root root 1199 Jun 15 19:49 msgflowweb.env.bak.20260615213826
+-rw-------  1 root root 1199 Jun 18 21:34 msgflowweb.env.bak.20260618213459
+-rw-r--r--  1 root root 1220 Jun 21 09:22 msgflowweb.env.bak-20260621092257
+-rw-------  1 root root 1425 Jun 23 07:49 msgflowweb.env.bak.20260623074938
+-rw-------  1 root root 1435 Jun 23 08:08 msgflowweb.env.bak.20260623080859
+-rw-------  1 root root 1650 Jun 23 08:08 msgflowweb.env.bak.20260623081228
+-rw-------  1 root root 1898 Jun 23 08:12 msgflowweb.env.bak.20260623081707
+-rw-------  1 root root 1423 Jul 18 02:13 msgflowweb.env.bak-20260718021324
+-rw-r--r--  1 root root 1354 Jun 20 23:53 msgflowweb.env.bak.anytokens
+-rw-r--r--  1 root root 1425 Jun 22 21:08 msgflowweb.env.bak.keyrotate
+-rw-r--r--  1 root root 1214 Jun 20 21:38 msgflowweb.env.bak.llmfix
+
+
+=== /opt/msgflow/msgflowtrading 代码版本 ===
+fba94a83fd01542fbce1c8c6599e109c70a6b445 fix: 全面修复 PowerShell 依赖，支持 Linux 平台
+
+
+=== Worker 工作目录 ===
+WorkingDirectory=/root/msgflowtrading
+

@@ -1,5 +1,5 @@
 param(
-    [string]$PythonExe = "D:\Python\Python313\python.exe",
+    [string]$PythonExe = "E:\Python\Python313\python.exe",
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$PythonArgs
 )

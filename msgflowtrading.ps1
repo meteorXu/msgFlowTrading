@@ -23,7 +23,7 @@ function Write-Log {
 # --- Manual test mode: run once and exit ---
 if ($IntervalOverride -gt 0) {
     Write-Log "=== start override interval=${IntervalOverride}s ==="
-    $pythonExe = "D:\Python\Python313\python.exe"
+    $pythonExe = "E:\Python\Python313\python.exe"
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $pythonExe
     $psi.Arguments = "`"$BASE_DIR\msgflowtrading.py`" $IntervalOverride"
@@ -54,7 +54,7 @@ if ($IntervalOverride -gt 0) {
 Write-Log "=== start (interval=${Interval}s) ==="
 $exitCode = 0
 try {
-    $pythonExe = "D:\Python\Python313\python.exe"
+    $pythonExe = "E:\Python\Python313\python.exe"
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $pythonExe
     $psi.Arguments = "`"$BASE_DIR\msgflowtrading.py`" $Interval"

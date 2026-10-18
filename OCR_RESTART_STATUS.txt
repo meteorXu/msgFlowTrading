@@ -1,0 +1,24 @@
+=== 服务状态 ===
+Worker: activating
+OCR Consumer 进程数: 0
+
+=== 最近1分钟日志 ===
+Oct 16 01:14:52 VM-0-6-debian systemd[1]: Stopping msgflow-dynamic-worker.service - MsgFlow Dynamic Worker...
+Oct 16 01:14:52 VM-0-6-debian systemd[1]: msgflow-dynamic-worker.service: Deactivated successfully.
+Oct 16 01:14:52 VM-0-6-debian systemd[1]: Stopped msgflow-dynamic-worker.service - MsgFlow Dynamic Worker.
+Oct 16 01:14:52 VM-0-6-debian systemd[1]: msgflow-dynamic-worker.service: Consumed 24min 22.937s CPU time, 336.4M memory peak, 22.8M memory swap peak.
+Oct 16 01:14:52 VM-0-6-debian systemd[1]: Started msgflow-dynamic-worker.service - MsgFlow Dynamic Worker.
+Oct 16 01:14:52 VM-0-6-debian python3[2440929]: /usr/bin/python3: can't open file '/root/msgflowtrading/msgflow_dynamic_worker.py': [Errno 2] No such file or directory
+Oct 16 01:14:52 VM-0-6-debian systemd[1]: msgflow-dynamic-worker.service: Main process exited, code=exited, status=2/INVALIDARGUMENT
+Oct 16 01:14:52 VM-0-6-debian systemd[1]: msgflow-dynamic-worker.service: Failed with result 'exit-code'.
+Oct 16 01:15:02 VM-0-6-debian systemd[1]: msgflow-dynamic-worker.service: Scheduled restart job, restart counter is at 1.
+Oct 16 01:15:02 VM-0-6-debian systemd[1]: Started msgflow-dynamic-worker.service - MsgFlow Dynamic Worker.
+Oct 16 01:15:02 VM-0-6-debian python3[2441036]: /usr/bin/python3: can't open file '/root/msgflowtrading/msgflow_dynamic_worker.py': [Errno 2] No such file or directory
+Oct 16 01:15:02 VM-0-6-debian systemd[1]: msgflow-dynamic-worker.service: Main process exited, code=exited, status=2/INVALIDARGUMENT
+Oct 16 01:15:02 VM-0-6-debian systemd[1]: msgflow-dynamic-worker.service: Failed with result 'exit-code'.
+Oct 16 01:15:13 VM-0-6-debian systemd[1]: msgflow-dynamic-worker.service: Scheduled restart job, restart counter is at 2.
+Oct 16 01:15:13 VM-0-6-debian systemd[1]: Started msgflow-dynamic-worker.service - MsgFlow Dynamic Worker.
+Oct 16 01:15:13 VM-0-6-debian python3[2441146]: /usr/bin/python3: can't open file '/root/msgflowtrading/msgflow_dynamic_worker.py': [Errno 2] No such file or directory
+Oct 16 01:15:13 VM-0-6-debian systemd[1]: msgflow-dynamic-worker.service: Main process exited, code=exited, status=2/INVALIDARGUMENT
+Oct 16 01:15:13 VM-0-6-debian systemd[1]: msgflow-dynamic-worker.service: Failed with result 'exit-code'.
+

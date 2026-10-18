@@ -3,7 +3,7 @@
 # 用于手动干预或通过 webchat "停止所有任务" 命令触发
 
 $ErrorActionPreference = "SilentlyContinue"
-$BASE_DIR = "D:\openclaw\msgflowtrading"
+$BASE_DIR = "E:\msgflow\msgflowtrading"
 $MUTEX_NAME = "Global\msgflowtrading_singleton"
 
 function Write-Log {

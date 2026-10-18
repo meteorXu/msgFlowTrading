@@ -12,16 +12,10 @@ Purpose:
 """
 
 from __future__ import annotations
-
-import argparse
-import base64
-import json
-import os
-import re
-import subprocess
 import sys
-import tempfile
-import time
+
+IS_WINDOWS = sys.platform == "win32"
+
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -474,7 +468,7 @@ def download_original_image(image_key: str, message_id: str) -> bytes:
             stderr=subprocess.PIPE,
             env=build_env(),
             cwd=tmpdir,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0,
         )
         try:
             stdout, stderr = proc.communicate(timeout=30)

@@ -1,0 +1,69 @@
+=== Git 仓库检查 ===
+ls: cannot access '.git': No such file or directory
+
+
+=== 最近修改的文件 ===
+-rw-r--r-- 1 root root  10648 Oct 16 00:37 /root/msgflowtrading/ocr_image_pipeline.py
+-rw-r--r-- 1 root root  21191 Oct 16 00:30 /root/msgflowtrading/msgflowtrading.py
+-rw-r--r-- 1 root root  64154 Oct 15 22:31 /root/msgflowtrading/watermark_preview_batch.py
+-rwxr-xr-x 1 root root   2950 Oct 15 22:31 /root/msgflowtrading/msgflow_dynamic_worker.py
+-rw-r--r-- 1 root root   3963 Oct 15 22:31 /root/msgflowtrading/lark_client.py
+-rw-r--r-- 1 root root   5697 Oct 15 22:31 /root/msgflowtrading/health_check.py
+-rw-r--r-- 1 root root  39790 Oct 15 22:31 /root/msgflowtrading/msgflow_worker.py
+-rw-r--r-- 1 root root  26492 Oct 15 22:27 /root/msgflowtrading/ocr_queue_consumer.py
+-rwxr-xr-x 1 root root   1798 Oct 15 21:43 /root/msgflowtrading/sync_channels_from_web.py
+-rw-r--r-- 1 root root   1901 Oct 15 21:22 /root/msgflowtrading/image_compress_crossplatform.py
+
+
+=== msgflowtrading.py 文件开头 ===
+#!/usr/bin/env python3
+"""
+msgflowtrading.py - 批量并行执行 msgflow 消息拉取与推送
+用法: python msgflowtrading.py [interval]
+  interval: 每轮执行之间的睡眠秒数（秒）
+  不传参数时只执行一次，不睡眠
+
+时间窗口（由 Windows Task Scheduler 触发时机决定）：
+  00:00-07:00 → 每 1 小时跑一次（interval=3600s）
+  07:00-09:00 → 每 30 分钟跑一次（interval=1800s）
+  09:00-15:00 → 每 30 秒跑一次（interval=30s）
+  15:00-24:00 → 每 30 分钟跑一次（interval=1800s）
+"""
+import subprocess
+import json
+import os
+import sys
+import time
+import concurrent.futures
+import threading
+import socket
+import re
+import requests
+import ctypes
+from ocr_admin_reprocess import run_hourly_admin_ocr_housekeeping as _run_hourly_admin_ocr_housekeeping
+from ocr_orphan_reconcile import reconcile_ocr_orphans as _reconcile_ocr_orphans
+from pathlib import Path
+from urllib.parse import urlparse
+
+IS_WINDOWS = sys.platform == "win32"
+
+BASE_DIR = Path(__file__).parent.resolve()
+CONFIG_FILE = BASE_DIR / "sync_config.json"
+STATE_DIR = BASE_DIR / "tmp_state"
+STATE_DIR.mkdir(exist_ok=True)
+DEFAULT_WORKER_TIMEOUT_SEC = int(os.environ.get("MSGFLOW_WORKER_TIMEOUT_SEC", "900"))
+DEFAULT_MAX_PARALLEL_TASKS = int(os.environ.get("MSGFLOW_MAX_PARALLEL_TASKS", "6"))
+OCR_CONSUMER_LEASE = STATE_DIR / "ocr_queue_consumer.lease.json"
+
+_config_lock = threading.Lock()
+
+def build_env():
+    import os as _os
+    npm_bin = Path(r"C:\Users\Administrator\AppData\Local\npm-cache\_npx\8f08eae71a6e4041\node_modules\.bin")
+    jq_bin = Path(r"C:\Users\Administrator\AppData\Local\Microsoft\WinGet\Packages\jqlang.jq_Microsoft.Winget.Source_8wekyb3d8bbwe")
+    e = _os.environ.copy()
+    e["PATH"] = f"{npm_bin};{jq_bin};" + e.get("PATH", "")
+    return e
+
+def _send_disable_notify(tid, group_name):
+

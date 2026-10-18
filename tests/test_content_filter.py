@@ -1,4 +1,4 @@
-from content_filter import clean_text
+from content_filter import clean_text, sanitize_html_text
 
 
 def test_clean_text_removes_full_plant_wechat_promo():
@@ -41,3 +41,16 @@ def test_clean_text_removes_truncated_plant_promo_fragments():
     assert clean_text("1D: 100079\n\u52a0\u5c0f\u690d\u7269\u5fae\n\u7b2c\u4e8c\u6761\u817f") == "\u7b2c\u4e8c\u6761\u817f"
     assert clean_text("\u52a0\u5fae") == ""
     assert clean_text("\u690d\u7269\u5fae") == ""
+
+
+def test_sanitize_html_text_removes_markup_and_keeps_readable_text():
+    assert sanitize_html_text(
+        '<div style="text-align:center"><span class="authorname ">作者</span><br><strong>标题</strong></div>'
+    ) == "作者\n标题"
+
+
+def test_sanitize_html_text_drops_non_content_nodes_and_keeps_anchor_url():
+    assert sanitize_html_text(
+        '<style>.authorname{font-size:12px}</style><p>正文&nbsp;&amp;&nbsp;说明</p>'
+        '<a href="https://example.com/a">打开</a><img src="imgs/a.jpg">'
+    ) == "正文 & 说明\nhttps://example.com/a打开"

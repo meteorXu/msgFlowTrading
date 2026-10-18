@@ -1,7 +1,7 @@
 # reset_init_time.ps1 - 每天日切：先拉取 Web 端新增 channel，再将所有 task 的 init_time 更新为当天 00:00:00
 $ErrorActionPreference = 'Stop'
 $baseDir = $PSScriptRoot
-$pythonExe = 'D:\Python\Python313\python.exe'
+$pythonExe = 'E:\Python\Python313\python.exe'
 $tradingScript = Join-Path $baseDir 'msgflowtrading.py'
 $configPath = Join-Path $PSScriptRoot 'sync_config.json'
 $today = (Get-Date).ToString('yyyy-MM-dd')
