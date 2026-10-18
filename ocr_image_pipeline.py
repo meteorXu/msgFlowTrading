@@ -161,7 +161,9 @@ def _download_image_single(base_dir, args):
         print(f"[OCR][download] Invalid image_key rejected: {image_key[:40]}...")
         return (image_key, None, "invalid_image_key")
     img_path = base_dir / f"tmp_ocr_{safe_key}.png"
-    img_filename = img_path.name
+    # Use relative path with ./ prefix for lark-cli --output parameter on Linux
+    # img_path.name returns just the filename which causes "invalid_argument" error
+    img_filename = f"./{img_path.name}" if not IS_WINDOWS else img_path.name
     if img_path.exists():
         try:
             img_path.unlink()
