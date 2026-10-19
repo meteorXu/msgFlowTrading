@@ -75,14 +75,23 @@ def deploy():
         logger.info("检查代码差异...")
         success, diff, _ = run_command(f"git diff HEAD~1..HEAD --name-only", cwd=SERVER_PATH)
 
-        # 重启服务（通过发送信号给 cron 或直接运行）
-        logger.info("重启 msgflowtrading...")
+        # 同步到运行目录
+        logger.info("同步到运行目录...")
+        run_command(f"rsync -av --exclude='.git' {SERVER_PATH}/ /root/msgflowtrading/", cwd=None)
 
-        # 方案1: 如果使用 systemd 服务
-        run_command("systemctl restart msgflowtrading", cwd=None)
+        # 执行 post-deploy hook（自动修复 OCR 依赖）
+        logger.info("执行 post-deploy hook...")
+        post_hook = f"{SERVER_PATH}/post_deploy_hook.sh"
+        if os.path.exists(post_hook):
+            success, out, err = run_command(f"bash {post_hook}", cwd=None)
+            if success:
+                logger.info(f"Post-deploy hook 执行成功: {out}")
+            else:
+                logger.warning(f"Post-deploy hook 执行失败: {err}")
 
-        # 方案2: 如果使用 cron，可以立即执行一次
-        # success, out, err = run_command(f"cd {SERVER_PATH} && python3 msgflowtrading.py", cwd=None)
+        # 重启服务
+        logger.info("重启 msgflow-dynamic-worker...")
+        run_command("systemctl restart msgflow-dynamic-worker", cwd=None)
 
         logger.info("="*60)
         logger.info("✅ 部署完成")
