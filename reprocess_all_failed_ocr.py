@@ -9,123 +9,150 @@ import os
 import sys
 import subprocess
 from pathlib import Path
+from collections import defaultdict
 
 # Add current directory to path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from state_store import STATE_DIR, save_ocr_retry_outbox
 
-# Database connection
-DATABASE_URL = os.environ.get('DATABASE_URL', 'postgresql://msgflow:msgflow@localhost:5432/msgflow')
+def query_failed_pending_via_subprocess():
+    """Query pending and failed images using docker exec psql."""
+    cmd = '''docker exec msgflow-postgres psql -U msgflow -d msgflow -t -c "
+SELECT
+  mi.id,
+  mi.\\"imageKey\\",
+  mi.\\"messageId\\",
+  mi.\\"createdAt\\",
+  mi.\\"ocrStatus\\",
+  mi.\\"attempts\\",
+  m.\\"channelId\\",
+  m.\\"feishuMsgId\\"
+FROM \\"MessageImage\\" mi
+JOIN \\"Message\\" m ON mi.\\"messageId\\" = m.id
+WHERE mi.\\"ocrStatus\\" IN ('pending', 'failed')
+ORDER BY m.\\"channelId\\", mi.\\"createdAt\\" ASC
+" -A -F '|' '''
 
-def get_db_connection():
-    """Get database connection using psycopg2."""
-    try:
-        import psycopg2
-        return psycopg2.connect(DATABASE_URL)
-    except ImportError:
-        print("❌ psycopg2 not installed")
-        return None
+    result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+
+    if result.returncode != 0:
+        raise Exception(f"Query failed: {result.stderr}")
+
+    rows = []
+    for line in result.stdout.strip().split('\n'):
+        if not line or line.startswith('-'):
+            continue
+        parts = line.split('|')
+        if len(parts) >= 8:
+            rows.append({
+                'id': parts[0].strip(),
+                'imageKey': parts[1].strip(),
+                'messageId': parts[2].strip(),
+                'createdAt': parts[3].strip(),
+                'ocrStatus': parts[4].strip(),
+                'attempts': parts[5].strip(),
+                'channelId': parts[6].strip(),
+                'feishuMsgId': parts[7].strip()
+            })
+
+    return rows
 
 def main():
     print("="*80)
     print("Re-processing all failed and pending OCR images")
     print("="*80)
 
-    # Connect to database
-    conn = get_db_connection()
-    cursor = conn.cursor()
-
     # 1. Query all pending and failed images
     print("\n1️⃣ Querying pending and failed OCR images from database...")
-    query = """
-        SELECT
-            mi."id",
-            mi."imageKey",
-            mi."messageId",
-            mi."feishuMsgId",
-            mi."ocrStatus",
-            mi."attempts",
-            mi."createdAt",
-            m."channelId"
-        FROM "MessageImage" mi
-        JOIN "Message" m ON mi."messageId" = m.id
-        WHERE mi."ocrStatus" IN ('pending', 'failed')
-        ORDER BY m."channelId", mi."createdAt"
-    """
 
-    cursor.execute(query)
-    rows = cursor.fetchall()
+    try:
+        rows = query_failed_pending_via_subprocess()
+    except Exception as e:
+        print(f"❌ Query failed: {e}")
+        return 1
 
-    print(f"✅ Found {len(rows)} images to reprocess")
-    print(f"   - Grouping by channel...")
+    total = len(rows)
+    print(f"✅ Found {total} images to reprocess")
+
+    if total == 0:
+        print("\n✅ No images to reprocess")
+        return 0
 
     # 2. Group by channel
-    by_channel = {}
-    for row in rows:
-        img_id, img_key, msg_id, feishu_msg_id, status, attempts, created_at, channel_id = row
+    print("\n2️⃣ Grouping by channel...")
+    by_channel = defaultdict(list)
 
+    for row in rows:
+        channel_id = row['channelId']
         if not channel_id:
             continue
 
-        if channel_id not in by_channel:
-            by_channel[channel_id] = []
+        # Use feishuMsgId for lark-cli compatibility
+        entry = {
+            'id': row['id'],
+            'imageKey': row['imageKey'],
+            'messageId': row['feishuMsgId'],  # Use feishuMsgId, not database messageId
+            'feishuMsgId': row['feishuMsgId'],
+            'ocrStatus': row['ocrStatus'],
+            'attempts': 0,  # Reset attempts for fresh retry
+            'createdAt': row['createdAt'],
+        }
+        by_channel[channel_id].append(entry)
 
-        by_channel[channel_id].append({
-            "id": img_id,
-            "imageKey": img_key,
-            "messageId": feishu_msg_id,  # Use feishuMsgId for OCR pipeline
-            "feishuMsgId": feishu_msg_id,
-            "ocrStatus": status,
-            "attempts": attempts or 0,
-            "createdAt": str(created_at),
-        })
-
-    print(f"✅ Grouped into {len(by_channel)} channels")
+    channel_count = len(by_channel)
+    print(f"✅ Grouped into {channel_count} channels")
 
     # 3. Write to OCR retry outbox files
-    print("\n2️⃣ Writing to OCR retry outbox files...")
+    print("\n3️⃣ Writing to OCR retry outbox files...")
 
-    total_written = 0
+    success_count = 0
+    error_count = 0
+
     for channel_id, entries in by_channel.items():
-        print(f"   - Channel {channel_id}: {len(entries)} images")
-
-        # Reset attempts to 0 for fresh retry
-        for entry in entries:
-            entry["attempts"] = 0
-
-        # Save to retry outbox
-        save_ocr_retry_outbox(channel_id, entries)
-        total_written += len(entries)
-
-        print(f"     ✅ Wrote {len(entries)} entries to ocr_retry_outbox_{channel_id}.json")
+        try:
+            save_ocr_retry_outbox(channel_id, entries)
+            success_count += len(entries)
+            print(f"  ✅ Channel {channel_id[:8]}... : {len(entries)} images")
+        except Exception as e:
+            error_count += len(entries)
+            print(f"  ❌ Channel {channel_id[:8]}... : Error - {e}")
 
     # 4. Summary
     print("\n" + "="*80)
     print("Summary")
     print("="*80)
-    print(f"Total images queued for reprocessing: {total_written}")
-    print(f"Total channels affected: {len(by_channel)}")
+    print(f"Total images queued for reprocessing: {success_count}")
+    print(f"Total channels affected: {channel_count}")
+    print(f"Errors: {error_count}")
     print(f"Outbox files location: {STATE_DIR}")
 
     # Show channel breakdown
-    print("\n📊 Channel breakdown:")
+    print("\n📊 Channel breakdown (top 10):")
     for channel_id, entries in sorted(by_channel.items(), key=lambda x: len(x[1]), reverse=True)[:10]:
-        print(f"   {channel_id}: {len(entries)} images")
+        print(f"   {channel_id[:16]}... : {len(entries)} images")
 
-    if len(by_channel) > 10:
-        print(f"   ... and {len(by_channel) - 10} more channels")
+    if channel_count > 10:
+        print(f"   ... and {channel_count - 10} more channels")
 
     print("\n" + "="*80)
     print("✅ All OCR entries have been queued for reprocessing")
     print("="*80)
     print("\nNext steps:")
     print("1. The OCR consumer will automatically pick up these entries")
-    print("2. Monitor logs with: journalctl -u msgflow-dynamic-worker -f | grep OCR")
-    print("3. Check detailed logs in: logs/ocr_queue_consumer_*.log")
+    print("2. Monitor logs with: tail -f logs/ocr_queue_consumer_*.log")
+    print("3. Check detailed logs for [OCR][download][START] and [OCR][ingest] tags")
 
-    cursor.close()
-    conn.close()
+    return 0 if error_count == 0 else 1
 
 if __name__ == "__main__":
-    main()
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\n\n⚠️ Interrupted by user")
+        sys.exit(1)
+    except Exception as e:
+        print(f"\n\n❌ Failed: {e}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
