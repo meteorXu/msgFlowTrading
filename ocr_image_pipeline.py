@@ -156,9 +156,12 @@ def _should_preserve_for_long_split(img_path):
 
 def _download_image_single(base_dir, args):
     image_key, message_id, _ctx = args
+    import platform
+    print(f"[OCR][download][START] image_key={image_key} msg_id={message_id} platform={platform.system()} python={sys.version.split()[0]}")
+
     safe_key = re.sub(r"[^a-zA-Z0-9_-]", "", image_key)
     if not safe_key or safe_key != image_key:
-        print(f"[OCR][download] Invalid image_key rejected: {image_key[:40]}...")
+        print(f"[OCR][download][REJECTED] Invalid image_key: {image_key[:40]}")
         return (image_key, None, "invalid_image_key")
 
     # CRITICAL FIX: lark-cli 1.0.98+ blocks downloads to /root directory
@@ -166,16 +169,19 @@ def _download_image_single(base_dir, args):
     if IS_WINDOWS:
         img_path = base_dir / f"tmp_ocr_{safe_key}.png"
         img_filename = img_path.name  # Relative filename for Windows
+        print(f"[OCR][download][PATH] Windows mode: {img_path}")
     else:
         # Linux: use /tmp directory to avoid lark-cli's /root denylist
         img_path = Path("/tmp") / f"tmp_ocr_{safe_key}.png"
         img_filename = str(img_path)  # Absolute path in /tmp
+        print(f"[OCR][download][PATH] Linux mode: {img_path}")
 
     if img_path.exists():
         try:
             img_path.unlink()
-        except Exception:
-            pass
+            print(f"[OCR][download][CLEANUP] Removed existing file: {img_path}")
+        except Exception as e:
+            print(f"[OCR][download][CLEANUP_ERROR] Failed to remove: {e}")
 
     if IS_WINDOWS:
         cmd = (
@@ -183,6 +189,7 @@ def _download_image_single(base_dir, args):
             f"--message-id '{message_id}' --file-key '{image_key}' "
             f"--type image --output '{img_filename}' 2>&1"
         )
+        print(f"[OCR][download][CMD] Windows PowerShell command executing...")
         proc = subprocess.Popen(
             ["powershell", "-ExecutionPolicy", "Bypass", "-Command", cmd],
             stdin=subprocess.PIPE,
@@ -193,6 +200,7 @@ def _download_image_single(base_dir, args):
             creationflags=subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0,
         )
     else:
+        print(f"[OCR][download][CMD] Linux lark-cli command: msg_id={message_id} img_key={image_key} output={img_filename}")
         proc = subprocess.Popen(
             [
                 "lark-cli", "im", "+messages-resources-download",
@@ -208,10 +216,12 @@ def _download_image_single(base_dir, args):
             cwd=str(base_dir),
         )
     try:
+        print(f"[OCR][download][WAITING] Waiting for lark-cli to complete (timeout=30s)...")
         stdout, stderr = proc.communicate(timeout=30)
+        print(f"[OCR][download][COMPLETED] lark-cli returned, checking file...")
     except subprocess.TimeoutExpired:
         proc.kill()
-        print(f"[OCR][download] TIMEOUT >30s msg_id={message_id} image_key={image_key}")
+        print(f"[OCR][download][TIMEOUT] TIMEOUT >30s msg_id={message_id} image_key={image_key}")
         return (image_key, None, "timeout>30s")
 
     if not img_path.exists() or img_path.stat().st_size == 0:
@@ -222,28 +232,36 @@ def _download_image_single(base_dir, args):
             reason = err_json.get("error", {}).get("message", out[:200])
         except Exception:
             reason = (out or err)[:200]
-        print(f"[OCR][download] FAILED image_key={image_key} reason={reason}")
+        print(f"[OCR][download][FAILED] File not created or empty: {img_path}")
+        print(f"[OCR][download][FAILED] image_key={image_key} reason={reason}")
         return (image_key, None, reason)
 
     img_size = img_path.stat().st_size
+    print(f"[OCR][download][SUCCESS] Downloaded: {img_path} size={img_size/1024:.1f}KB")
+
     if img_size > COMPRESS_THRESHOLD_KB * 1024:
         preserve_long, w, h = _should_preserve_for_long_split(img_path)
         if preserve_long:
             print(
-                f"[OCR][download] preserve long image for segmented OCR "
+                f"[OCR][compress][PRESERVE] Long image preserved for segmented OCR "
                 f"{image_key} size={img_size/1024:.1f}KB dim={w}x{h}"
             )
         else:
             img_type = _classify_image(img_path)
-            print(f"[OCR][compress] {image_key} size={img_size/1024:.1f}KB type={img_type}, compressing...")
+            print(f"[OCR][compress][START] {image_key} size={img_size/1024:.1f}KB type={img_type}, compressing...")
             _compress_image(img_path, image_key)
+            new_size = img_path.stat().st_size if img_path.exists() else 0
+            print(f"[OCR][compress][DONE] {image_key} {img_size/1024:.1f}KB -> {new_size/1024:.1f}KB")
 
     try:
+        print(f"[OCR][encode][START] Reading and encoding: {image_key}")
         b64 = base64.b64encode(img_path.read_bytes()).decode("utf-8")
+        print(f"[OCR][encode][SUCCESS] Base64 length: {len(b64)} chars for {image_key}")
         img_path.unlink()
+        print(f"[OCR][download][END] Complete cleanup: {image_key}")
         return (image_key, b64, None)
     except Exception as e:
-        print(f"[OCR] Read/delete image failed for {image_key}: {e}")
+        print(f"[OCR][encode][ERROR] Read/delete failed for {image_key}: {type(e).__name__}: {e}")
         return (image_key, None, f"read_failed:{type(e).__name__}:{e}")
 
 

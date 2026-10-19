@@ -374,21 +374,30 @@ def _handle_channel_batch(channel_uuid, queue, batch, retry_results, cfg, filter
     main_requeue = []
 
     if ingest_messages:
+        print(f"[OCR][ingest][START] Ingesting {len(ingest_messages)} message(s) to database channel={channel_uuid}")
+        for i, msg in enumerate(ingest_messages):
+            print(f"[OCR][ingest][MSG] [{i+1}/{len(ingest_messages)}] feishuMsgId={msg.get('feishuMsgId')} images={len(coerce_ingest_images(msg.get('images')))} content_len={len(msg.get('content', ''))}")
+
         ok = ingest_to_msgflowweb(_HTTP, channel_uuid, ingest_messages, cfg)
+
         if ok:
-            print(f"[OCR][consumer] updated {len(ingest_messages)} message(s) channel={channel_uuid}")
+            print(f"[OCR][ingest][SUCCESS] Updated {len(ingest_messages)} message(s) in database channel={channel_uuid}")
             successful_entries = []
             for msg in ingest_messages:
-                update_message_state(channel_uuid, msg.get("feishuMsgId"), ocrStatus="ocr_success")
+                msg_id = msg.get("feishuMsgId")
+                print(f"[OCR][ingest][UPDATE_STATE] Setting ocrStatus=ocr_success for msg={log_msg_id(msg_id)}")
+                update_message_state(channel_uuid, msg_id, ocrStatus="ocr_success")
                 for image in coerce_ingest_images(msg.get("images")):
                     original = entry_by_key.get(image.get("imageKey"))
                     if original:
                         successful_entries.append(original)
+                        print(f"[OCR][ingest][IMAGE_SUCCESS] imageKey={image.get('imageKey')} msg={log_msg_id(msg_id)}")
             report_admin_reprocess_entries(
                 successful_entries,
                 "success",
                 config_file=CONFIG_FILE,
             )
+            print(f"[OCR][ingest][WEBHOOK] Pushing webhook backfill for {len(ingest_messages)} message(s)")
             _push_webhook_backfill(
                 channel_uuid,
                 group_name,
@@ -398,7 +407,10 @@ def _handle_channel_batch(channel_uuid, queue, batch, retry_results, cfg, filter
                 task_tid=task_tid,
             )
         else:
+            print(f"[OCR][ingest][FAILED] Failed to ingest {len(ingest_messages)} message(s) to database channel={channel_uuid}")
             for msg in ingest_messages:
+                msg_id = msg.get("feishuMsgId")
+                print(f"[OCR][ingest][REQUEUE] Re-queueing msg={log_msg_id(msg_id)} for retry")
                 for image in coerce_ingest_images(msg.get("images")):
                     original = entry_by_key.get(image.get("imageKey"))
                     if original:
