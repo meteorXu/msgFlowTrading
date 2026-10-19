@@ -13,8 +13,7 @@ from pathlib import Path
 # Add current directory to path
 sys.path.insert(0, str(Path(__file__).parent))
 
-from state_store import STATE_DIR
-from worker_ocr_outbox import save_ocr_retry_outbox
+from state_store import STATE_DIR, save_ocr_retry_outbox
 
 # Database connection
 DATABASE_URL = os.environ.get('DATABASE_URL', 'postgresql://msgflow:msgflow@localhost:5432/msgflow')
