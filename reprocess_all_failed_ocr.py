@@ -5,15 +5,28 @@ This script moves all pending/failed OCR entries back to retry outbox for reproc
 """
 
 import json
+import os
 import sys
+import subprocess
 from pathlib import Path
 
 # Add current directory to path
 sys.path.insert(0, str(Path(__file__).parent))
 
-from db_client import get_db_connection
 from state_store import STATE_DIR
 from worker_ocr_outbox import save_ocr_retry_outbox
+
+# Database connection
+DATABASE_URL = os.environ.get('DATABASE_URL', 'postgresql://msgflow:msgflow@localhost:5432/msgflow')
+
+def get_db_connection():
+    """Get database connection using psycopg2."""
+    try:
+        import psycopg2
+        return psycopg2.connect(DATABASE_URL)
+    except ImportError:
+        print("❌ psycopg2 not installed")
+        return None
 
 def main():
     print("="*80)
