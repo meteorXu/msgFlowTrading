@@ -717,6 +717,13 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
 
             body_content = item.get("body", {}).get("content", "")
             msg_type = item.get("msg_type", "")
+
+            # Handle <card> format for interactive messages
+            if msg_type == "interactive" and isinstance(body_content, str) and '<card>' in body_content:
+                import re
+                # Remove <card> tags and use the content directly
+                body_content = re.sub(r'</?card>', '', body_content).strip()
+
             text_parts, image_keys, raw_links = extract_text_and_images(body_content)
             if raw_links:
                 print(f"[{tid}] Chat {chat_id} raw links detected msg={msg_id} count={len(raw_links)}")
