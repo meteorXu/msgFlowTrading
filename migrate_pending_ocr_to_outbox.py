@@ -96,9 +96,11 @@ def migrate_pending_ocr():
 
     for row in rows:
         channel_id = row['channelId']
+        # CRITICAL: Use feishuMsgId as messageId for lark-cli
+        # lark-cli requires message ID to start with "om_"
         entry = {
             'imageKey': row['imageKey'],
-            'messageId': row['messageId'],
+            'messageId': row['feishuMsgId'],  # Use feishuMsgId, not database messageId!
             'createdAt': row['createdAt'],
             'feishuMsgId': row['feishuMsgId'],
             'attempts': 0,
