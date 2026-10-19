@@ -25,7 +25,6 @@ SELECT
   mi.\\"messageId\\",
   mi.\\"createdAt\\",
   mi.\\"ocrStatus\\",
-  mi.\\"attempts\\",
   m.\\"channelId\\",
   m.\\"feishuMsgId\\"
 FROM \\"MessageImage\\" mi
@@ -44,16 +43,15 @@ ORDER BY m.\\"channelId\\", mi.\\"createdAt\\" ASC
         if not line or line.startswith('-'):
             continue
         parts = line.split('|')
-        if len(parts) >= 8:
+        if len(parts) >= 7:
             rows.append({
                 'id': parts[0].strip(),
                 'imageKey': parts[1].strip(),
                 'messageId': parts[2].strip(),
                 'createdAt': parts[3].strip(),
                 'ocrStatus': parts[4].strip(),
-                'attempts': parts[5].strip(),
-                'channelId': parts[6].strip(),
-                'feishuMsgId': parts[7].strip()
+                'channelId': parts[5].strip(),
+                'feishuMsgId': parts[6].strip()
             })
 
     return rows
