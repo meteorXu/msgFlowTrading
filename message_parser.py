@@ -118,11 +118,18 @@ def extract_text_and_images(body_content):
     image_keys = []
     links = []
     seen_link_urls = set()
+    roots = []
     if isinstance(obj, dict):
-        plain_text = obj.get("text")
-        if isinstance(plain_text, str) and plain_text:
-            text_parts.append(plain_text)
-    _extract_rich_parts(obj.get("content", obj), text_parts, image_keys, set(), links, seen_link_urls)
+        if isinstance(obj.get("text"), str) and obj.get("text"):
+            text_parts.append(obj["text"])
+        for key in ("content_v2", "content", "elements"):
+            if obj.get(key) is not None:
+                roots.append(obj[key])
+    if not roots:
+        roots = [obj]
+    seen_image_keys = set()
+    for root in roots:
+        _extract_rich_parts(root, text_parts, image_keys, seen_image_keys, links, seen_link_urls)
     for part in text_parts:
         for url in extract_urls(part):
             append_link(url, links, seen_link_urls, source="raw_text")

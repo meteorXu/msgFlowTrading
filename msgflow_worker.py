@@ -53,6 +53,7 @@ from worker_message_pipeline import (
     contains_vip_publish_group_content,
     collect_ingest_links,
     has_structured_message_payload,
+    is_feishu_placeholder,
     message_matches_filter_content,
     message_has_time_head,
     should_discard_empty_clean_message,
@@ -724,18 +725,12 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                 body_content = re.sub(r'</?card>', '', body_content).strip()
 
             text_parts, image_keys, raw_links = extract_text_and_images(body_content)
-            if raw_links:
-                print(f"[{tid}] Chat {chat_id} raw links detected msg={msg_id} count={len(raw_links)}")
-
-            # 多 chat_id 时用 chat_group_name 作为卡片头部标签,单一 chat_id 不显示
-            # ============================================================
-            # 黑名单 URL 检测（检测原生文本，未过滤前）
-            # ============================================================
             raw_text_for_check = "".join(text_parts)
-            # ============================================================
-            # 组装消息内容：文字 + 图片 OCR 结果
-            # 全部组装好后，再统一过 filter_content
-            # ============================================================
+            placeholder_only = is_feishu_placeholder(raw_text_for_check) and bool(image_keys)
+            if placeholder_only:
+                print(f"[{tid}] Chat {chat_id} Feishu placeholder detected; deferring ingest until OCR: msg={_log_msg_id(msg_id)}")
+                raw_text_for_check = ""
+
             ocr_enabled = task.get("ocr_enabled", True)
 
             # 图片处理：OCR 或跳过（频道级 ocr_enabled=False）
@@ -755,7 +750,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             has_structured_payload = has_structured_message_payload(image_keys, raw_links)
 
             # 没有文字、有效 OCR、图片、链接 → 跳过（不可能正常消息）
-            if should_skip_empty_raw_message(final_text, image_keys, raw_links):
+            if should_skip_empty_raw_message(final_text, image_keys, raw_links) and not placeholder_only:
                 body_preview = body_content.replace("\n", "\\n")[:240] if isinstance(body_content, str) else repr(body_content)[:240]
                 print(f"[{tid}] Chat {chat_id} empty message, skipping: msg={msg_id} type={msg_type} body={body_preview!r}")
                 if msg_id:
@@ -835,7 +830,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                 )
 
             # DB ingest and webhook are independent; store each Feishu message once.
-            if ingest_queue is not None and task.get("channelUuid") and not skip_ingest_only:
+            if ingest_queue is not None and task.get("channelUuid") and not skip_ingest_only and not placeholder_only:
                 ingest_payload, created_at_iso, image_entries = build_message_ingest_payload(
                     msg_id,
                     clean,

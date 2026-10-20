@@ -232,6 +232,11 @@ def _download_image_single(base_dir, args):
             reason = err_json.get("error", {}).get("message", out[:200])
         except Exception:
             reason = (out or err)[:200]
+        combined_error = out + " " + err
+        if "14005" in combined_error or "Resource Has Been Deleted" in combined_error:
+            reason = "resource_deleted"
+        elif "401" in combined_error or "Unauthorized" in combined_error:
+            reason = "resource_permission_failed"
         print(f"[OCR][download][FAILED] File not created or empty: {img_path}")
         print(f"[OCR][download][FAILED] image_key={image_key} reason={reason}")
         return (image_key, None, reason)
