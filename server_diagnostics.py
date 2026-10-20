@@ -13,7 +13,7 @@ from pathlib import Path
 SERVER_HOST = "msgflow.vip"
 SERVER_USER = "root"
 SERVER_PASS = "Xulx1108"
-SERVER_TRADING_PATH = "/root/msgflowtrading"
+SERVER_TRADING_PATH = "/app/msgflowtrading"
 
 def connect_ssh():
     """建立 SSH 连接"""

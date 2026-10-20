@@ -57,18 +57,18 @@ def main():
 
         # 2. 统一代码路径
         print("\n" + "="*80)
-        print("📋 第2步：统一代码路径到 /root/msgflowtrading")
+        print("📋 第2步：统一代码路径到 /app/msgflowtrading")
         print("="*80)
 
         # 检查两个目录的差异
         ssh_exec(ssh,
-                 "ls -la /opt/msgflow/msgflowtrading/msgflowtrading.py /root/msgflowtrading/msgflowtrading.py 2>&1",
+                 "ls -la /app/msgflowtrading/msgflowtrading.py /app/msgflowtrading/msgflowtrading.py 2>&1",
                  "对比两个目录的主文件")
 
-        # 更新 /root/msgflowtrading 的代码
+        # 更新 /app/msgflowtrading 的代码
         ssh_exec(ssh,
-                 "cd /root/msgflowtrading && git pull origin master",
-                 "更新 /root/msgflowtrading 代码")
+                 "cd /app/msgflowtrading && git pull origin master",
+                 "更新 /app/msgflowtrading 代码")
 
         # 3. 修复 webhook_server.py
         print("\n" + "="*80)
@@ -94,7 +94,7 @@ import time
 app = Flask(__name__)
 
 # 配置 - 修复为实际的服务名和路径
-SERVER_PATH = "/root/msgflowtrading"
+SERVER_PATH = "/app/msgflowtrading"
 GIT_BRANCH = "master"
 WEBHOOK_SECRET = "msgflow-2024-secret"
 SERVICE_NAME = "msgflow-dynamic-worker"  # 修复：使用正确的服务名
@@ -260,12 +260,12 @@ if __name__ == '__main__':
 '''
 
         # 写入新的 webhook_server.py
-        cmd = f"cat > /opt/msgflow/msgflowtrading/webhook_server.py << 'WEBHOOK_EOF'\n{new_webhook_code}\nWEBHOOK_EOF"
+        cmd = f"cat > /app/msgflowtrading/webhook_server.py << 'WEBHOOK_EOF'\n{new_webhook_code}\nWEBHOOK_EOF"
         ssh_exec(ssh, cmd, "更新 webhook_server.py")
 
         # 设置执行权限
         ssh_exec(ssh,
-                 "chmod +x /opt/msgflow/msgflowtrading/webhook_server.py",
+                 "chmod +x /app/msgflowtrading/webhook_server.py",
                  "设置执行权限")
 
         # 4. 重启 webhook 服务
@@ -310,9 +310,9 @@ if __name__ == '__main__':
    - 新: systemctl restart msgflow-dynamic-worker (正确)
 
 2. ✅ 修复了代码路径：
-   - Webhook: /opt/msgflow/msgflowtrading
-   - 实际运行: /root/msgflowtrading
-   - 已统一为 /root/msgflowtrading
+   - Webhook: /app/msgflowtrading
+   - 实际运行: /app/msgflowtrading
+   - 已统一为 /app/msgflowtrading
 
 3. ✅ Webhook 服务已重启
 

@@ -13,7 +13,7 @@ from pathlib import Path
 SERVER_HOST = "msgflow.vip"
 SERVER_USER = "root"
 SERVER_PASS = "Xulx1108"
-SERVER_TRADING_PATH = "/root/msgflowtrading"
+SERVER_TRADING_PATH = "/app/msgflowtrading"
 
 def connect_ssh():
     print(f"[SSH] Connecting to {SERVER_USER}@{SERVER_HOST}...")
@@ -120,7 +120,7 @@ def main():
         print("="*60)
         print("\n下一步:")
         print("1. 等待下一个小时的 crontab 自动同步")
-        print("2. 或手动触发: ssh root@msgflow.vip 'cd /root/msgflowtrading && python3 sync_channels_from_web.py'")
+        print("2. 或手动触发: ssh root@msgflow.vip 'cd /app/msgflowtrading && python3 sync_channels_from_web.py'")
         print("3. 查看同步日志: ssh root@msgflow.vip 'tail -f /var/log/msgflow-sync.log'")
 
         return 0

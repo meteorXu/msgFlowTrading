@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-恢复服务到原始配置 - /root/msgflowtrading
+恢复服务到原始配置 - /app/msgflowtrading
 """
 import paramiko
 import time
@@ -45,16 +45,16 @@ def main():
         print("="*80)
 
         ssh_exec(ssh,
-                 "ls /opt/msgflow/msgflowtrading/*.py | head -10",
-                 "查看 /opt/msgflow/msgflowtrading 的 Python 文件")
+                 "ls /app/msgflowtrading/*.py | head -10",
+                 "查看 /app/msgflowtrading 的 Python 文件")
 
         ssh_exec(ssh,
-                 "ls /root/msgflowtrading/*.py | head -10",
-                 "查看 /root/msgflowtrading 的 Python 文件")
+                 "ls /app/msgflowtrading/*.py | head -10",
+                 "查看 /app/msgflowtrading 的 Python 文件")
 
         # 2. 恢复 service 配置到原始路径
         print("\n" + "="*80)
-        print("📋 步骤2：恢复 service 到 /root/msgflowtrading")
+        print("📋 步骤2：恢复 service 到 /app/msgflowtrading")
         print("="*80)
 
         original_service = """[Unit]
@@ -64,10 +64,10 @@ After=network.target
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/root/msgflowtrading
-EnvironmentFile=/root/msgflowtrading/.env
+WorkingDirectory=/app/msgflowtrading
+EnvironmentFile=/app/msgflowtrading/.env
 Environment="MSGFLOW_API_BASE=https://msgflow.vip"
-ExecStart=/usr/bin/python3 /root/msgflowtrading/msgflow_dynamic_worker.py
+ExecStart=/usr/bin/python3 /app/msgflowtrading/msgflow_dynamic_worker.py
 Restart=always
 RestartSec=10
 
@@ -106,9 +106,9 @@ SERVICE_EOF"""
 
         print("""
 策略调整：
-- 服务运行在: /root/msgflowtrading (msgflow_dynamic_worker.py 存在)
-- Webhook 拉取: /opt/msgflow/msgflowtrading (有 git 仓库)
-- 部署时需要同步代码: /opt/msgflow/msgflowtrading → /root/msgflowtrading
+- 服务运行在: /app/msgflowtrading (msgflow_dynamic_worker.py 存在)
+- Webhook 拉取: /app/msgflowtrading (有 git 仓库)
+- 部署时需要同步代码: /app/msgflowtrading → /app/msgflowtrading
 """)
 
         # 更新 webhook 实现代码同步
@@ -119,8 +119,8 @@ SERVICE_EOF"""
     logger.info("="*60)
 
     try:
-        GIT_DIR = "/opt/msgflow/msgflowtrading"
-        RUN_DIR = "/root/msgflowtrading"
+        GIT_DIR = "/app/msgflowtrading"
+        RUN_DIR = "/app/msgflowtrading"
 
         # 1. 在 git 目录拉取最新代码
         logger.info(f"拉取最新代码到 {GIT_DIR}...")
@@ -242,8 +242,8 @@ def deploy():
     logger.info("="*60)
 
     try:
-        GIT_DIR = "/opt/msgflow/msgflowtrading"
-        RUN_DIR = "/root/msgflowtrading"
+        GIT_DIR = "/app/msgflowtrading"
+        RUN_DIR = "/app/msgflowtrading"
 
         # 1. 在 git 目录拉取最新代码
         logger.info(f"拉取最新代码到 {GIT_DIR}...")
@@ -364,13 +364,13 @@ def manual_deploy():
 
 if __name__ == '__main__':
     logger.info("启动 msgflow webhook 服务器...")
-    logger.info("Git 目录: /opt/msgflow/msgflowtrading")
-    logger.info("运行目录: /root/msgflowtrading")
+    logger.info("Git 目录: /app/msgflowtrading")
+    logger.info("运行目录: /app/msgflowtrading")
     logger.info(f"服务名称: {SERVICE_NAME}")
     app.run(host='0.0.0.0', port=5000, debug=False, threaded=True)
 '''
 
-        cmd = f"""cat > /opt/msgflow/msgflowtrading/webhook_server.py << 'WEBHOOK_EOF'
+        cmd = f"""cat > /app/msgflowtrading/webhook_server.py << 'WEBHOOK_EOF'
 {full_webhook}
 WEBHOOK_EOF"""
 
@@ -408,12 +408,12 @@ WEBHOOK_EOF"""
 📝 最终配置：
 
 1. ✅ 服务恢复正常运行:
-   - 运行目录: /root/msgflowtrading
+   - 运行目录: /app/msgflowtrading
    - 服务: msgflow-dynamic-worker.service
    - 状态: 应该正常运行
 
 2. ✅ Webhook 自动部署流程（混合模式）:
-   - Git Pull: /opt/msgflow/msgflowtrading (有 git 仓库)
+   - Git Pull: /app/msgflowtrading (有 git 仓库)
    - Rsync 同步: /opt → /root
    - 重启服务: msgflow-dynamic-worker
 

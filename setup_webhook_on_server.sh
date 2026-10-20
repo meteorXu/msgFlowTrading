@@ -8,7 +8,7 @@ echo "设置 msgflowtrading CI/CD webhook"
 echo "=========================================="
 
 # 变量
-SERVER_PATH="/opt/msgflow/msgflowtrading"
+SERVER_PATH="/app/msgflowtrading"
 WEBHOOK_USER="msgflow"
 WEBHOOK_PORT=5000
 
@@ -42,8 +42,8 @@ After=network.target
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/opt/msgflow/msgflowtrading
-ExecStart=/usr/bin/python3 /opt/msgflow/msgflowtrading/webhook_server.py
+WorkingDirectory=/app/msgflowtrading
+ExecStart=/usr/bin/python3 /app/msgflowtrading/webhook_server.py
 Restart=always
 RestartSec=10
 StandardOutput=journal

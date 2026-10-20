@@ -35,7 +35,7 @@ print("\n" + "="*60)
 print("4. Fixing sync_config.json UTF-8 BOM issue")
 print("="*60)
 stdin, stdout, stderr = ssh.exec_command("""
-cd /root/msgflowtrading
+cd /app/msgflowtrading
 python3 << 'EOF'
 import json
 with open('sync_config.json', 'rb') as f:
@@ -68,7 +68,7 @@ print("\n" + "="*60)
 print("6. Testing msgflow run manually")
 print("="*60)
 stdin, stdout, stderr = ssh.exec_command(f"""
-cd /root/msgflowtrading
+cd /app/msgflowtrading
 export {db_url}
 timeout 30 python3 msgflowtrading.py 2>&1 | tail -20
 """)

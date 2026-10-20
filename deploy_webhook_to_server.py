@@ -9,7 +9,7 @@ import os
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
 SERVER_PASSWORD = "Xulx1108"
-SERVER_PATH = "/opt/msgflow/msgflowtrading"
+SERVER_PATH = "/app/msgflowtrading"
 
 def run_remote_command(ssh, command, ignore_error=False):
     """在远程服务器执行命令"""

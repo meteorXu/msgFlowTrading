@@ -16,7 +16,7 @@ print(output if output else "未找到 OCR 相关日志")
 
 # 2. Check if OCR scripts exist
 print("\n2. OCR 相关文件:")
-stdin, stdout, stderr = ssh.exec_command("cd /root/msgflowtrading && ls -la | grep -E 'ocr|image'")
+stdin, stdout, stderr = ssh.exec_command("cd /app/msgflowtrading && ls -la | grep -E 'ocr|image'")
 print(stdout.read().decode('utf-8'))
 
 # 3. Check Pillow installation
@@ -46,7 +46,7 @@ print(stdout.read().decode('utf-8'))
 
 # 7. Check if msgflowtrading.py has OCR support
 print("\n7. 检查 OCR 流程代码:")
-stdin, stdout, stderr = ssh.exec_command("cd /root/msgflowtrading && grep -n 'ocr_image_pipeline\\|compress' msgflowtrading.py | head -10")
+stdin, stdout, stderr = ssh.exec_command("cd /app/msgflowtrading && grep -n 'ocr_image_pipeline\\|compress' msgflowtrading.py | head -10")
 print(stdout.read().decode('utf-8'))
 
 # 8. Test OCR API endpoint directly

@@ -26,7 +26,7 @@ print(stdout.read().decode('utf-8')[:200])
 
 # 4. Check DATABASE_URL configuration
 print("\n\n4. DATABASE_URL 配置:")
-stdin, stdout, stderr = ssh.exec_command("cat /root/msgflowtrading/.env")
+stdin, stdout, stderr = ssh.exec_command("cat /app/msgflowtrading/.env")
 env_content = stdout.read().decode('utf-8')
 print(env_content[:80] + "..." if len(env_content) > 80 else env_content)
 
@@ -35,7 +35,7 @@ print("\n5. 测试数据库连接:")
 test_db = """
 python3 -c "
 import os
-with open('/root/msgflowtrading/.env') as f:
+with open('/app/msgflowtrading/.env') as f:
     for line in f:
         if line.startswith('DATABASE_URL='):
             db_url = line.strip().split('=', 1)[1]

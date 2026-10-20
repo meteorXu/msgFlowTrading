@@ -59,10 +59,10 @@ def main():
         print("4. 检查 Git 版本和最新提交")
         print("="*70)
 
-        output = exec_cmd(client, "cd /root/msgflowtrading && git log -1 --oneline")
+        output = exec_cmd(client, "cd /app/msgflowtrading && git log -1 --oneline")
         print(f"当前代码: {output.strip()}")
 
-        output = exec_cmd(client, "cd /root/msgflowtrading && git status")
+        output = exec_cmd(client, "cd /app/msgflowtrading && git status")
         print(f"工作区状态:\n{output}")
 
         print("\n" + "="*70)
@@ -93,7 +93,7 @@ def main():
 
         print("运行一次 msgflowtrading.py（测试是否能拉取消息）...")
         output = exec_cmd(client,
-            "cd /root/msgflowtrading && timeout 30 python3 msgflowtrading.py 2>&1 | tail -50")
+            "cd /app/msgflowtrading && timeout 30 python3 msgflowtrading.py 2>&1 | tail -50")
         print(output)
 
         print("\n" + "="*70)

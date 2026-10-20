@@ -36,7 +36,7 @@ ssh.connect("43.133.197.160", username="root", password="Xulx1108")
 
 # 1. 在 msgflowtrading 目录创建 .env
 print("\n1. 创建服务器 .env 文件...")
-ssh.exec_command(f"cat > /root/msgflowtrading/.env << 'EOF'\n{db_url}\nEOF")[1].read()
+ssh.exec_command(f"cat > /app/msgflowtrading/.env << 'EOF'\n{db_url}\nEOF")[1].read()
 print("✓ .env 已创建")
 
 # 2. 更新 systemd 服务配置
@@ -48,10 +48,10 @@ After=network.target
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/root/msgflowtrading
-EnvironmentFile=/root/msgflowtrading/.env
+WorkingDirectory=/app/msgflowtrading
+EnvironmentFile=/app/msgflowtrading/.env
 Environment="MSGFLOW_API_BASE=https://msgflow.vip"
-ExecStart=/usr/bin/python3 /root/msgflowtrading/msgflow_dynamic_worker.py
+ExecStart=/usr/bin/python3 /app/msgflowtrading/msgflow_dynamic_worker.py
 Restart=always
 RestartSec=10
 

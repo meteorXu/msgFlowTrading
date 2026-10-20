@@ -9,13 +9,13 @@ ssh.connect('43.133.197.160', username='root', password='Xulx1108')
 with open('msgflow_dynamic_worker.py', 'r', encoding='utf-8') as f:
     content = f.read()
 sftp = ssh.open_sftp()
-with sftp.open('/root/msgflowtrading/msgflow_dynamic_worker.py', 'w') as f:
+with sftp.open('/app/msgflowtrading/msgflow_dynamic_worker.py', 'w') as f:
     f.write(content)
 sftp.close()
 print("✓ 已上传 msgflow_dynamic_worker.py")
 
 # 2. 验证配置已恢复
-stdin, stdout, stderr = ssh.exec_command("cd /root/msgflowtrading && python3 -c \"import json; c=json.load(open('sync_config.json')); print(f'{len(c[\\\"channels\\\"])} channels'); print('✓ cmv9mib4q00jt2dc2pnmpccow' if any(ch['id']=='cmv9mib4q00jt2dc2pnmpccow' for ch in c['channels']) else '✗ 未找到')\"")
+stdin, stdout, stderr = ssh.exec_command("cd /app/msgflowtrading && python3 -c \"import json; c=json.load(open('sync_config.json')); print(f'{len(c[\\\"channels\\\"])} channels'); print('✓ cmv9mib4q00jt2dc2pnmpccow' if any(ch['id']=='cmv9mib4q00jt2dc2pnmpccow' for ch in c['channels']) else '✗ 未找到')\"")
 print("配置:", stdout.read().decode())
 
 # 3. 重启服务

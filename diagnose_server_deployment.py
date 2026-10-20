@@ -11,7 +11,7 @@ from datetime import datetime
 SERVER_IP = "43.133.197.160"
 SERVER_USER = "root"
 SERVER_PASSWORD = "Xulx1108"
-SERVER_PATH = "/opt/msgflow/msgflowtrading"
+SERVER_PATH = "/app/msgflowtrading"
 
 def ssh_exec(ssh, command, description=""):
     """执行SSH命令并返回结果"""

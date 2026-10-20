@@ -16,13 +16,13 @@
 - **DATABASE_URL**: `postgresql://msgflow:SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc@localhost:5432/msgflow`
 
 ## 服务路径
-- **msgFlowWeb**: /opt/msgflow/msgFlowWeb
-- **msgflowtrading**: /root/msgflowtrading
+- **msgFlowWeb**: /app/msgFlowWeb
+- **msgflowtrading**: /app/msgflowtrading
 - **worker service**: msgflow-dynamic-worker (systemd)
 - **webhook service**: msgflow-webhook (systemd, port 5000)
 
 ## 重要说明
-1. `/root/msgflowtrading/msgflow.db` 是空文件 (0字节), 不应该使用
+1. `/app/msgflowtrading/msgflow.db` 是空文件 (0字节), 不应该使用
 2. msgflowtrading 通过 `.env` 文件中的 `DATABASE_URL` 连接到 PostgreSQL
 3. msgFlowWeb 和 msgflowtrading 共享同一个 PostgreSQL 数据库
 

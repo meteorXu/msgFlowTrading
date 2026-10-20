@@ -8,7 +8,7 @@ from pathlib import Path
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
 SERVER_PASSWORD = "Xulx1108"
-REMOTE_DIR = "/root/msgflowtrading"
+REMOTE_DIR = "/app/msgflowtrading"
 
 def deploy():
     print(f"Connecting to {SERVER_HOST}...")

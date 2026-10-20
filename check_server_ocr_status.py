@@ -15,7 +15,7 @@ script_content = """#!/usr/bin/env python3
 import sys
 import os
 os.environ['DATABASE_URL'] = 'postgresql://msgflow:SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc@localhost:5432/msgflow'
-sys.path.insert(0, '/root/msgflowtrading')
+sys.path.insert(0, '/app/msgflowtrading')
 
 # 直接使用 psycopg2
 import psycopg2
