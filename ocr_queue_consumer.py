@@ -31,6 +31,7 @@ from webhook_sender import send_card_with_context as _send_card, webhook_allowed
 from worker_message_pipeline import (
     build_baidu_pan_notify_text,
     contains_baidu_pan_content,
+    is_feishu_placeholder,
 )
 from worker_ocr_backfill import (
     coerce_ingest_images,
@@ -250,7 +251,8 @@ def _build_failed_status_ingest_messages(entries):
     for entry in entries or []:
         msg_id = str(entry.get("feishuMsgId") or "").strip()
         image_key = str(entry.get("imageKey") or "").strip()
-        if not msg_id or not image_key:
+        content = str(entry.get("content") or "").strip()
+        if not msg_id or not image_key or not content or is_feishu_placeholder(content):
             continue
         payload = messages_by_id.setdefault(
             msg_id,
