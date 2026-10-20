@@ -173,7 +173,7 @@ def _download_image_single(base_dir, args):
     else:
         # Linux: use /tmp directory to avoid lark-cli's /root denylist
         img_path = Path("/tmp") / f"tmp_ocr_{safe_key}.png"
-        img_filename = str(img_path)  # Absolute path in /tmp
+        img_filename = img_path.name  # lark-cli requires a basename when cwd is /tmp
         print(f"[OCR][download][PATH] Linux mode: {img_path}")
 
     if img_path.exists():
@@ -196,7 +196,7 @@ def _download_image_single(base_dir, args):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=build_env(),
-            cwd=str(base_dir),
+            cwd="/tmp" if not IS_WINDOWS else str(base_dir),
             creationflags=subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0,
         )
     else:
@@ -213,7 +213,7 @@ def _download_image_single(base_dir, args):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=build_env(),
-            cwd=str(base_dir),
+            cwd="/tmp" if not IS_WINDOWS else str(base_dir),
         )
     try:
         print(f"[OCR][download][WAITING] Waiting for lark-cli to complete (timeout=30s)...")

@@ -200,9 +200,9 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
     batch = queue[:limit]
     rest = queue[limit:]
     download_items = [
-        (entry.get("imageKey"), entry.get("messageId") or entry.get("feishuMsgId"))
+        (entry.get("imageKey"), entry.get("feishuMsgId") or entry.get("messageId"))
         for entry in batch
-        if entry.get("imageKey") and (entry.get("messageId") or entry.get("feishuMsgId"))
+        if entry.get("imageKey") and (entry.get("feishuMsgId") or entry.get("messageId"))
     ]
     if not download_items:
         _save_ocr_retry_outbox_preserving_new(channel_uuid, queue, rest)
@@ -214,7 +214,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
             "channel_name": group_name,
             "channel_uuid": channel_uuid,
             "chat_id": chat_id,
-            "message_id": entry.get("messageId") or entry.get("feishuMsgId"),
+            "message_id": entry.get("feishuMsgId") or entry.get("messageId"),
             "attempts": int(entry.get("attempts") or 0),
         }
         for entry in batch if entry.get("imageKey")
@@ -419,9 +419,9 @@ def _process_ocr_failed_outbox(channel_uuid, cfg, filters, task_tid, webhooks=No
     batch = queue[:limit]
     rest = queue[limit:]
     download_items = [
-        (entry.get("imageKey"), entry.get("messageId") or entry.get("feishuMsgId"))
+        (entry.get("imageKey"), entry.get("feishuMsgId") or entry.get("messageId"))
         for entry in batch
-        if entry.get("imageKey") and (entry.get("messageId") or entry.get("feishuMsgId"))
+        if entry.get("imageKey") and (entry.get("feishuMsgId") or entry.get("messageId"))
     ]
     if not download_items:
         _save_ocr_failed_outbox_preserving_new(channel_uuid, queue, rest)
@@ -432,7 +432,7 @@ def _process_ocr_failed_outbox(channel_uuid, cfg, filters, task_tid, webhooks=No
             "channel_name": group_name,
             "channel_uuid": channel_uuid,
             "chat_id": chat_id,
-            "message_id": entry.get("messageId") or entry.get("feishuMsgId"),
+            "message_id": entry.get("feishuMsgId") or entry.get("messageId"),
             "attempts": int(entry.get("attempts") or 0),
         }
         for entry in batch if entry.get("imageKey")
@@ -720,7 +720,6 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
 
             # Handle <card> format for interactive messages
             if msg_type == "interactive" and isinstance(body_content, str) and '<card>' in body_content:
-                import re
                 # Remove <card> tags and use the content directly
                 body_content = re.sub(r'</?card>', '', body_content).strip()
 

@@ -17,7 +17,7 @@ import time
 app = Flask(__name__)
 
 # 配置
-SERVER_PATH = "/opt/msgflow/msgflowtrading"
+SERVER_PATH = "/app/msgflowtrading"
 GIT_BRANCH = "master"
 WEBHOOK_SECRET = "msgflow-2024-secret"  # 需要与 Git 平台设置的 secret 一致
 
@@ -58,50 +58,19 @@ def run_command(cmd, cwd=None):
     return result.returncode == 0, result.stdout, result.stderr
 
 def deploy():
-    """部署函数"""
-    logger.info("="*60)
+    """Run the canonical full-stop/full-start deployment."""
+    logger.info("=" * 60)
     logger.info("开始部署 msgflowtrading...")
-    logger.info("="*60)
-
-    try:
-        # 拉取最新代码
-        logger.info("拉取最新代码...")
-        success, out, err = run_command(f"git pull origin {GIT_BRANCH}", cwd=SERVER_PATH)
-        if not success:
-            logger.error(f"拉取代码失败: {err}")
-            return False
-
-        # 检查代码变化（可选）
-        logger.info("检查代码差异...")
-        success, diff, _ = run_command(f"git diff HEAD~1..HEAD --name-only", cwd=SERVER_PATH)
-
-        # 同步到运行目录
-        logger.info("同步到运行目录...")
-        run_command(f"rsync -av --exclude='.git' {SERVER_PATH}/ /root/msgflowtrading/", cwd=None)
-
-        # 执行 post-deploy hook（自动修复 OCR 依赖）
-        logger.info("执行 post-deploy hook...")
-        post_hook = f"{SERVER_PATH}/post_deploy_hook.sh"
-        if os.path.exists(post_hook):
-            success, out, err = run_command(f"bash {post_hook}", cwd=None)
-            if success:
-                logger.info(f"Post-deploy hook 执行成功: {out}")
-            else:
-                logger.warning(f"Post-deploy hook 执行失败: {err}")
-
-        # 重启服务
-        logger.info("重启 msgflow-dynamic-worker...")
-        run_command("systemctl restart msgflow-dynamic-worker", cwd=None)
-
-        logger.info("="*60)
-        logger.info("✅ 部署完成")
-        logger.info("="*60)
-        return True
-
-    except Exception as e:
-        logger.error(f"部署异常: {e}")
+    deploy_script = os.path.join(SERVER_PATH, "deploy", "trading-deploy.sh")
+    if not os.path.isfile(deploy_script):
+        logger.error("部署脚本不存在: %s", deploy_script)
         return False
-
+    success, out, err = run_command(deploy_script, cwd=SERVER_PATH)
+    if not success:
+        logger.error("部署失败: %s", err)
+        return False
+    logger.info("部署完成: %s", out)
+    return True
 @app.route('/webhook/gitlab', methods=['POST'])
 def gitlab_webhook():
     """GitLab webhook"""

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+APP_DIR="${APP_DIR:-/app/msgflowtrading}"
+SERVICE="${SERVICE:-msgflow-dynamic-worker.service}"
+WEBHOOK_SERVICE="${WEBHOOK_SERVICE:-msgflow-webhook.service}"
+LOCK_FILE="/run/msgflowtrading-deploy.lock"
+BACKUP_ROOT="/app/backups/trading-deploy"
+STAMP="$(date +%Y%m%d_%H%M%S)"
+exec 9>"$LOCK_FILE"
+flock -n 9 || { echo "deployment already running" >&2; exit 2; }
+log() { printf '[trading-deploy] %s\n' "$*"; }
+die() { log "ERROR: $*" >&2; exit 1; }
+[[ -d "$APP_DIR/.git" ]] || die "$APP_DIR is not a Git checkout"
+mkdir -p "$BACKUP_ROOT" "$APP_DIR/tmp_state" "$APP_DIR/logs"
+STATE_BACKUP="$BACKUP_ROOT/$STAMP"
+mkdir -p "$STATE_BACKUP"
+for item in .env sync_config.json tmp_state; do
+  [[ -e "$APP_DIR/$item" ]] && cp -a "$APP_DIR/$item" "$STATE_BACKUP/"
+done
+log "stopping services"
+systemctl stop "$SERVICE" "$WEBHOOK_SERVICE" || true
+pkill -TERM -f "$APP_DIR/(msgflow_dynamic_worker|msgflowtrading|msgflow_worker|ocr_queue_consumer)\.py" || true
+sleep 2
+pkill -KILL -f "$APP_DIR/(msgflow_dynamic_worker|msgflowtrading|msgflow_worker|ocr_queue_consumer)\.py" || true
+log "fetching origin/master"
+git -C "$APP_DIR" fetch --prune origin master
+git -C "$APP_DIR" reset --hard origin/master
+for item in .env sync_config.json tmp_state; do
+  if [[ -e "$STATE_BACKUP/$item" ]]; then
+    rm -rf "$APP_DIR/$item"
+    cp -a "$STATE_BACKUP/$item" "$APP_DIR/"
+  fi
+done
+chmod 600 "$APP_DIR/.env" 2>/dev/null || true
+chown -R root:root "$APP_DIR"
+systemctl daemon-reload
+systemctl start "$WEBHOOK_SERVICE" "$SERVICE"
+sleep 8
+systemctl is-active --quiet "$SERVICE" || { journalctl -u "$SERVICE" -n 80 --no-pager; die "$SERVICE failed"; }
+systemctl is-active --quiet "$WEBHOOK_SERVICE" || { journalctl -u "$WEBHOOK_SERVICE" -n 80 --no-pager; die "$WEBHOOK_SERVICE failed"; }
+log "deployed $(git -C "$APP_DIR" rev-parse --short HEAD)"
+log "worker and webhook are active"

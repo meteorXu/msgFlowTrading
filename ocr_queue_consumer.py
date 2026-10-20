@@ -589,7 +589,7 @@ def drain_ocr_queue_once(task_tid=None):
     ctx_by_key = {}
     for channel_uuid, entry in selected_flat:
         image_key = entry.get("imageKey")
-        message_id = entry.get("messageId") or entry.get("feishuMsgId")
+        message_id = entry.get("feishuMsgId") or entry.get("messageId")
         if not image_key or not message_id:
             continue
         download_items.append((image_key, message_id))
@@ -662,7 +662,7 @@ def drain_failed_ocr_queue_once(task_tid=None):
     ctx_by_key = {}
     for channel_uuid, entry in selected_flat:
         image_key = entry.get("imageKey")
-        message_id = entry.get("messageId") or entry.get("feishuMsgId")
+        message_id = entry.get("feishuMsgId") or entry.get("messageId")
         if not image_key or not message_id:
             continue
         download_items.append((image_key, message_id))

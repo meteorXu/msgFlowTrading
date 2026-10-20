@@ -1,0 +1,33 @@
+name: Deploy Trading
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy latest master on server
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          password: ${{ secrets.SSH_PASSWORD }}
+          command_timeout: 15m
+          script: |
+            set -e
+            test -x /app/msgflowtrading/deploy/trading-deploy.sh
+            /app/msgflowtrading/deploy/trading-deploy.sh
+      - name: Verify runtime
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          password: ${{ secrets.SSH_PASSWORD }}
+          command_timeout: 2m
+          script: |
+            set -e
+            systemctl is-active --quiet msgflow-dynamic-worker.service
+            systemctl is-active --quiet msgflow-webhook.service
+            test "$(git -C /app/msgflowtrading rev-parse HEAD)" = "$(git -C /app/msgflowtrading rev-parse origin/master)"
+            journalctl -u msgflow-dynamic-worker --since "2 minutes ago" --no-pager | grep -E "Starting dynamic interval worker|Working dir: /app/msgflowtrading" | tail -2
