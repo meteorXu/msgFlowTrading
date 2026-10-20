@@ -7,6 +7,18 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Install transfer tools
+        run: sudo apt-get update && sudo apt-get install -y sshpass rsync
+      - name: Stage checked-out source on server
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PASSWORD: ${{ secrets.SSH_PASSWORD }}
+        run: |
+          sshpass -p "$SSH_PASSWORD" ssh -o StrictHostKeyChecking=no "$SSH_USER@$SSH_HOST" "rm -rf /app/.deploy-staging/${GITHUB_SHA} && mkdir -p /app/.deploy-staging/${GITHUB_SHA}"
+          sshpass -p "$SSH_PASSWORD" rsync -az --delete --exclude='.git' --exclude='tmp_state' --exclude='logs' --exclude='.env' -e "ssh -o StrictHostKeyChecking=no" ./ "$SSH_USER@$SSH_HOST:/app/.deploy-staging/${GITHUB_SHA}/"
       - name: Deploy latest master on server
         uses: appleboy/ssh-action@v1.0.3
         with:
@@ -16,8 +28,8 @@ jobs:
           command_timeout: 15m
           script: |
             set -e
-            test -x /app/msgflowtrading/deploy/trading-deploy.sh
-            /app/msgflowtrading/deploy/trading-deploy.sh
+            test -x /app/.deploy-staging/${{ github.sha }}/deploy/trading-deploy.sh
+            SOURCE_DIR=/app/.deploy-staging/${{ github.sha }} DEPLOY_COMMIT=${{ github.sha }} /app/.deploy-staging/${{ github.sha }}/deploy/trading-deploy.sh
       - name: Verify runtime
         uses: appleboy/ssh-action@v1.0.3
         with:
@@ -29,5 +41,5 @@ jobs:
             set -e
             systemctl is-active --quiet msgflow-dynamic-worker.service
             systemctl is-active --quiet msgflow-webhook.service
-            test "$(git -C /app/msgflowtrading rev-parse HEAD)" = "$(git -C /app/msgflowtrading rev-parse origin/master)"
+            test "$(cat /app/msgflowtrading/.deployed_commit)" = "${{ github.sha }}"
             journalctl -u msgflow-dynamic-worker --since "2 minutes ago" --no-pager | grep -E "Starting dynamic interval worker|Working dir: /app/msgflowtrading" | tail -2

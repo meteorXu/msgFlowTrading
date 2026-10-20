@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 APP_DIR="${APP_DIR:-/app/msgflowtrading}"
+SOURCE_DIR="${SOURCE_DIR:-}"
+DEPLOY_COMMIT="${DEPLOY_COMMIT:-}"
 SERVICE="${SERVICE:-msgflow-dynamic-worker.service}"
 WEBHOOK_SERVICE="${WEBHOOK_SERVICE:-msgflow-webhook.service}"
 LOCK_FILE="/run/msgflowtrading-deploy.lock"
@@ -10,7 +12,11 @@ exec 9>"$LOCK_FILE"
 flock -n 9 || { echo "deployment already running" >&2; exit 2; }
 log() { printf '[trading-deploy] %s\n' "$*"; }
 die() { log "ERROR: $*" >&2; exit 1; }
-[[ -d "$APP_DIR/.git" ]] || die "$APP_DIR is not a Git checkout"
+if [[ -n "$SOURCE_DIR" ]]; then
+  [[ -d "$SOURCE_DIR" ]] || die "$SOURCE_DIR is not a deployment source"
+else
+  [[ -d "$APP_DIR/.git" ]] || die "$APP_DIR is not a Git checkout"
+fi
 mkdir -p "$BACKUP_ROOT" "$APP_DIR/tmp_state" "$APP_DIR/logs"
 STATE_BACKUP="$BACKUP_ROOT/$STAMP"
 mkdir -p "$STATE_BACKUP"
@@ -22,9 +28,14 @@ systemctl stop "$SERVICE" "$WEBHOOK_SERVICE" || true
 pkill -TERM -f "$APP_DIR/(msgflow_dynamic_worker|msgflowtrading|msgflow_worker|ocr_queue_consumer)\.py" || true
 sleep 2
 pkill -KILL -f "$APP_DIR/(msgflow_dynamic_worker|msgflowtrading|msgflow_worker|ocr_queue_consumer)\.py" || true
-log "fetching origin/master"
-git -C "$APP_DIR" fetch --prune origin master
-git -C "$APP_DIR" reset --hard origin/master
+if [[ -n "$SOURCE_DIR" ]]; then
+  log "syncing staged source $SOURCE_DIR"
+  rsync -a --delete --exclude=.env --exclude=sync_config.json --exclude=tmp_state/ --exclude=logs/ "$SOURCE_DIR/" "$APP_DIR/"
+else
+  log "fetching origin/master"
+  git -C "$APP_DIR" fetch --prune origin master
+  git -C "$APP_DIR" reset --hard origin/master
+fi
 for item in .env sync_config.json tmp_state; do
   if [[ -e "$STATE_BACKUP/$item" ]]; then
     rm -rf "$APP_DIR/$item"
@@ -38,5 +49,10 @@ systemctl start "$WEBHOOK_SERVICE" "$SERVICE"
 sleep 8
 systemctl is-active --quiet "$SERVICE" || { journalctl -u "$SERVICE" -n 80 --no-pager; die "$SERVICE failed"; }
 systemctl is-active --quiet "$WEBHOOK_SERVICE" || { journalctl -u "$WEBHOOK_SERVICE" -n 80 --no-pager; die "$WEBHOOK_SERVICE failed"; }
-log "deployed $(git -C "$APP_DIR" rev-parse --short HEAD)"
+if [[ -n "$DEPLOY_COMMIT" ]]; then
+  echo "$DEPLOY_COMMIT" > "$APP_DIR/.deployed_commit"
+  log "deployed $DEPLOY_COMMIT"
+else
+  log "deployed $(git -C "$APP_DIR" rev-parse --short HEAD 2>/dev/null || echo staged-source)"
+fi
 log "worker and webhook are active"
