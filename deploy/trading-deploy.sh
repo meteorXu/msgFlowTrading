@@ -30,7 +30,7 @@ sleep 2
 pkill -KILL -f "$APP_DIR/(msgflow_dynamic_worker|msgflowtrading|msgflow_worker|ocr_queue_consumer)\.py" || true
 if [[ -n "$SOURCE_DIR" ]]; then
   log "syncing staged source $SOURCE_DIR"
-  rsync -a --delete --exclude=.env --exclude=sync_config.json --exclude=tmp_state/ --exclude=logs/ "$SOURCE_DIR/" "$APP_DIR/"
+  rsync -a --exclude=.env --exclude=sync_config.json --exclude=tmp_state/ --exclude=logs/ "$SOURCE_DIR/" "$APP_DIR/"
 else
   log "fetching origin/master"
   git -C "$APP_DIR" fetch --prune origin master
