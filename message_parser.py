@@ -63,6 +63,20 @@ def is_filtered_link(url, url_pattern_res):
     return any(url_re.search(url) for url_re in (url_pattern_res or []))
 
 
+def get_message_body_content(message):
+    """Accept raw API messages (body.content) and CLI-normalized messages (content)."""
+    if not isinstance(message, dict):
+        return ""
+
+    body = message.get("body")
+    if isinstance(body, dict) and body.get("content") is not None:
+        return body["content"]
+    if isinstance(body, (str, list)):
+        return body
+
+    return message.get("content", "")
+
+
 def _append_image_key(node, image_keys, seen_image_keys):
     attrs = node.get("attrs") if isinstance(node.get("attrs"), dict) else {}
     image_key = node.get("image_key") or attrs.get("image_key")

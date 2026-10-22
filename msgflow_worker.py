@@ -23,6 +23,7 @@ from lease_lock import chat_file_lock
 from link_fetcher import fetch_link_content as _fetch_link_content
 from message_parser import (
     extract_text_and_images,
+    get_message_body_content,
 )
 from notifier import send_notify as _send_notify
 from ocr_image_pipeline import (
@@ -716,7 +717,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             update_message_state(channel_uuid, msg_id, fetched=True, fetchedAt=ymd_hms)
             print(f"[{tid}] __FETCHED__ msg={msg_id}")
 
-            body_content = item.get("body", {}).get("content", "")
+            body_content = get_message_body_content(item)
             msg_type = item.get("msg_type", "")
 
             # Handle <card> format for interactive messages
