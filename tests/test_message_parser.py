@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from message_parser import (
@@ -31,6 +32,68 @@ class MessageParserTests(unittest.TestCase):
 
     def test_cli_plain_text_content_remains_parseable(self):
         self.assertEqual(extract_text_and_images(get_message_body_content({"content": "hello"}))[0], ["hello"])
+
+    def test_raw_card_content_extracts_schema_2_text_and_attachment_image_origin(self):
+        placeholder = "\u8bf7\u5347\u7ea7\u81f3\u6700\u65b0\u7248\u672c\u5ba2\u6237\u7aef\uff0c\u4ee5\u67e5\u770b\u5185\u5bb9"
+        card = {
+            "schema": "2.0",
+            "body": {
+                "elements": [
+                    {"tag": "markdown", "content": "\u5468\u4e8c\u76d8\u524d\u601d\u8def"},
+                    {
+                        "tag": "collapsible_panel",
+                        "elements": [
+                            {"tag": "plain_text", "text": "\u652f\u6491\u4f4d\u4e0e\u98ce\u9669"},
+                            {"tag": "img", "image_key": "16"},
+                        ],
+                    },
+                ],
+            },
+        }
+        content = {
+            "title": None,
+            "json_card": json.dumps(card, ensure_ascii=False),
+            "json_attachment": json.dumps(
+                {"images": {"16": {"origin_key": "img_v3_actual"}}},
+                ensure_ascii=False,
+            ),
+            "elements": [[{"tag": "text", "text": placeholder}]],
+        }
+
+        text_parts, image_keys, _ = extract_text_and_images(json.dumps(content, ensure_ascii=False))
+
+        self.assertEqual(text_parts, ["\u5468\u4e8c\u76d8\u524d\u601d\u8def", "\u652f\u6491\u4f4d\u4e0e\u98ce\u9669"])
+        self.assertEqual(image_keys, ["img_v3_actual"])
+        self.assertNotIn(placeholder, text_parts)
+
+    def test_raw_card_content_accepts_decoded_card_and_attachment_objects(self):
+        content = {
+            "json_card": {
+                "body": {"elements": [{"tag": "markdown", "content": "plain card text"}]}
+            },
+            "json_attachment": {"images": {"img-1": {"origin_key": "img_v3_1"}}},
+        }
+
+        text_parts, image_keys, _ = extract_text_and_images(content)
+
+        self.assertEqual(text_parts, ["plain card text"])
+        self.assertEqual(image_keys, ["img_v3_1"])
+
+    def test_content_v2_falls_back_to_legacy_content_when_empty(self):
+        content = {
+            "content_v2": [],
+            "content": {"elements": [{"tag": "text", "text": "legacy content"}]},
+        }
+
+        self.assertEqual(extract_text_and_images(content)[0], ["legacy content"])
+
+    def test_content_v2_takes_precedence_over_legacy_content(self):
+        content = {
+            "content_v2": {"elements": [{"tag": "text", "text": "new content"}]},
+            "content": {"elements": [{"tag": "text", "text": "legacy content"}]},
+        }
+
+        self.assertEqual(extract_text_and_images(content)[0], ["new content"])
 
     def test_normalize_extracted_url_strips_attachment_suffix(self):
         raw = "https://pushmedia.oss-cn-beijing.aliyuncs.com/zsxq/20260718/sample.pdf,fileName=sample.pdf"

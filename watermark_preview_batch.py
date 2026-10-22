@@ -405,7 +405,9 @@ def fetch_messages_for_chat(chat_id: str, start_ts: int, end_ts: int):
             "container_id_type": "chat",
             "container_id": chat_id,
             "page_size": 50,
-            "direction": "ASC",
+            "sort_type": "ByCreateTimeAsc",
+            "card_msg_content_type": "raw_card_content",
+            "with_sender_name": "true",
         }
         if token:
             params["page_token"] = token

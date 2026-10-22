@@ -616,7 +616,9 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                 "container_id_type": "chat",
                 "container_id": chat_id,
                 "page_size": 1,
-                "direction": "ASC",
+                "sort_type": "ByCreateTimeAsc",
+                "card_msg_content_type": "raw_card_content",
+                "with_sender_name": "true",
                 "start_time": str(ts)
             }, timeout=20)
             items = r.get("data", {}).get("items", [])
@@ -641,7 +643,9 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                 "container_id_type": "chat",
                 "container_id": chat_id,
                 "page_size": 1,
-                "direction": "DESC"
+                "sort_type": "ByCreateTimeDesc",
+                "card_msg_content_type": "raw_card_content",
+                "with_sender_name": "true",
             }, timeout=15)
             items_latest = r_latest.get("data", {}).get("items", [])
             if r_latest.get("code") == 0 and items_latest:

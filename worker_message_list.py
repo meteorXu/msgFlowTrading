@@ -13,13 +13,15 @@ def initial_message_start_time(last_ct, ts):
     return None
 
 
-def build_message_list_params(chat_id, page, start_time_str):
+def build_message_list_params(chat_id, page, start_time_str, sort_type="ByCreateTimeAsc"):
     """Build messages list params while keeping start_time/page_token exclusive."""
     params = {
         "container_id_type": "chat",
         "container_id": chat_id,
         "page_size": 50,
-        "direction": "ASC",
+        "sort_type": sort_type,
+        "card_msg_content_type": "raw_card_content",
+        "with_sender_name": "true",
     }
     next_start_time_str = start_time_str
     if page:
