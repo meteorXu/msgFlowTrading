@@ -79,6 +79,61 @@ class MessageParserTests(unittest.TestCase):
         self.assertEqual(text_parts, ["plain card text"])
         self.assertEqual(image_keys, ["img_v3_1"])
 
+    def test_raw_card_schema_2_property_elements_extract_text_and_attachment(self):
+        card = {
+            "schema": "2.0",
+            "body": {
+                "property": {
+                    "elements": [
+                        {
+                            "tag": "markdown",
+                            "property": {
+                                "elements": [
+                                    {
+                                        "tag": "plain_text",
+                                        "property": {"content": "\u7fa4\u6d88\u606f\u6807\u9898"},
+                                    },
+                                    {
+                                        "tag": "blockquote",
+                                        "property": {
+                                            "elements": [
+                                                {
+                                                    "tag": "plain_text",
+                                                    "property": {"content": "\u8fd9\u662f\u6b63\u6587\u5185\u5bb9"},
+                                                }
+                                            ]
+                                        },
+                                    },
+                                ]
+                            },
+                        }
+                    ]
+                },
+                "tag": "body",
+            },
+        }
+        body_content = json.dumps(
+            {
+                "json_card": json.dumps(card, ensure_ascii=False),
+                "json_attachment": json.dumps(
+                    {"images": {"16": {"origin_key": "img_v3_shared"}}},
+                    ensure_ascii=False,
+                ),
+            },
+            ensure_ascii=False,
+        )
+
+        raw_message = {"body": {"content": body_content}, "msg_type": "interactive"}
+        text_parts, image_keys, _ = extract_text_and_images(
+            get_message_body_content(raw_message)
+        )
+
+        self.assertEqual(
+            text_parts,
+            ["\u7fa4\u6d88\u606f\u6807\u9898", "\u8fd9\u662f\u6b63\u6587\u5185\u5bb9"],
+        )
+        self.assertEqual(image_keys, ["img_v3_shared"])
+
     def test_content_v2_falls_back_to_legacy_content_when_empty(self):
         content = {
             "content_v2": [],

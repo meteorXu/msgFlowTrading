@@ -121,11 +121,22 @@ def github_webhook():
         logger.info(f"分支: {data.get('ref')}")
 
         # 只处理 push 事件且是 master 分支
+        changed_paths = {
+            path
+            for commit in data.get('commits', [])
+            for path in (
+                (commit.get('added') or [])
+                + (commit.get('modified') or [])
+                + (commit.get('removed') or [])
+            )
+        }
+        if event_type == 'push' and data.get('ref') == f'refs/heads/{GIT_BRANCH}' and changed_paths == {'sync_config.json'}:
+            logger.info("sync_config-only push already applied locally; skipping service restart")
+            return jsonify({"status": "config_applied_without_restart"}), 200
+
         if event_type == 'push' and data.get('ref') == f'refs/heads/{GIT_BRANCH}':
-            logger.info(f"提交者: {data.get('pusher', {}).get('name')}")
-            # 后台运行部署
-            threading.Thread(target=deploy, daemon=True).start()
-            return jsonify({"status": "deploying"}), 202
+            logger.info("GitHub Actions owns Trading deployment; skipping legacy webhook deploy")
+            return jsonify({"status": "handled_by_github_actions"}), 200
 
         return jsonify({"status": "ignored"}), 200
 

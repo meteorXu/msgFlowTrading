@@ -22,6 +22,12 @@ import socket
 import re
 import requests
 import ctypes
+from channel_config_sync import (
+    config_file_lock,
+    merge_admin_tasks,
+    merge_runtime_task_state,
+    write_config_atomic,
+)
 from ocr_admin_reprocess import run_hourly_admin_ocr_housekeeping as _run_hourly_admin_ocr_housekeeping
 from ocr_orphan_reconcile import reconcile_ocr_orphans as _reconcile_ocr_orphans
 from pathlib import Path
@@ -97,19 +103,22 @@ def _send_disable_notify(tid, group_name):
 
 def _save_config(cfg):
     """将更新后的配置写回 sync_config.json（原子写入，防并发损坏）"""
-    tmp = CONFIG_FILE.with_suffix(".tmp")
-    with _config_lock:
+    with _config_lock, config_file_lock(CONFIG_FILE):
         try:
-            with open(tmp, "w", encoding="utf-8-sig") as f:
-                json.dump(cfg, f, ensure_ascii=False, indent=2)
-            tmp.replace(CONFIG_FILE)
+            write_config_atomic(CONFIG_FILE, cfg)
         except Exception as e:
             log(f"[_save_config] failed: {e}")
-            if tmp.exists():
-                try:
-                    tmp.unlink()
-                except Exception:
-                    pass
+
+def _save_runtime_task_state(batch_cfg):
+    """Persist batch counters without overwriting concurrently synced channels."""
+    with _config_lock, config_file_lock(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, encoding="utf-8-sig") as stream:
+                latest_cfg = json.load(stream)
+            merge_runtime_task_state(latest_cfg, batch_cfg)
+            write_config_atomic(CONFIG_FILE, latest_cfg)
+        except Exception as e:
+            log(f"[_save_runtime_task_state] failed: {e}")
 
 def _lark_api_reachable():
     try:
@@ -127,158 +136,49 @@ def _msgflowweb_base_url(cfg):
         return f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
     return ""
 
-def _normalize_chat_entries(value):
-    if not value:
-        return []
-    raw = value
-    if isinstance(value, str):
-        try:
-            raw = json.loads(value)
-        except Exception:
-            raw = [item.strip() for item in value.split(",") if item.strip()]
-    if isinstance(raw, str):
-        raw = [raw]
-    if not isinstance(raw, list):
-        return []
-
-    entries = []
-    seen = set()
-    for item in raw:
-        if isinstance(item, str):
-            chat_id = item.strip()
-            entry = chat_id
-        elif isinstance(item, dict):
-            chat_id = str(item.get("chat_id") or "").strip()
-            entry = {k: v for k, v in item.items() if v is not None}
-            if chat_id:
-                entry["chat_id"] = chat_id
-        else:
-            continue
-        if not chat_id or chat_id in seen:
-            continue
-        seen.add(chat_id)
-        entries.append(entry)
-    return entries
-
-def _task_chat_ids(task):
-    return _normalize_chat_entries(task.get("chat_ids", []))
-
-def _same_json(a, b):
-    return json.dumps(a, ensure_ascii=False, sort_keys=True) == json.dumps(b, ensure_ascii=False, sort_keys=True)
-
-def _normalize_init_time(value):
-    text = str(value or "").strip()
-    if not text:
-        return ""
-    text = text.replace("T", " ")
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", text):
-        return f"{text}:00"
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
-        return f"{text} 00:00:00"
-    return text
+def _same_json(left, right):
+    return json.dumps(left, ensure_ascii=False, sort_keys=True) == json.dumps(
+        right, ensure_ascii=False, sort_keys=True
+    )
 
 def _refresh_tasks_from_msgflowweb(cfg):
-    """Merge active Web DB channels into local sync_config tasks.
-
-    Admin-created channels live in msgFlowWeb DB. The local mf* scheduler reads
-    sync_config.json, so without this refresh new channels never get fetched.
-    """
+    """Refresh the authoritative task list from Web Admin without restarting."""
     base_url = _msgflowweb_base_url(cfg)
-    token = str(cfg.get("msgflowweb_ingest_token") or os.environ.get("INGEST_SECRET") or "").strip()
-    if not base_url or not token:
-        log("[msgflowtrading] skip web channel refresh: msgflowweb base/token missing")
+    if not base_url:
+        log("[msgflowtrading] skip web channel refresh: ingest base URL missing")
         return False
 
-    # 清理可能残留的旧开关键(0 订阅自动关 OCR 的逻辑已移除,不再使用)。
-    cfg.pop("_disable_zero_subscriber_ocr_sync", None)
-
     try:
-        resp = requests.get(
-            f"{base_url}/api/internal/channels",
-            headers={"Authorization": f"Bearer {token}"},
+        response = requests.get(
+            f"{base_url}/api/admin/channels/sync",
             timeout=(8, 20),
         )
-        if resp.status_code != 200:
-            log(f"[msgflowtrading] web channel refresh failed: HTTP {resp.status_code} {resp.text[:120]}")
-            return False
-        channels = resp.json().get("channels", [])
+        response.raise_for_status()
+        data = response.json()
+        web_tasks = data.get("tasks") if isinstance(data, dict) else None
+        if not isinstance(web_tasks, list):
+            raise ValueError("Web channel sync response is missing a tasks list")
     except Exception as exc:
         log(f"[msgflowtrading] web channel refresh failed: {exc}")
         return False
 
-    tasks = cfg.setdefault("tasks", [])
-    by_uuid = {task.get("channelUuid"): task for task in tasks if task.get("channelUuid")}
-    by_name = {task.get("group_name"): task for task in tasks if task.get("group_name")}
-    changed = False
-    added = 0
-    updated = 0
+    try:
+        with _config_lock, config_file_lock(CONFIG_FILE):
+            with open(CONFIG_FILE, encoding="utf-8-sig") as stream:
+                latest_cfg = json.load(stream)
+            previous_tasks = latest_cfg.get("tasks", [])
+            merge_admin_tasks(latest_cfg, web_tasks)
+            changed = not _same_json(previous_tasks, latest_cfg["tasks"])
+            if changed:
+                write_config_atomic(CONFIG_FILE, latest_cfg)
+    except Exception as exc:
+        log(f"[msgflowtrading] web channel config write failed: {exc}")
+        return False
 
-    for channel in channels:
-        channel_id = channel.get("id")
-        name = channel.get("name")
-        chat_ids = _normalize_chat_entries(channel.get("feishuChatIds"))
-        if not channel_id or not name or not chat_ids:
-            continue
-
-        task = by_uuid.get(channel_id) or by_name.get(name)
-        if task is None:
-            task = {
-                "group_name": name,
-                "channelUuid": channel_id,
-                "init_time": _normalize_init_time(channel.get("initTime")),
-                "chat_ids": chat_ids,
-                "webhooks": [],
-                "interval_windows": [],
-                "enable": True,
-                "fail_count": 0,
-                "ocr_enabled": bool(channel.get("ocrEnabled", True)),
-            }
-            tasks.append(task)
-            by_uuid[channel_id] = task
-            by_name[name] = task
-            changed = True
-            added += 1
-            continue
-
-        task_changed = False
-        if task.get("channelUuid") != channel_id:
-            task["channelUuid"] = channel_id
-            task_changed = True
-        if task.get("group_name") != name:
-            task["group_name"] = name
-            task_changed = True
-        if not _same_json(_task_chat_ids(task), chat_ids):
-            task["chat_ids"] = chat_ids
-            task_changed = True
-        if "webhooks" not in task:
-            task["webhooks"] = []
-            task_changed = True
-        if "interval_windows" not in task:
-            task["interval_windows"] = []
-            task_changed = True
-        if "enable" not in task:
-            task["enable"] = True
-            task_changed = True
-        if "fail_count" not in task:
-            task["fail_count"] = 0
-            task_changed = True
-        # Server is the source of truth for the OCR toggle; always reconcile.
-        ocr_enabled = bool(channel.get("ocrEnabled", True))
-        if task.get("ocr_enabled") != ocr_enabled:
-            task["ocr_enabled"] = ocr_enabled
-            task_changed = True
-        if task_changed:
-            changed = True
-            updated += 1
-
-    if changed:
-        _save_config(cfg)
-        log(
-            "[msgflowtrading] refreshed channels from web: "
-            f"added={added}, updated={updated}"
-        )
-    else:
-        log("[msgflowtrading] web channel refresh: no changes")
+    log(
+        "[msgflowtrading] web channel refresh: "
+        f"tasks={len(web_tasks)}, changed={changed}"
+    )
     return changed
 
 def reconcile_ocr_orphans():
@@ -548,7 +448,7 @@ def run_batch(interval):
         # else: worker 崩了（code!=0），由 send_notify 处理，fail_count 不累加
 
     # 写回配置文件
-    _save_config(cfg)
+    _save_runtime_task_state(cfg)
 
     log(f"[msgflowtrading] Batch done. skipped={len(skipped)}, ran={len(results)}, max_workers={max_workers}, interval={interval}s")
     return results

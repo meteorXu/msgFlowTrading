@@ -8,6 +8,7 @@ tmp_state/
 logs/
 *.tmp
 *.log
+sync_config.json.lock
 
 # OS
 .DS_Store

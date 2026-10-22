@@ -1,156 +1,107 @@
 #!/usr/bin/env python3
-"""
-实现 Web Admin Channels 自动同步到 GitHub
-当 https://msgflow.vip/admin/channels 有任何变更时触发
-"""
+"""Apply Web Admin channel tasks locally and publish sync_config.json."""
+
 import json
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
+import requests
+
+from channel_config_sync import config_file_lock, merge_admin_tasks, write_config_atomic
+
+
+API_URL = "https://msgflow.vip/api/admin/channels/sync"
+REPO_DIR = Path(__file__).parent.resolve()
+CONFIG_FILE = REPO_DIR / "sync_config.json"
+
+
+def run_git(args, cwd, check=True):
+    result = subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if check and result.returncode:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(f"git {' '.join(args)} failed: {detail[-1500:]}")
+    return result
+
+
+def read_json(path):
+    with open(path, encoding="utf-8-sig") as stream:
+        return json.load(stream)
+
+
+def canonical_json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
 def sync_channels_to_github():
-    """
-    从 Web API 拉取 channels 配置并推送到 GitHub
-    步骤：
-    1. 从 Web API 获取最新 channels
-    2. 更新本地 sync_config.json
-    3. git pull (确保本地是最新)
-    4. git add + commit
-    5. git push
-    """
-    import requests
+    response = requests.get(API_URL, timeout=(5, 20))
+    response.raise_for_status()
+    data = response.json()
+    tasks = data.get("tasks") if isinstance(data, dict) else None
+    if not isinstance(tasks, list):
+        raise ValueError("Web Admin API response is missing a tasks list")
 
-    API_BASE = "https://msgflow.vip"
-    CHANNELS_API = f"{API_BASE}/api/admin/channels/sync"
-    REPO_DIR = Path(__file__).parent.resolve()
-    CONFIG_FILE = REPO_DIR / "sync_config.json"
+    with config_file_lock(CONFIG_FILE):
+        live_config = read_json(CONFIG_FILE)
+        merge_admin_tasks(live_config, tasks)
+        write_config_atomic(CONFIG_FILE, live_config)
+    print(f"[channel-sync] applied {len(tasks)} Web Admin tasks to the active config")
 
-    print("="*80)
-    print("🔄 同步 Channels 配置到 GitHub")
-    print("="*80)
+    for attempt in range(1, 4):
+        run_git(["fetch", "origin", "master"], REPO_DIR)
+        base = run_git(["rev-parse", "FETCH_HEAD"], REPO_DIR).stdout.strip()
+        worktree = Path(tempfile.mkdtemp(prefix="msgflow-channel-sync-"))
+        os.rmdir(worktree)
+        added_worktree = False
+        try:
+            run_git(["worktree", "add", "--detach", str(worktree), base], REPO_DIR)
+            added_worktree = True
+            remote_config_path = worktree / "sync_config.json"
+            original_config = read_json(remote_config_path) if remote_config_path.exists() else {}
+            remote_config = dict(original_config)
 
-    # 1. 从 Web API 获取最新配置
-    print("\n1️⃣ 从 Web API 获取最新 channels...")
-    try:
-        response = requests.get(CHANNELS_API, timeout=10)
-        if response.status_code != 200:
-            print(f"❌ API 请求失败: HTTP {response.status_code}")
-            return False
+            merge_admin_tasks(remote_config, tasks)
+            published_config = remote_config
 
-        data = response.json()
-        tasks = data.get("tasks", [])
-        print(f"✅ 获取到 {len(tasks)} 个 channels")
-    except Exception as e:
-        print(f"❌ 获取配置失败: {e}")
-        return False
+            if canonical_json(original_config) == canonical_json(published_config):
+                print("[channel-sync] GitHub config is already current; no commit needed")
+                return True
 
-    # 2. 更新本地 sync_config.json
-    print("\n2️⃣ 更新本地 sync_config.json...")
-    try:
-        # 读取现有配置（保留其他字段）
-        if CONFIG_FILE.exists():
-            with open(CONFIG_FILE, 'r', encoding='utf-8-sig') as f:
-                config = json.load(f)
-        else:
-            config = {}
+            write_config_atomic(remote_config_path, published_config)
+            run_git(["add", "--", "sync_config.json"], worktree)
+            run_git([
+                "-c", "user.name=MsgFlow Channel Sync",
+                "-c", "user.email=msgflow-channel-sync@users.noreply.github.com",
+                "commit", "-m", f"chore: sync {len(tasks)} channels from Web Admin",
+            ], worktree)
+            pushed = run_git(["push", "origin", "HEAD:master"], worktree, check=False)
+            if pushed.returncode == 0:
+                print(f"[channel-sync] GitHub updated from {base[:12]}")
+                return True
+            detail = (pushed.stderr or pushed.stdout).strip()
+            print(f"[channel-sync] push attempt {attempt}/3 failed: {detail[-1000:]}", file=sys.stderr)
+        finally:
+            if added_worktree:
+                run_git(["worktree", "remove", "--force", str(worktree)], REPO_DIR, check=False)
+            if worktree.exists():
+                shutil.rmtree(worktree)
 
-        # 更新 tasks
-        config["tasks"] = tasks
-        config["msgflowweb_ingest_url"] = data.get("msgflowweb_ingest_url", config.get("msgflowweb_ingest_url"))
-        config["msgflowweb_ingest_token"] = data.get("msgflowweb_ingest_token", config.get("msgflowweb_ingest_token"))
+    return False
 
-        # 写入文件
-        with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
-            json.dump(config, f, ensure_ascii=False, indent=2)
-
-        print(f"✅ 已更新 sync_config.json")
-    except Exception as e:
-        print(f"❌ 更新配置文件失败: {e}")
-        return False
-
-    # 3. Git pull（确保本地是最新）
-    print("\n3️⃣ Git pull（先拉取远程最新）...")
-    try:
-        result = subprocess.run(
-            ["git", "pull", "origin", "master"],
-            cwd=str(REPO_DIR),
-            capture_output=True,
-            text=True,
-            timeout=30
-        )
-        if result.returncode != 0:
-            print(f"⚠️ Git pull 失败: {result.stderr}")
-            print("尝试继续...")
-        else:
-            print(f"✅ Git pull 成功")
-    except Exception as e:
-        print(f"⚠️ Git pull 异常: {e}")
-
-    # 4. 检查是否有变更
-    print("\n4️⃣ 检查是否有变更...")
-    try:
-        result = subprocess.run(
-            ["git", "status", "--porcelain", "sync_config.json"],
-            cwd=str(REPO_DIR),
-            capture_output=True,
-            text=True
-        )
-        if not result.stdout.strip():
-            print("ℹ️ sync_config.json 无变更，跳过提交")
-            return True
-
-        print(f"✅ 检测到变更:\n{result.stdout}")
-    except Exception as e:
-        print(f"❌ 检查变更失败: {e}")
-        return False
-
-    # 5. Git add + commit
-    print("\n5️⃣ Git add + commit...")
-    try:
-        # Add
-        subprocess.run(
-            ["git", "add", "sync_config.json"],
-            cwd=str(REPO_DIR),
-            check=True
-        )
-
-        # Commit
-        commit_msg = f"chore: sync channels from Web Admin\n\n- Updated {len(tasks)} channels\n- Auto-synced from {CHANNELS_API}"
-        subprocess.run(
-            ["git", "commit", "-m", commit_msg],
-            cwd=str(REPO_DIR),
-            check=True,
-            capture_output=True,
-            text=True
-        )
-        print("✅ Git commit 成功")
-    except subprocess.CalledProcessError as e:
-        print(f"❌ Git commit 失败: {e}")
-        return False
-
-    # 6. Git push
-    print("\n6️⃣ Git push...")
-    try:
-        result = subprocess.run(
-            ["git", "push", "origin", "master"],
-            cwd=str(REPO_DIR),
-            capture_output=True,
-            text=True,
-            timeout=30
-        )
-        if result.returncode != 0:
-            print(f"❌ Git push 失败: {result.stderr}")
-            return False
-
-        print("✅ Git push 成功")
-        print("\n" + "="*80)
-        print("🎉 Channels 配置已同步到 GitHub")
-        print("="*80)
-        return True
-    except Exception as e:
-        print(f"❌ Git push 异常: {e}")
-        return False
 
 if __name__ == "__main__":
-    success = sync_channels_to_github()
+    try:
+        success = sync_channels_to_github()
+    except Exception as exc:
+        print(f"[channel-sync] failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        success = False
     sys.exit(0 if success else 1)

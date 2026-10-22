@@ -176,8 +176,12 @@ def _extract_rich_parts(
 
     tag = node.get("tag")
     if tag in ("text", "markdown", "plain_text"):
+        card_property = node.get("property") if isinstance(node.get("property"), dict) else {}
         _append_card_text(
-            node.get("text") or node.get("content") or node.get("plain_text"),
+            node.get("text")
+            or node.get("content")
+            or node.get("plain_text")
+            or card_property.get("content"),
             text_parts,
         )
     elif tag == "img":
