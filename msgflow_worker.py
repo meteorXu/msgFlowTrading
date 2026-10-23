@@ -56,6 +56,7 @@ from worker_message_pipeline import (
     has_structured_message_payload,
     is_feishu_placeholder,
     message_matches_filter_content,
+    message_created_at_iso,
     message_has_time_head,
     should_discard_empty_clean_message,
     should_skip_empty_raw_message,
@@ -834,9 +835,23 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     f"raw={len(raw_links)} clean={clean_link_count} total={len(ingest_links)}"
                 )
 
+            # Queue OCR independently of the initial message ingest. Placeholder-only
+            # messages must reach OCR, but their fallback text must never enter the DB.
+            channel_uuid = task.get("channelUuid")
+            created_at_iso = message_created_at_iso(ct)
+            failed_ocr_entries, skipped_self_sufficient = build_failed_ocr_retry_entries(
+                msg_id,
+                image_keys,
+                img_ocr_results,
+                clean,
+                created_at_iso,
+                ocr_retry_enabled,
+            )
+            if skipped_self_sufficient:
+                print(f"[{tid}] Chat {chat_id} skipped {skipped_self_sufficient} image(s) (text self-sufficient): msg={_log_msg_id(msg_id)}")
             # DB ingest and webhook are independent; store each Feishu message once.
-            if ingest_queue is not None and task.get("channelUuid") and not skip_ingest_only and not placeholder_only:
-                ingest_payload, created_at_iso, image_entries = build_message_ingest_payload(
+            if ingest_queue is not None and channel_uuid and not skip_ingest_only and not placeholder_only:
+                ingest_payload, _, _ = build_message_ingest_payload(
                     msg_id,
                     clean,
                     ct,
@@ -847,24 +862,16 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                 )
                 ingest_queue.append(ingest_payload)
                 update_message_state(
-                    task.get("channelUuid"),
+                    channel_uuid,
                     msg_id,
                     ingestQueued=True,
                     **({"ocrStatus": "ocr_pending"} if ocr_retry_enabled else {}),
                 )
-                failed_ocr_entries, skipped_self_sufficient = build_failed_ocr_retry_entries(
-                    msg_id,
-                    image_keys,
-                    img_ocr_results,
-                    clean,
-                    created_at_iso,
-                    ocr_retry_enabled,
-                )
-                if skipped_self_sufficient:
-                    print(f"[{tid}] Chat {chat_id} skipped {skipped_self_sufficient} image(s) (text self-sufficient): msg={_log_msg_id(msg_id)}")
-                _enqueue_ocr_retry_entries(task.get("channelUuid"), failed_ocr_entries)
+                _enqueue_ocr_retry_entries(channel_uuid, failed_ocr_entries)
                 if ingest_flush is not None:
                     ingest_flush()
+            elif channel_uuid and not skip_ingest_only and placeholder_only:
+                _enqueue_ocr_retry_entries(channel_uuid, failed_ocr_entries)
 
             # 拆分段落，逐段发卡
             paragraphs = split_paragraphs(clean) if clean else []

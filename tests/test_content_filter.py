@@ -1,6 +1,10 @@
 from content_filter import clean_text, sanitize_html_text
 
 
+def test_clean_text_removes_subscription_and_message_labels():
+    assert clean_text("一手订阅\n消息内容\n真实正文", kws=["一手订阅", "消息内容"]) == "真实正文"
+
+
 def test_clean_text_removes_full_plant_wechat_promo():
     assert clean_text(
         "\u4eca\u65e5\u89c2\u70b9 \u52a0\u5c0f\u690d\u7269\u5fae\u4fe1\uff1aprp7878",

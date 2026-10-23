@@ -70,7 +70,15 @@ def process_ocr_retry_results(batch, retry_results, filters, no_text_marker=None
             filtered_entries.append(entry)
             continue
         msg_id = entry.get("feishuMsgId")
-        payload = successful_messages.setdefault(msg_id, build_ingest_message(msg_id, "", entry.get("createdAt") or now_iso_factory(), images=[]))
+        payload = successful_messages.setdefault(
+            msg_id,
+            build_ingest_message(
+                msg_id,
+                entry.get("content") or "",
+                entry.get("createdAt") or now_iso_factory(),
+                images=[],
+            ),
+        )
         payload["images"].append(image_ingest_entry(image_key, cleaned))
         successful_ocr_texts.setdefault(msg_id, []).append(cleaned)
 

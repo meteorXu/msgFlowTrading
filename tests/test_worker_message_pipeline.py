@@ -118,6 +118,22 @@ class WorkerMessagePipelineTests(unittest.TestCase):
         self.assertEqual(entries, [])
         self.assertEqual(skipped, 1)
 
+    def test_build_failed_ocr_retry_entries_queues_placeholder_image_without_body_text(self):
+        entries, skipped = build_failed_ocr_retry_entries(
+            "om_placeholder",
+            ["img_v3_placeholder"],
+            {"img_v3_placeholder": None},
+            "",
+            "2026-10-22T05:00:00Z",
+            True,
+        )
+
+        self.assertEqual(skipped, 0)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["feishuMsgId"], "om_placeholder")
+        self.assertEqual(entries[0]["imageKey"], "img_v3_placeholder")
+        self.assertEqual(entries[0]["content"], "")
+
     def test_text_self_sufficient_requires_length_and_info_pattern(self):
         self.assertFalse(text_self_sufficient("https://a.co"))
         self.assertFalse(text_self_sufficient("杩欐槸涓€娈佃冻澶熼暱浣嗘病鏈夊叧閿俊鎭殑鏂囨湰"))
