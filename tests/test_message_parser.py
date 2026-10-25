@@ -183,29 +183,42 @@ class MessageParserTests(unittest.TestCase):
         self.assertEqual(text_parts, ["真实正文"])
         self.assertEqual(image_keys, [])
 
-    def test_nested_collapsible_panel_header_is_kept(self):
+    def test_nested_card_header_title_is_discarded(self):
         card = {
             "schema": "2.0",
-            "header": {"title": {"tag": "plain_text", "content": "卡片标题"}},
             "body": {
-                "elements": [
-                    {
-                        "tag": "collapsible_panel",
-                        "header": {
-                            "title": {"tag": "plain_text", "content": "正文中的折叠区标题"},
+                "property": {
+                    "elements": [
+                        {"tag": "markdown", "property": {"content": "正文内容"}},
+                        {
+                            "tag": "collapsible_panel",
+                            "property": {
+                                "header": {
+                                    "title": {
+                                        "id": "_2",
+                                        "tag": "plain_text",
+                                        "property": {"content": "一手订阅微信prp7878"},
+                                    },
+                                },
+                                "elements": [
+                                    {"tag": "markdown", "property": {"content": "面板正文"}},
+                                ],
+                            },
                         },
-                        "elements": [{"tag": "markdown", "content": "折叠区正文"}],
-                    },
-                ],
+                    ],
+                },
             },
         }
-        content = {"json_card": json.dumps(card, ensure_ascii=False)}
+        content = {
+            "json_card": json.dumps(card, ensure_ascii=False),
+            "json_attachment": "{}",
+        }
 
         text_parts, _, _ = extract_text_and_images(
             json.dumps(content, ensure_ascii=False)
         )
 
-        self.assertEqual(text_parts, ["正文中的折叠区标题", "折叠区正文"])
+        self.assertEqual(text_parts, ["正文内容", "面板正文"])
 
     def test_normalize_extracted_url_strips_attachment_suffix(self):
         raw = "https://pushmedia.oss-cn-beijing.aliyuncs.com/zsxq/20260718/sample.pdf,fileName=sample.pdf"
