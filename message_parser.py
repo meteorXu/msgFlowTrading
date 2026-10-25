@@ -174,6 +174,10 @@ def _extract_rich_parts(
     if not isinstance(node, dict):
         return
 
+    # Feishu card headers are metadata. Their title must not become message text.
+    if node.get("tag") == "header":
+        return
+
     tag = node.get("tag")
     if tag in ("text", "markdown", "plain_text"):
         card_property = node.get("property") if isinstance(node.get("property"), dict) else {}
@@ -198,7 +202,9 @@ def _extract_rich_parts(
     elif node.get("image_key") or node.get("img_key") or node.get("origin_key"):
         _append_image_key(node, image_keys, seen_image_keys, image_aliases)
 
-    for value in node.values():
+    for key, value in node.items():
+        if key == "header":
+            continue
         if isinstance(value, (dict, list)):
             _extract_rich_parts(
                 value, text_parts, image_keys, seen_image_keys, link_entries, seen_link_urls, image_aliases

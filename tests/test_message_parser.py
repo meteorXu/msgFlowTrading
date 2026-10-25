@@ -150,6 +150,17 @@ class MessageParserTests(unittest.TestCase):
 
         self.assertEqual(extract_text_and_images(content)[0], ["new content"])
 
+    def test_card_header_title_is_discarded(self):
+        content = {
+            "header": {"title": "频道标题，不应进入消息正文"},
+            "body": {"elements": [{"tag": "text", "text": "真实正文"}]},
+        }
+
+        text_parts, image_keys, _ = extract_text_and_images(content)
+
+        self.assertEqual(text_parts, ["真实正文"])
+        self.assertEqual(image_keys, [])
+
     def test_normalize_extracted_url_strips_attachment_suffix(self):
         raw = "https://pushmedia.oss-cn-beijing.aliyuncs.com/zsxq/20260718/sample.pdf,fileName=sample.pdf"
         self.assertEqual(
