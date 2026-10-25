@@ -57,3 +57,39 @@ Never run `git reset --hard` before backing up server-owned runtime state. Never
 - Use one shell syntax per command. PowerShell commands stay PowerShell; Bash commands run through Bash.
 - Do not put secrets in repository files, commits, or diagnostic output.
 - Back up before database cleanup or bulk re-ingest. Start with a count and a sample query, then execute only an explicit predicate.
+
+## Deployment proof and stale-runtime diagnosis
+
+A successful local commit, `git push`, or green-looking service status is not sufficient proof that production runs that code. Record and compare these identifiers in order:
+
+1. Local commit SHA and the exact changed files.
+2. GitHub `master` SHA from a live remote query, not only the cached `origin/master` ref.
+3. The GitHub Actions run's `head_sha` and result. The workflow checks out and stages that exact SHA.
+4. `/app/msgflowtrading/.deployed_commit`, which must equal the Actions SHA.
+5. Hashes of the changed staged files and their `/app/msgflowtrading` copies.
+6. `systemctl show` `ExecStart`, `WorkingDirectory`, and `MainPID`; then verify `/proc/<MainPID>/cwd` and inspect the complete child process tree, including Python workers, OCR consumers, and `lark-cli`.
+7. Runtime logs and database content for the behavior being changed. Process health does not prove message quality or OCR success.
+
+If these identifiers disagree, stop calling the release deployed. Identify the first point of divergence before retrying. A network failure while querying GitHub means the remote SHA and Actions state are unverified; do not infer success from a local tracking ref.
+
+### Runtime configuration is separate from source deployment
+
+The current Trading workflow ignores changes limited to `sync_config.json`. The deploy script also excludes that file from rsync and backs up/restores the server copy. Therefore a code deployment can succeed while production still has old channel or keyword configuration. Verify the authoritative config-sync path and inspect the resulting file under `/app/msgflowtrading`; do not expect a Trading source deploy to overwrite it.
+
+On 2026-10-25, read-only inspection found both Trading systemd services active under `/app/msgflowtrading`, but the server marker was `841abbcb2afc48e4a37f1a230eb3bac1e5b6de9c`. The local candidate was `1e88d11`, while the cached `origin/master` was `5fe3f6e`; a live GitHub query failed, so the remote and Actions state were not verified. The server also had a root crontab entry running `/root/msgflowtrading/sync_channels_from_web.py` every 17 minutes. Treat this as a legacy competing config writer: inspect its effects and ownership before disabling it, and verify that it cannot overwrite the canonical `/app` configuration.
+
+## Database content repair
+
+Filtering future messages does not repair rows already stored in Web's database. Before removing or re-ingesting records containing a configured keyword:
+
+1. Confirm the database used by the public Web application and identify the exact table/column and channel relation.
+2. Run a read-only count and inspect representative rows, including message IDs and message timestamps.
+3. Back up the affected data or database and record the backup location.
+4. Apply a narrowly scoped predicate, then verify the remaining count is zero and report the number of affected rows.
+5. Re-ingest only after confirming the Trading runtime version, channel config, cursor/watermark behavior, OCR result, and idempotent message-ID handling.
+
+Never claim cleanup based only on a command exit code, an unrelated database connection, or a text search against the wrong schema. Keep deletion, OCR reprocessing, and successful corrected ingest as separate checkpoints.
+
+## Shell quoting discipline
+
+Keep PowerShell, Python, and remote Bash syntax in distinct layers. Do not place Bash command substitutions or `||` directly inside a PowerShell double-quoted command. For Paramiko, construct the Python command as a separate string and pass it as one argument; first test with a harmless read-only command. After a quoting/parser error, confirm whether the command ran at all, inspect state, and only then retry with a simpler quoting strategy. Never interpret a local PowerShell parse error as a server-side result.
