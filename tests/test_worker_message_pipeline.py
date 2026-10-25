@@ -2,6 +2,7 @@ import re
 import unittest
 
 from worker_message_pipeline import (
+    active_url_filter_patterns,
     build_baidu_pan_notify_text,
     build_failed_ocr_retry_entries,
     build_final_message_text,
@@ -18,6 +19,7 @@ from worker_message_pipeline import (
     TEXT_SELF_SUFFICIENT_PATTERNS,
     text_self_sufficient,
 )
+from content_filter import clean_text
 from ocr_image_pipeline import LEGACY_IMAGE_PLACEHOLDER, image_ingest_entry
 
 
@@ -50,6 +52,30 @@ class WorkerMessagePipelineTests(unittest.TestCase):
         self.assertTrue(changed)
         self.assertEqual([link["url"] for link in links], ["https://kept.example/b"])
         self.assertEqual(seen_urls, {"https://kept.example/b"})
+
+    def test_baidu_pan_link_is_preserved_despite_stale_filter_config(self):
+        configured = ["pan.baidu.com", "blocked.example"]
+        patterns = active_url_filter_patterns(configured)
+        compiled = [
+            re.compile(r"https?://" + re.escape(pattern) + r"[^\s]*")
+            for pattern in patterns
+        ]
+        original = "正文 https://pan.baidu.com/s/abc123 https://blocked.example/remove"
+        cleaned = clean_text(original, url_patterns=patterns, url_pattern_res=compiled)
+        links, _, _ = collect_ingest_links(
+            [
+                {"url": "https://pan.baidu.com/s/abc123"},
+                {"url": "https://blocked.example/remove"},
+            ],
+            cleaned,
+            set(),
+            compiled,
+        )
+
+        self.assertEqual(patterns, ["blocked.example"])
+        self.assertIn("https://pan.baidu.com/s/abc123", cleaned)
+        self.assertNotIn("blocked.example", cleaned)
+        self.assertEqual([item["url"] for item in links], ["https://pan.baidu.com/s/abc123"])
 
     def test_build_image_ingest_entries_marks_pending_when_retry_enabled(self):
         self.assertEqual(

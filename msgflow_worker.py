@@ -46,6 +46,7 @@ from webhook_sender import (
     webhook_allowed as _webhook_allowed,
 )
 from worker_message_pipeline import (
+    active_url_filter_patterns,
     build_baidu_pan_notify_text,
     build_failed_ocr_retry_entries,
     build_final_message_text,
@@ -673,7 +674,8 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
 
     # URL 过滤：支持任务级别的 skip_url_filters 例外
     skip_url_filters = task.get("skip_url_filters", False)
-    url_patterns = filters.get("url_patterns", []) if not skip_url_filters else []
+    configured_url_patterns = filters.get("url_patterns", []) if not skip_url_filters else []
+    url_patterns = active_url_filter_patterns(configured_url_patterns)
     url_pattern_res = [
         re.compile(r"https?://" + re.escape(pat) + r"[^\s]*")
         for pat in url_patterns

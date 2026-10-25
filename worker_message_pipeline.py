@@ -56,6 +56,20 @@ def message_matches_filter_content(content, filter_content):
     return content.startswith(filter_content)
 
 
+def active_url_filter_patterns(url_patterns):
+    """Keep Baidu Pan URLs even when stale runtime config lists that domain."""
+    active = []
+    for pattern in url_patterns or []:
+        value = str(pattern).strip().lower()
+        host = re.sub(r"^https?://", "", value)
+        host = host.split("/", 1)[0].split(":", 1)[0]
+        host = host[4:] if host.startswith("www.") else host
+        if host == "pan.baidu.com" or host.endswith(".pan.baidu.com"):
+            continue
+        active.append(pattern)
+    return active
+
+
 def contains_baidu_pan_content(content, raw_links=None):
     """Return true when message text or raw link payload contains pan.baidu.com."""
     if content and BAIDU_PAN_RE.search(str(content)):
