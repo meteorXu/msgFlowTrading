@@ -163,6 +163,7 @@ def _extract_rich_parts(
     link_entries=None,
     seen_link_urls=None,
     image_aliases=None,
+    skip_root_header=False,
 ):
     if isinstance(node, list):
         for item in node:
@@ -174,8 +175,8 @@ def _extract_rich_parts(
     if not isinstance(node, dict):
         return
 
-    # Feishu card headers are metadata. Their title must not become message text.
-    if node.get("tag") == "header":
+    # A card header is metadata; nested component headers can contain real content.
+    if skip_root_header and node.get("tag") == "header":
         return
 
     tag = node.get("tag")
@@ -203,7 +204,7 @@ def _extract_rich_parts(
         _append_image_key(node, image_keys, seen_image_keys, image_aliases)
 
     for key, value in node.items():
-        if key == "header":
+        if skip_root_header and key == "header":
             continue
         if isinstance(value, (dict, list)):
             _extract_rich_parts(
@@ -252,7 +253,14 @@ def extract_text_and_images(body_content):
         seen_image_keys = set()
         seen_link_urls = set()
         _extract_rich_parts(
-            root, text_parts, image_keys, seen_image_keys, links, seen_link_urls, image_aliases
+            root,
+            text_parts,
+            image_keys,
+            seen_image_keys,
+            links,
+            seen_link_urls,
+            image_aliases,
+            skip_root_header=True,
         )
         if has_card_attachments:
             for image_key in attachment_image_keys:

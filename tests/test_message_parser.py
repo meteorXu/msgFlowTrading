@@ -183,6 +183,30 @@ class MessageParserTests(unittest.TestCase):
         self.assertEqual(text_parts, ["真实正文"])
         self.assertEqual(image_keys, [])
 
+    def test_nested_collapsible_panel_header_is_kept(self):
+        card = {
+            "schema": "2.0",
+            "header": {"title": {"tag": "plain_text", "content": "卡片标题"}},
+            "body": {
+                "elements": [
+                    {
+                        "tag": "collapsible_panel",
+                        "header": {
+                            "title": {"tag": "plain_text", "content": "正文中的折叠区标题"},
+                        },
+                        "elements": [{"tag": "markdown", "content": "折叠区正文"}],
+                    },
+                ],
+            },
+        }
+        content = {"json_card": json.dumps(card, ensure_ascii=False)}
+
+        text_parts, _, _ = extract_text_and_images(
+            json.dumps(content, ensure_ascii=False)
+        )
+
+        self.assertEqual(text_parts, ["正文中的折叠区标题", "折叠区正文"])
+
     def test_normalize_extracted_url_strips_attachment_suffix(self):
         raw = "https://pushmedia.oss-cn-beijing.aliyuncs.com/zsxq/20260718/sample.pdf,fileName=sample.pdf"
         self.assertEqual(
