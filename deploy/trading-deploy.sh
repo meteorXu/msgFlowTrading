@@ -20,14 +20,21 @@ fi
 mkdir -p "$BACKUP_ROOT" "$APP_DIR/tmp_state" "$APP_DIR/logs"
 STATE_BACKUP="$BACKUP_ROOT/$STAMP"
 mkdir -p "$STATE_BACKUP"
-for item in .env sync_config.json tmp_state; do
-  [[ -e "$APP_DIR/$item" ]] && cp -a "$APP_DIR/$item" "$STATE_BACKUP/"
-done
 log "stopping services"
 systemctl stop "$SERVICE" "$WEBHOOK_SERVICE" || true
 pkill -TERM -f "$APP_DIR/(msgflow_dynamic_worker|msgflowtrading|msgflow_worker|ocr_queue_consumer)\.py" || true
-sleep 2
+for _ in {1..20}; do
+  pgrep -af "$APP_DIR/(msgflow_dynamic_worker|msgflowtrading|msgflow_worker|ocr_queue_consumer)\.py" >/dev/null || break
+  sleep 1
+done
 pkill -KILL -f "$APP_DIR/(msgflow_dynamic_worker|msgflowtrading|msgflow_worker|ocr_queue_consumer)\.py" || true
+for item in .env sync_config.json tmp_state; do
+  if [[ -e "$APP_DIR/$item" ]]; then
+    cp -a "$APP_DIR/$item" "$STATE_BACKUP/" || {
+      log "warning: could not back up $APP_DIR/$item; continuing with stopped services"
+    }
+  fi
+done
 if [[ -n "$SOURCE_DIR" ]]; then
   log "syncing staged source $SOURCE_DIR"
   rsync -a --exclude=.env --exclude=sync_config.json --exclude=tmp_state/ --exclude=logs/ "$SOURCE_DIR/" "$APP_DIR/"
