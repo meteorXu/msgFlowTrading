@@ -31,6 +31,26 @@ class OcrRetryPipelineTests(unittest.TestCase):
             }
         ])
 
+    def test_successful_ocr_replaces_feishu_placeholder_in_ingest_payload(self):
+        decision = process_ocr_retry_results(
+            [
+                {
+                    "feishuMsgId": "msg-placeholder",
+                    "imageKey": "img-placeholder",
+                    "content": "请升级至最新版本客户端，以查看内容",
+                    "createdAt": "2026-10-26T01:02:03Z",
+                }
+            ],
+            {"img-placeholder": "图片中的实际正文"},
+            {},
+        )
+
+        self.assertEqual(decision["successful_messages"][0]["content"], "")
+        self.assertEqual(
+            decision["successful_messages"][0]["images"],
+            [{"imageKey": "img-placeholder", "ocrText": "图片中的实际正文", "ocrStatus": "success"}],
+        )
+
     def test_process_ocr_retry_results_increments_attempts_for_missing_text(self):
         decision = process_ocr_retry_results(
             [{"feishuMsgId": "msg-1", "imageKey": "img-1", "attempts": 2}],

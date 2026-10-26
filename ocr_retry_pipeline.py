@@ -7,6 +7,7 @@ import re
 from content_filter import clean_text
 from ingest_contract import build_ingest_message
 from ocr_image_pipeline import has_ocr_text, image_ingest_entry
+from worker_message_pipeline import is_feishu_placeholder
 
 # 单张图片的最大 OCR 尝试次数。超过即判定为"这张图 OCR 不出来",
 # 移出重试循环(交给 exhausted_entries,由 consumer 落终态)。
@@ -78,7 +79,7 @@ def process_ocr_retry_results(batch, retry_results, filters, no_text_marker=None
             msg_id,
             build_ingest_message(
                 msg_id,
-                entry.get("content") or "",
+                "" if is_feishu_placeholder(entry.get("content")) else entry.get("content") or "",
                 entry.get("createdAt") or now_iso_factory(),
                 images=[],
             ),
