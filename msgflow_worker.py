@@ -22,6 +22,7 @@ from ingest_client import flush_ingest_queue, ingest_to_msgflowweb
 from lease_lock import chat_file_lock
 from link_fetcher import fetch_link_content as _fetch_link_content
 from message_parser import (
+    extract_card_message_time,
     extract_text_and_images,
     get_message_body_content,
 )
@@ -726,6 +727,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
 
             body_content = get_message_body_content(item)
             msg_type = item.get("msg_type", "")
+            card_time = extract_card_message_time(body_content) if msg_type == "interactive" else None
 
             # Handle <card> format for interactive messages
             if msg_type == "interactive" and isinstance(body_content, str) and '<card>' in body_content:
@@ -840,7 +842,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             # Queue OCR independently of the initial message ingest. Placeholder-only
             # messages must reach OCR, but their fallback text must never enter the DB.
             channel_uuid = task.get("channelUuid")
-            created_at_iso = message_created_at_iso(ct)
+            created_at_iso = message_created_at_iso(ct, card_time=card_time)
             failed_ocr_entries, skipped_self_sufficient = build_failed_ocr_retry_entries(
                 msg_id,
                 image_keys,
@@ -861,6 +863,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     ocr_retry_enabled,
                     img_ocr_results,
                     ingest_links,
+                    card_time=card_time,
                 )
                 ingest_queue.append(ingest_payload)
                 update_message_state(

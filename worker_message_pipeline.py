@@ -171,8 +171,15 @@ def build_image_ingest_entries(image_keys, ocr_retry_enabled, image_ocr_results)
     ]
 
 
-def message_created_at_iso(create_time, now_seconds=None):
-    """Convert a Feishu millisecond create_time into the ingest ISO timestamp."""
+def message_created_at_iso(create_time, now_seconds=None, card_time=None):
+    """Convert a card-local timestamp or Feishu millisecond time into UTC ISO."""
+    if card_time:
+        try:
+            local_time = datetime.datetime.strptime(card_time, "%Y-%m-%d %H:%M:%S")
+            shanghai = datetime.timezone(datetime.timedelta(hours=8))
+            return local_time.replace(tzinfo=shanghai).astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (TypeError, ValueError):
+            pass
     ts_sec = int(create_time) // 1000 if create_time and str(create_time).isdigit() else int(now_seconds or time.time())
     return datetime.datetime.fromtimestamp(ts_sec, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -186,9 +193,12 @@ def build_message_ingest_payload(
     image_ocr_results,
     ingest_links,
     now_seconds=None,
+    card_time=None,
 ):
     """Build the structured /api/ingest message payload for one Feishu message."""
-    created_at_iso = message_created_at_iso(create_time, now_seconds=now_seconds)
+    created_at_iso = message_created_at_iso(
+        create_time, now_seconds=now_seconds, card_time=card_time
+    )
     image_entries = build_image_ingest_entries(image_keys, ocr_retry_enabled, image_ocr_results)
     payload = build_ingest_message(
         message_id,

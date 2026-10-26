@@ -12,6 +12,7 @@ from worker_message_pipeline import (
     contains_vip_publish_group_content,
     collect_ingest_links,
     has_structured_message_payload,
+    message_created_at_iso,
     message_has_time_head,
     message_matches_filter_content,
     should_discard_empty_clean_message,
@@ -106,6 +107,31 @@ class WorkerMessagePipelineTests(unittest.TestCase):
         self.assertEqual(payload["createdAt"], created_at_iso)
         self.assertEqual(payload["images"], image_entries)
         self.assertEqual(payload["links"][0]["url"], "https://example.com")
+
+    def test_card_local_time_overrides_feishu_time_for_database_created_at(self):
+        payload, created_at_iso, _image_entries = build_message_ingest_payload(
+            "msg-card-time",
+            "格兰投研\n指数观点",
+            "1793010000000",
+            [],
+            False,
+            {},
+            [],
+            card_time="2026-10-26 13:37:04",
+        )
+
+        self.assertEqual(created_at_iso, "2026-10-26T05:37:04Z")
+        self.assertEqual(payload["createdAt"], "2026-10-26T05:37:04Z")
+        self.assertEqual(payload["content"], "格兰投研\n指数观点")
+
+    def test_invalid_card_time_falls_back_to_feishu_create_time(self):
+        self.assertEqual(
+            message_created_at_iso(
+                "1719123456789",
+                card_time="2026-02-30 13:37:04",
+            ),
+            "2024-06-23T06:17:36Z",
+        )
 
     def test_build_message_ingest_payload_falls_back_to_now_for_invalid_create_time(self):
         payload, created_at_iso, _image_entries = build_message_ingest_payload(

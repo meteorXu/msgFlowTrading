@@ -1,9 +1,12 @@
 import json
 import unittest
 
+from content_filter import clean_text
 from message_parser import (
     append_link,
     extract_text_and_images,
+    extract_card_message_time,
+    extract_text,
     extract_urls,
     get_message_body_content,
     normalize_extracted_url,
@@ -133,6 +136,80 @@ class MessageParserTests(unittest.TestCase):
             ["\u7fa4\u6d88\u606f\u6807\u9898", "\u8fd9\u662f\u6b63\u6587\u5185\u5bb9"],
         )
         self.assertEqual(image_keys, ["img_v3_shared"])
+
+    def test_interactive_card_converts_br_to_newlines_and_omits_first_time_element(self):
+        card = {
+            "schema": "2.0",
+            "body": {
+                "property": {
+                    "elements": [
+                        {
+                            "id": "sent_time",
+                            "tag": "markdown",
+                            "property": {
+                                "elements": [
+                                    {
+                                        "id": "sent_time_0",
+                                        "tag": "plain_text",
+                                        "property": {"content": "2026-10-26 13:37:04"},
+                                    }
+                                ]
+                            },
+                        },
+                        {
+                            "id": "message_panel",
+                            "tag": "collapsible_panel",
+                            "property": {
+                                "header": {
+                                    "title": {
+                                        "tag": "plain_text",
+                                        "property": {"content": "消息内容"},
+                                    }
+                                },
+                                "elements": [
+                                    {
+                                        "id": "message_text",
+                                        "tag": "markdown",
+                                        "property": {
+                                            "elements": [
+                                                {"tag": "plain_text", "property": {"content": "格兰投研"}},
+                                                {"tag": "br"},
+                                                {"tag": "plain_text", "property": {"content": "指数观点"}},
+                                                {"tag": "br"},
+                                                {"tag": "plain_text", "property": {"content": "关注支撑位"}},
+                                            ]
+                                        },
+                                    }
+                                ],
+                            },
+                        },
+                    ]
+                }
+            },
+        }
+        content = json.dumps({"json_card": json.dumps(card, ensure_ascii=False)}, ensure_ascii=False)
+
+        self.assertEqual(extract_card_message_time(content), "2026-10-26 13:37:04")
+        text_parts, _, _ = extract_text_and_images(content)
+        self.assertEqual("".join(text_parts), "格兰投研\n指数观点\n关注支撑位")
+        self.assertEqual(extract_text(content), "格兰投研\n指数观点\n关注支撑位")
+        self.assertEqual(clean_text("".join(text_parts)), "格兰投研\n指数观点\n关注支撑位")
+
+    def test_invalid_first_card_time_stays_in_message_body(self):
+        content = {
+            "body": {
+                "property": {
+                    "elements": [
+                        {"tag": "markdown", "property": {"content": "Not a timestamp"}},
+                        {"tag": "plain_text", "property": {"content": "Body"}},
+                    ]
+                }
+            }
+        }
+
+        self.assertIsNone(extract_card_message_time(content))
+        text_parts, _, _ = extract_text_and_images(content)
+        self.assertEqual(text_parts, ["Not a timestamp", "Body"])
 
     def test_content_v2_falls_back_to_legacy_content_when_empty(self):
         content = {

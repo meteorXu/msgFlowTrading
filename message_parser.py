@@ -1,3 +1,4 @@
+import datetime
 import json
 import re
 
@@ -8,6 +9,7 @@ _ATTACHMENT_META_SUFFIX_RE = re.compile(
     r"[,，](?:fileName|filename|name|objectName|downloadName|attname)\s*=.*$",
     re.IGNORECASE,
 )
+_CARD_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
 
 
 def extract_urls(text):
@@ -155,6 +157,69 @@ def _append_card_text(value, text_parts):
                 return
 
 
+def _card_body_elements(card):
+    if not isinstance(card, dict):
+        return []
+    body = card.get("body")
+    if not isinstance(body, dict):
+        return []
+    body_property = body.get("property")
+    if isinstance(body_property, dict) and isinstance(body_property.get("elements"), list):
+        return body_property["elements"]
+    elements = body.get("elements")
+    return elements if isinstance(elements, list) else []
+
+
+def _iter_card_text(node):
+    if isinstance(node, list):
+        for item in node:
+            yield from _iter_card_text(item)
+        return
+    if not isinstance(node, dict) or node.get("tag") == "header":
+        return
+
+    tag = node.get("tag")
+    card_property = node.get("property") if isinstance(node.get("property"), dict) else {}
+    value = (
+        node.get("text")
+        or node.get("content")
+        or node.get("plain_text")
+        or card_property.get("content")
+    )
+    if tag in ("text", "markdown", "plain_text") and isinstance(value, str):
+        yield value
+        return
+
+    for key, child in node.items():
+        if key != "header" and isinstance(child, (dict, list)):
+            yield from _iter_card_text(child)
+
+
+def _card_time_element(card):
+    elements = _card_body_elements(card)
+    if not elements:
+        return None, None
+    first = elements[0]
+    value = "".join(_iter_card_text(first)).strip()
+    if not _CARD_TIME_RE.fullmatch(value):
+        return None, None
+    try:
+        datetime.datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None, None
+    return value, first
+
+
+def extract_card_message_time(body_content):
+    """Return a valid timestamp from the first body element of a Feishu card."""
+    obj = _decode_json_value(body_content)
+    if not isinstance(obj, dict):
+        return None
+    card = _decode_json_value(obj.get("json_card")) if obj.get("json_card") is not None else obj
+    value, _ = _card_time_element(card)
+    return value
+
+
 def _extract_rich_parts(
     node,
     text_parts,
@@ -163,15 +228,19 @@ def _extract_rich_parts(
     link_entries=None,
     seen_link_urls=None,
     image_aliases=None,
+    skip_node=None,
 ):
     if isinstance(node, list):
         for item in node:
             _extract_rich_parts(
-                item, text_parts, image_keys, seen_image_keys, link_entries, seen_link_urls, image_aliases
+                item, text_parts, image_keys, seen_image_keys, link_entries, seen_link_urls,
+                image_aliases, skip_node
             )
         return
 
     if not isinstance(node, dict):
+        return
+    if node is skip_node:
         return
 
     # Header titles are card metadata, regardless of their nesting depth.
@@ -179,6 +248,9 @@ def _extract_rich_parts(
         return
 
     tag = node.get("tag")
+    if tag == "br":
+        text_parts.append("\n")
+        return
     if tag in ("text", "markdown", "plain_text"):
         card_property = node.get("property") if isinstance(node.get("property"), dict) else {}
         _append_card_text(
@@ -207,7 +279,8 @@ def _extract_rich_parts(
             continue
         if isinstance(value, (dict, list)):
             _extract_rich_parts(
-                value, text_parts, image_keys, seen_image_keys, link_entries, seen_link_urls, image_aliases
+                value, text_parts, image_keys, seen_image_keys, link_entries, seen_link_urls,
+                image_aliases, skip_node
             )
 
 
@@ -251,6 +324,7 @@ def extract_text_and_images(body_content):
         links = []
         seen_image_keys = set()
         seen_link_urls = set()
+        _, skip_node = _card_time_element(root)
         _extract_rich_parts(
             root,
             text_parts,
@@ -259,6 +333,7 @@ def extract_text_and_images(body_content):
             links,
             seen_link_urls,
             image_aliases,
+            skip_node,
         )
         if has_card_attachments:
             for image_key in attachment_image_keys:
@@ -282,4 +357,12 @@ def extract_text_and_images(body_content):
 
 def extract_text(body_content):
     parts, _, _ = extract_text_and_images(body_content)
-    return "\n".join(parts)
+    output = []
+    for part in parts:
+        if part == "\n":
+            output.append(part)
+        else:
+            if output and output[-1] != "\n":
+                output.append("\n")
+            output.append(part)
+    return "".join(output)
