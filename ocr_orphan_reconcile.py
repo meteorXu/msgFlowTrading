@@ -5,6 +5,9 @@ import time
 import requests
 
 
+OCR_ORPHAN_FETCH_LIMIT = 20000
+
+
 def reconcile_ocr_orphans(config_file, base_url_resolver):
     """日切对账:修复 DB=pending+空 但不在任何本地 outbox 的 OCR 孤儿图。"""
     from msgflow_worker import _enqueue_ocr_retry_entries
@@ -23,6 +26,7 @@ def reconcile_ocr_orphans(config_file, base_url_resolver):
         resp = requests.get(
             f"{base_url}/api/internal/ocr-orphans",
             headers={"Authorization": f"Bearer {token}"},
+            params={"limit": OCR_ORPHAN_FETCH_LIMIT},
             timeout=(8, 30),
         )
         if resp.status_code != 200:
