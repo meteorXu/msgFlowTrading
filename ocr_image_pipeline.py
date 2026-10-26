@@ -30,6 +30,10 @@ COMPRESS_THRESHOLD_KB = 500
 JPEG_QUALITY_TEXT = 80
 JPEG_QUALITY_OTHER = 65
 DOWNLOAD_WORKERS = 6
+TERMINAL_DOWNLOAD_FAILURES = frozenset({
+    "resource_deleted",
+    "resource_permission_failed",
+})
 LONG_IMAGE_SPLIT_ASPECT = float(os.environ.get("OCR_LONG_SPLIT_ASPECT", "6"))
 LONG_IMAGE_SPLIT_MIN_LONG = int(os.environ.get("OCR_LONG_SPLIT_MIN_LONG", "3000"))
 LONG_IMAGE_PRESERVE_ASPECT = float(os.environ.get("OCR_LONG_PRESERVE_ASPECT", "4"))
@@ -233,9 +237,13 @@ def _download_image_single(base_dir, args):
         except Exception:
             reason = (out or err)[:200]
         combined_error = out + " " + err
-        if "14005" in combined_error or "Resource Has Been Deleted" in combined_error:
+        error_lower = combined_error.lower()
+        if "14005" in combined_error or "resource has been deleted" in error_lower:
             reason = "resource_deleted"
-        elif "401" in combined_error or "Unauthorized" in combined_error:
+        elif any(token in error_lower for token in (
+            "401", "403", "unauthorized", "forbidden", "permission",
+            "access denied", "not authorized", "99991663", "99991664",
+        )):
             reason = "resource_permission_failed"
         print(f"[OCR][download][FAILED] File not created or empty: {img_path}")
         print(f"[OCR][download][FAILED] image_key={image_key} reason={reason}")
@@ -270,7 +278,7 @@ def _download_image_single(base_dir, args):
         return (image_key, None, f"read_failed:{type(e).__name__}:{e}")
 
 
-def download_images_batch(base_dir, items, contexts=None):
+def download_images_batch(base_dir, items, contexts=None, errors_out=None):
     if not items:
         return {}
     results = {}
@@ -286,6 +294,8 @@ def download_images_batch(base_dir, items, contexts=None):
                 if b64:
                     results[image_key] = b64
                 else:
+                    if errors_out is not None:
+                        errors_out[image_key] = str(reason or "download_failed")
                     ctx = contexts.get(image_key) or {}
                     if ctx:
                         ocr_event({
@@ -303,4 +313,15 @@ def download_images_batch(base_dir, items, contexts=None):
             except Exception as e:
                 ik = futures[future]
                 print(f"[OCR][download] thread exception {ik}: {e}")
+    return results
+
+
+def build_ocr_failure_results(image_keys, download_errors, retry_later_marker):
+    """Keep batch OCR failures retryable while preserving terminal download errors."""
+    results = {key: retry_later_marker for key in image_keys if key}
+    results.update({
+        key: reason
+        for key, reason in (download_errors or {}).items()
+        if reason in TERMINAL_DOWNLOAD_FAILURES
+    })
     return results

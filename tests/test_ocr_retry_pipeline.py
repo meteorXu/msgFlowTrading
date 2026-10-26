@@ -117,6 +117,35 @@ class OcrRetryPipelineTests(unittest.TestCase):
         self.assertEqual(len(decision["still_pending"]), 1)
         self.assertEqual(decision["still_pending"][0]["attempts"], 3)
 
+    def test_deleted_resource_is_terminal_and_not_retried(self):
+        entry = {"feishuMsgId": "msg-deleted", "imageKey": "img-deleted", "attempts": 5}
+        decision = process_ocr_retry_results(
+            [entry],
+            {"img-deleted": "resource_deleted"},
+            {},
+        )
+
+        self.assertEqual(decision["still_pending"], [])
+        self.assertEqual(decision["exhausted_entries"], [])
+        self.assertEqual(
+            decision["resource_deleted_entries"],
+            [{**entry, "terminalReason": "resource_deleted"}],
+        )
+
+    def test_permission_failure_is_terminal_and_not_retried(self):
+        entry = {"feishuMsgId": "msg-denied", "imageKey": "img-denied"}
+        decision = process_ocr_retry_results(
+            [entry],
+            {"img-denied": "resource_permission_failed"},
+            {},
+        )
+
+        self.assertEqual(decision["still_pending"], [])
+        self.assertEqual(
+            decision["resource_permission_failed_entries"],
+            [{**entry, "terminalReason": "resource_permission_failed"}],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

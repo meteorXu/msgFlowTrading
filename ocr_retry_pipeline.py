@@ -42,6 +42,7 @@ def process_ocr_retry_results(batch, retry_results, filters, no_text_marker=None
     no_text_entries = []
     filtered_entries = []
     resource_deleted_entries = []
+    resource_permission_failed_entries = []
     retry_later_markers = set(retry_later_markers or [])
     max_attempts = int(max_attempts if max_attempts is not None else OCR_MAX_ATTEMPTS)
 
@@ -52,7 +53,10 @@ def process_ocr_retry_results(batch, retry_results, filters, no_text_marker=None
             no_text_entries.append(entry)
             continue
         if raw == "resource_deleted":
-            resource_deleted_entries.append(entry)
+            resource_deleted_entries.append({**entry, "terminalReason": raw})
+            continue
+        if raw == "resource_permission_failed":
+            resource_permission_failed_entries.append({**entry, "terminalReason": raw})
             continue
         if raw in retry_later_markers:
             still_pending.append(dict(entry))
@@ -90,4 +94,5 @@ def process_ocr_retry_results(batch, retry_results, filters, no_text_marker=None
         "no_text_entries": no_text_entries,
         "filtered_entries": filtered_entries,
         "resource_deleted_entries": resource_deleted_entries,
+        "resource_permission_failed_entries": resource_permission_failed_entries,
     }

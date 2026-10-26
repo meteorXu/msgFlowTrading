@@ -1,6 +1,10 @@
 from content_filter import clean_text, sanitize_html_text
 
 
+def test_clean_text_always_removes_subscription_and_card_title_noise():
+    assert clean_text("\u4e00\u624b\u8ba2\u9605\n\u6d88\u606f\u5185\u5bb9\nreal body") == "real body"
+
+
 def test_clean_text_removes_subscription_and_message_labels():
     assert clean_text("一手订阅\n消息内容\n真实正文", kws=["一手订阅", "消息内容"]) == "真实正文"
 

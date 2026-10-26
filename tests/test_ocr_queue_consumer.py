@@ -109,6 +109,47 @@ class OcrQueueConsumerTests(unittest.TestCase):
         self.assertEqual(messages[1]["feishuMsgId"], "m2")
         self.assertEqual(messages[1]["images"][0]["ocrStatus"], "failed")
 
+    def test_build_failed_status_ingest_messages_never_persists_feishu_placeholder(self):
+        messages = _build_failed_status_ingest_messages([
+            {
+                "feishuMsgId": "placeholder-msg",
+                "imageKey": "img-1",
+                "content": "\u8bf7\u5347\u7ea7\u81f3\u6700\u65b0\u7248\u672c\u5ba2\u6237\u7aef\uff0c\u4ee5\u67e5\u770b\u5185\u5bb9",
+            },
+        ])
+
+        self.assertEqual(messages, [])
+
+    @patch("ocr_queue_consumer.report_admin_reprocess_entries")
+    @patch("ocr_queue_consumer.ingest_to_msgflowweb", return_value=True)
+    @patch("ocr_queue_consumer.update_message_state")
+    def test_terminal_resource_failure_updates_state_and_database_status(
+        self, mock_update_state, mock_ingest, _mock_report
+    ):
+        entry = {
+            "feishuMsgId": "msg-deleted",
+            "imageKey": "img-deleted",
+            "content": "card text",
+            "createdAt": "2026-10-26T05:37:04Z",
+            "terminalReason": "resource_deleted",
+        }
+
+        ocr_queue_consumer._record_terminal_download_failures(
+            "channel-1", [entry], {}, "demo"
+        )
+
+        mock_update_state.assert_called_once_with(
+            "channel-1",
+            "msg-deleted",
+            ocrStatus="ocr_resource_deleted",
+            ocrTerminalReason="resource_deleted",
+            ocrAttempts=None,
+        )
+        payload = mock_ingest.call_args.args[2]
+        self.assertEqual(payload[0]["feishuMsgId"], "msg-deleted")
+        self.assertEqual(payload[0]["content"], "card text")
+        self.assertEqual(payload[0]["images"][0]["ocrStatus"], "failed")
+
     @patch("ocr_queue_consumer.save_ocr_retry_outbox_preserving_new")
     @patch("ocr_queue_consumer.save_ocr_failed_outbox")
     @patch("ocr_queue_consumer.load_ocr_failed_outbox", return_value=[])

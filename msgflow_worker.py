@@ -28,6 +28,7 @@ from message_parser import (
 )
 from notifier import send_notify as _send_notify
 from ocr_image_pipeline import (
+    build_ocr_failure_results,
     download_images_batch,
     has_ocr_text,
 )
@@ -80,6 +81,7 @@ from worker_cursor import (
     write_valid_cursor_file,
 )
 from worker_ocr_backfill import (
+    build_failed_status_ingest_messages,
     coerce_ingest_images,
     format_ocr_backfill_time,
     log_msg_id,
@@ -226,17 +228,37 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
     }
 
     print(f"[OCR][retry] processing {len(download_items)} image(s), backlog={len(queue)}")
-    key_to_b64 = download_images_batch(BASE_DIR, download_items)
+    download_errors = {}
+    key_to_b64 = download_images_batch(
+        BASE_DIR, download_items, contexts=ctx_by_key, errors_out=download_errors
+    )
+    import ocr_engine as _ocr_eng
+    _NO_TEXT = getattr(_ocr_eng, "NO_TEXT", None)
+    _RETRY_LATER = getattr(_ocr_eng, "_OCR_RETRY_LATER", None)
     try:
         retry_results = ocr_images_batch(key_to_b64, filters, task_tid=task_tid, ctx_by_key=ctx_by_key)
+        retry_results.update({
+            key: reason for key, reason in download_errors.items()
+            if reason in {"resource_deleted", "resource_permission_failed"}
+        })
     except Exception as e:
         print(f"[OCR][retry] batch failed: {e}")
-        _save_ocr_retry_outbox_preserving_new(channel_uuid, queue, queue)
-        return
+        terminal_downloads = {
+            key: reason for key, reason in download_errors.items()
+            if reason in {"resource_deleted", "resource_permission_failed"}
+        }
+        if not terminal_downloads:
+            _save_ocr_retry_outbox_preserving_new(channel_uuid, queue, queue)
+            return
+        retry_results = build_ocr_failure_results(ctx_by_key, download_errors, _RETRY_LATER)
 
     # ?? OCR ?????????????? task ??????
     # 把整个 queue 原样回写，attempts 不增，让其他 task 优先抢锁。
-    if retry_results and not any(has_ocr_text(text) for text in retry_results.values()):
+    terminal_download_results = {"resource_deleted", "resource_permission_failed"}
+    if retry_results and not any(
+        has_ocr_text(text) or text in terminal_download_results
+        for text in retry_results.values()
+    ):
         print(
             f"[OCR][retry] batch all failed "
             f"({len(retry_results)}/{len(download_items)} attempted), "
@@ -244,10 +266,6 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
         )
         _save_ocr_retry_outbox_preserving_new(channel_uuid, queue, rest + batch)
         return
-
-    import ocr_engine as _ocr_eng
-    _NO_TEXT = getattr(_ocr_eng, "NO_TEXT", None)
-    _RETRY_LATER = getattr(_ocr_eng, "_OCR_RETRY_LATER", None)
 
     pan_notify_only_entries = []
     retry_batch = []
@@ -289,6 +307,26 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
         no_text_marker=_NO_TEXT,
         retry_later_markers=[_RETRY_LATER] if _RETRY_LATER else None,
     )
+    terminal_entries = (
+        retry_decision.get("resource_deleted_entries", [])
+        + retry_decision.get("resource_permission_failed_entries", [])
+    )
+    for entry in terminal_entries:
+        reason = entry.get("terminalReason") or "download_failed"
+        update_message_state(
+            channel_uuid,
+            entry.get("feishuMsgId"),
+            ocrStatus=f"ocr_{reason}",
+            ocrTerminalReason=reason,
+            ocrAttempts=entry.get("attempts"),
+        )
+        print(
+            f"[OCR][retry][terminal] reason={reason} "
+            f"msg={_log_msg_id(entry.get('feishuMsgId'))} image_key={entry.get('imageKey')}"
+        )
+    terminal_messages = build_failed_status_ingest_messages(terminal_entries)
+    if terminal_messages and not ingest_to_msgflowweb(_HTTP, channel_uuid, terminal_messages, cfg):
+        print(f"[OCR][retry][terminal] status sync failed channel={channel_uuid}")
     for entry in retry_decision["no_text_entries"]:
         update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
         print(f"[OCR][retry] DROP no_text channel={group_name} channel_uuid={channel_uuid} "
@@ -444,13 +482,27 @@ def _process_ocr_failed_outbox(channel_uuid, cfg, filters, task_tid, webhooks=No
     }
 
     print(f"[OCR][failed] processing {len(download_items)} image(s), backlog={len(queue)}")
-    key_to_b64 = download_images_batch(BASE_DIR, download_items, contexts=ctx_by_key)
+    download_errors = {}
+    key_to_b64 = download_images_batch(
+        BASE_DIR, download_items, contexts=ctx_by_key, errors_out=download_errors
+    )
+    _RETRY_LATER = getattr(_ocr_eng, "_OCR_RETRY_LATER", None)
     try:
         retry_results = _ocr_minimax_only_images_batch(key_to_b64, task_tid=task_tid, ctx_by_key=ctx_by_key)
+        retry_results.update({
+            key: reason for key, reason in download_errors.items()
+            if reason in {"resource_deleted", "resource_permission_failed"}
+        })
     except Exception as e:
         print(f"[OCR][failed] batch failed: {e}")
-        _save_ocr_failed_outbox_preserving_new(channel_uuid, queue, queue)
-        return
+        terminal_downloads = {
+            key: reason for key, reason in download_errors.items()
+            if reason in {"resource_deleted", "resource_permission_failed"}
+        }
+        if not terminal_downloads:
+            _save_ocr_failed_outbox_preserving_new(channel_uuid, queue, queue)
+            return
+        retry_results = build_ocr_failure_results(ctx_by_key, download_errors, _RETRY_LATER)
 
     no_text_marker = getattr(_ocr_eng, "NO_TEXT", None)
     retry_decision = process_ocr_retry_results(
@@ -458,7 +510,28 @@ def _process_ocr_failed_outbox(channel_uuid, cfg, filters, task_tid, webhooks=No
         retry_results,
         filters,
         no_text_marker=no_text_marker,
+        retry_later_markers=[_RETRY_LATER] if _RETRY_LATER else None,
     )
+    terminal_entries = (
+        retry_decision.get("resource_deleted_entries", [])
+        + retry_decision.get("resource_permission_failed_entries", [])
+    )
+    for entry in terminal_entries:
+        reason = entry.get("terminalReason") or "download_failed"
+        update_message_state(
+            channel_uuid,
+            entry.get("feishuMsgId"),
+            ocrStatus=f"ocr_{reason}",
+            ocrTerminalReason=reason,
+            ocrAttempts=entry.get("attempts"),
+        )
+        print(
+            f"[OCR][failed][terminal] reason={reason} "
+            f"msg={_log_msg_id(entry.get('feishuMsgId'))} image_key={entry.get('imageKey')}"
+        )
+    terminal_messages = build_failed_status_ingest_messages(terminal_entries)
+    if terminal_messages and not ingest_to_msgflowweb(_HTTP, channel_uuid, terminal_messages, cfg):
+        print(f"[OCR][failed][terminal] status sync failed channel={channel_uuid}")
 
     for entry in retry_decision["no_text_entries"]:
         update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty", ocrFinalDiscarded=True)

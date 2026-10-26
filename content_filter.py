@@ -15,6 +15,10 @@ SHORT_LINK_RE = re.compile(
     r"https?://(?:curl\.so|t\.co|bit\.ly|tinyurl\.com|goo\.gl)/[^\s]*"
 )
 PHONE_RE = re.compile(r"\b1[3-9]\d{9}\b")
+DEFAULT_NOISE_KEYWORDS = (
+    "\u4e00\u624b\u8ba2\u9605",
+    "\u6d88\u606f\u5185\u5bb9",
+)
 PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n+")
 QUOTE_SEPARATOR_RE = re.compile(r"(\n|\r\n|\r)\s*-{3,}\s*(\n|\r\n|\r)")
 PROMO_PLANT_ACCOUNT_RE = re.compile(
@@ -149,18 +153,18 @@ def clean_text(content, kws=None, url_patterns=None, url_pattern_res=None):
     content = PROMO_PLANT_RE.sub("", content)
     content = PROMO_WX_RE.sub("", content)
 
-    if kws:
-        for k in sorted((k for k in kws if isinstance(k, str)), key=len, reverse=True):
-            if k.startswith("regex:"):
-                try:
-                    content = re.sub(k[len("regex:"):], "", content)
-                except re.error:
-                    pass
-            elif _is_regex(k):
-                content = re.sub(k, "", content)
-            else:
-                for variant in _keyword_variants(k):
-                    content = content.replace(variant, "")
+    all_keywords = list(DEFAULT_NOISE_KEYWORDS) + list(kws or [])
+    for k in sorted((k for k in all_keywords if isinstance(k, str)), key=len, reverse=True):
+        if k.startswith("regex:"):
+            try:
+                content = re.sub(k[len("regex:"):], "", content)
+            except re.error:
+                pass
+        elif _is_regex(k):
+            content = re.sub(k, "", content)
+        else:
+            for variant in _keyword_variants(k):
+                content = content.replace(variant, "")
 
     if url_pattern_res:
         for url_re in url_pattern_res:

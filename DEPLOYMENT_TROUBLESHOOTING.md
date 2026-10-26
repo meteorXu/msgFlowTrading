@@ -93,3 +93,23 @@ Never claim cleanup based only on a command exit code, an unrelated database con
 ## Shell quoting discipline
 
 Keep PowerShell, Python, and remote Bash syntax in distinct layers. Do not place Bash command substitutions or `||` directly inside a PowerShell double-quoted command. For Paramiko, construct the Python command as a separate string and pass it as one argument; first test with a harmless read-only command. After a quoting/parser error, confirm whether the command ran at all, inspect state, and only then retry with a simpler quoting strategy. Never interpret a local PowerShell parse error as a server-side result.
+
+## Card formatting and message timestamps
+
+- Validate interactive cards with the raw messages API and `card_msg_content_type=raw_card_content`. The `lark-cli im +chat-messages-list` shortcut can return rendered `<card>` text, which does not preserve the raw `json_card` tree needed to verify `br` nodes and the first `sent_time` element.
+- The production parser must turn card `br` nodes into newline characters, exclude a valid first-element `YYYY-MM-DD HH:MM:SS` card timestamp from body text, and use that timestamp for `Message.createdAt` after converting Asia/Shanghai time to UTC.
+- An idempotent `feishuMsgId` ingest is not a repair operation. The Web ingest endpoint skips an existing message's content and createdAt; it can update image OCR rows, but it will not rewrite old flattened card text. For historical formatting repair, first read the exact raw message by ID, preview parser output, back up the exact DB rows, then use a transaction constrained by channel ID, message ID, and the expected old content. Read back every row after commit.
+- Do not infer parser failure from old database rows after deployment. Compare raw API output, deployed parser SHA, and the stored row. A row created before the parser fix remains unchanged until an explicit repair path updates it.
+
+## OCR terminal download failures
+
+- `lark-cli im +messages-resources-download --message-id ... --file-key ... --type image --output ...` is the supported command shape. Check its help and probe one known image before changing flags.
+- Classify Feishu `14005 Resource Has Been Deleted` as terminal `resource_deleted`; classify authorization failures as terminal `resource_permission_failed`; keep network/timeouts retryable. Do not put permanent resource errors back into the normal retry loop.
+- Keep the message ID and image key in terminal logs/state. Sync a failed image status to Web when the message already exists, but never replace Feishu's placeholder body with placeholder text. A real body, including an empty body with a structured image payload, must remain representable.
+- Separate download evidence from OCR evidence: a successful resource download does not prove OCR provider success or DB update. Verify the OCR event, cleaned text, ingest response, and resulting `MessageImage` plus `Message.content` rows.
+
+## Channel configuration versus global filters
+
+- `/api/admin/channels/sync` provides channel task definitions. Trading refreshes those tasks from Web; this endpoint does not carry `global_filters`.
+- `sync_config.json` is server-owned during source deployment and is excluded from normal rsync, so source deployment alone cannot add a keyword to production filters. Check the active server file after config-only pushes and verify the actual filter list, not only channel count or task refresh logs.
+- Channel changes and global filter changes therefore have different evidence paths: verify Web notification/webhook and task refresh for channels; verify the runtime `global_filters.keywords` for content filtering.

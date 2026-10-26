@@ -10,12 +10,11 @@ from pathlib import Path
 
 import requests
 
-from ingest_contract import build_ingest_message
 from ingest_client import ingest_to_msgflowweb
 from lease_lock import chat_file_lock
 from notifier import send_notify as _send_notify_impl
 from ocr_admin_reprocess import report_admin_reprocess_entries
-from ocr_image_pipeline import download_images_batch, has_ocr_text
+from ocr_image_pipeline import build_ocr_failure_results, download_images_batch, has_ocr_text
 from ocr_retry_pipeline import process_ocr_retry_results
 from state_store import (
     STATE_DIR,
@@ -31,9 +30,9 @@ from webhook_sender import send_card_with_context as _send_card, webhook_allowed
 from worker_message_pipeline import (
     build_baidu_pan_notify_text,
     contains_baidu_pan_content,
-    is_feishu_placeholder,
 )
 from worker_ocr_backfill import (
+    build_failed_status_ingest_messages,
     coerce_ingest_images,
     format_ocr_backfill_time,
     log_msg_id,
@@ -247,28 +246,39 @@ def _send_notify(text, notify_ids=None):
 
 
 def _build_failed_status_ingest_messages(entries):
-    messages_by_id = {}
-    for entry in entries or []:
-        msg_id = str(entry.get("feishuMsgId") or "").strip()
-        image_key = str(entry.get("imageKey") or "").strip()
-        content = str(entry.get("content") or "").strip()
-        if not msg_id or not image_key or not content or is_feishu_placeholder(content):
-            continue
-        payload = messages_by_id.setdefault(
+    return build_failed_status_ingest_messages(entries)
+
+
+def _record_terminal_download_failures(channel_uuid, entries, cfg, group_name):
+    if not entries:
+        return
+    for entry in entries:
+        reason = entry.get("terminalReason") or "download_failed"
+        msg_id = entry.get("feishuMsgId")
+        update_message_state(
+            channel_uuid,
             msg_id,
-            build_ingest_message(
-                msg_id,
-                entry.get("content") or "",
-                entry.get("createdAt") or "",
-                images=[],
-            ),
+            ocrStatus=f"ocr_{reason}",
+            ocrTerminalReason=reason,
+            ocrAttempts=entry.get("attempts"),
         )
-        payload.setdefault("images", []).append({
-            "imageKey": image_key,
-            "ocrText": "",
-            "ocrStatus": "failed",
-        })
-    return list(messages_by_id.values())
+        print(
+            f"[OCR][terminal] channel={group_name} reason={reason} "
+            f"msg={log_msg_id(msg_id)} image_key={entry.get('imageKey')}"
+        )
+    messages = _build_failed_status_ingest_messages(entries)
+    if messages and not ingest_to_msgflowweb(_HTTP, channel_uuid, messages, cfg):
+        print(
+            f"[OCR][terminal] failed to sync failed image status "
+            f"channel={channel_uuid} messages={len(messages)}"
+        )
+    for reason in {entry.get("terminalReason") for entry in entries if entry.get("terminalReason")}:
+        report_admin_reprocess_entries(
+            [entry for entry in entries if entry.get("terminalReason") == reason],
+            "failed",
+            reason,
+            config_file=CONFIG_FILE,
+        )
 
 
 def _push_webhook_backfill(channel_uuid, group_name, webhooks, successful_ocr_texts, ingest_messages, task_tid):
@@ -349,6 +359,11 @@ def _handle_channel_batch(channel_uuid, queue, batch, retry_results, cfg, filter
         no_text_marker=no_text_marker,
         retry_later_markers=[retry_later_marker] if retry_later_marker else None,
     )
+    terminal_entries = (
+        retry_decision.get("resource_deleted_entries", [])
+        + retry_decision.get("resource_permission_failed_entries", [])
+    )
+    _record_terminal_download_failures(channel_uuid, terminal_entries, cfg, group_name)
 
     for entry in retry_decision["no_text_entries"]:
         update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
@@ -459,6 +474,11 @@ def _handle_failed_channel_batch(channel_uuid, queue, batch, retry_results, cfg,
         no_text_marker=no_text_marker,
         retry_later_markers=[retry_later_marker] if retry_later_marker else None,
     )
+    terminal_entries = (
+        retry_decision.get("resource_deleted_entries", [])
+        + retry_decision.get("resource_permission_failed_entries", [])
+    )
+    _record_terminal_download_failures(channel_uuid, terminal_entries, cfg, group_name)
 
     for entry in retry_decision["no_text_entries"]:
         update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty", ocrFinalDiscarded=True)
@@ -562,6 +582,7 @@ def _handle_failed_channel_batch(channel_uuid, queue, batch, retry_results, cfg,
 
 def drain_ocr_queue_once(task_tid=None):
     global _CHANNEL_WINDOW_CURSOR
+    import ocr_engine as _ocr_eng
     cfg = _load_config()
     filters = cfg.get("global_filters", {})
     notify_ids = _normalize_notify_ids(cfg.get("notify_user_id"))
@@ -607,18 +628,35 @@ def drain_ocr_queue_once(task_tid=None):
     if not download_items:
         return 0
 
-    key_to_b64 = download_images_batch(BASE_DIR, download_items, contexts=ctx_by_key)
-    retry_results = _ocr_images_batch(key_to_b64, task_tid=task_tid, ctx_by_key=ctx_by_key)
+    download_errors = {}
+    key_to_b64 = download_images_batch(
+        BASE_DIR, download_items, contexts=ctx_by_key, errors_out=download_errors
+    )
+    try:
+        retry_results = _ocr_images_batch(key_to_b64, task_tid=task_tid, ctx_by_key=ctx_by_key)
+        retry_results.update({
+            key: reason for key, reason in download_errors.items()
+            if reason in {"resource_deleted", "resource_permission_failed"}
+        })
+    except Exception as exc:
+        print(f"[OCR][consumer] batch failed: {exc}")
+        retry_results = build_ocr_failure_results(
+            ctx_by_key,
+            download_errors,
+            getattr(_ocr_eng, "_OCR_RETRY_LATER", None),
+        )
 
     processed = 0
     for channel_uuid, batch in selected_by_channel.items():
         queue = queues_by_channel.get(channel_uuid) or []
         runtime = runtime_map.get(channel_uuid) or {}
+        channel_keys = {entry.get("imageKey") for entry in batch if entry.get("imageKey")}
+        channel_results = {key: retry_results[key] for key in channel_keys if key in retry_results}
         processed += _handle_channel_batch(
             channel_uuid,
             queue,
             batch,
-            retry_results,
+            channel_results,
             cfg,
             filters,
             runtime,
@@ -680,18 +718,35 @@ def drain_failed_ocr_queue_once(task_tid=None):
     if not download_items:
         return 0
 
-    key_to_b64 = download_images_batch(BASE_DIR, download_items, contexts=ctx_by_key)
-    retry_results = _minimax_only_images_batch(key_to_b64, task_tid=task_tid, ctx_by_key=ctx_by_key)
+    download_errors = {}
+    key_to_b64 = download_images_batch(
+        BASE_DIR, download_items, contexts=ctx_by_key, errors_out=download_errors
+    )
+    try:
+        retry_results = _minimax_only_images_batch(key_to_b64, task_tid=task_tid, ctx_by_key=ctx_by_key)
+        retry_results.update({
+            key: reason for key, reason in download_errors.items()
+            if reason in {"resource_deleted", "resource_permission_failed"}
+        })
+    except Exception as exc:
+        print(f"[OCR][failed] batch failed: {exc}")
+        retry_results = build_ocr_failure_results(
+            ctx_by_key,
+            download_errors,
+            getattr(_ocr_eng, "_OCR_RETRY_LATER", None),
+        )
 
     processed = 0
     for channel_uuid, batch in selected_by_channel.items():
         queue = queues_by_channel.get(channel_uuid) or []
         runtime = runtime_map.get(channel_uuid) or {}
+        channel_keys = {entry.get("imageKey") for entry in batch if entry.get("imageKey")}
+        channel_results = {key: retry_results[key] for key in channel_keys if key in retry_results}
         processed += _handle_failed_channel_batch(
             channel_uuid,
             queue,
             batch,
-            retry_results,
+            channel_results,
             cfg,
             filters,
             runtime,
