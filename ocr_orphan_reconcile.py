@@ -45,6 +45,10 @@ def reconcile_ocr_orphans(config_file, base_url_resolver):
         t.get("group_name"): t.get("channelUuid")
         for t in cfg.get("tasks", []) if t.get("group_name") and t.get("channelUuid")
     }
+    id2uuid = {
+        t.get("channelUuid"): t.get("channelUuid")
+        for t in cfg.get("tasks", []) if t.get("channelUuid")
+    }
     cutoff_date = time.strftime("%Y-%m-%d", time.gmtime(time.time() - recover_days * 86400))
 
     by_uuid = {}
@@ -57,13 +61,14 @@ def reconcile_ocr_orphans(config_file, base_url_resolver):
         message_id = orphan.get("feishuMsgId")
         channel_name = orphan.get("channelName")
         created = str(orphan.get("createdAt") or "")
+        channel_id = str(orphan.get("channelId") or "")
         if not image_key or not message_id:
             continue
         created_date = created[:10]
         if not created_date or created_date < cutoff_date:
             expired_keys.append(image_key)
             continue
-        channel_uuid = name2uuid.get(channel_name)
+        channel_uuid = id2uuid.get(channel_id) or name2uuid.get(channel_name)
         if not channel_uuid:
             no_uuid += 1
             continue
