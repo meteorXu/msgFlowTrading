@@ -57,7 +57,7 @@
     {
       "group_name": "机构信息",
       "channelUuid": "cmpzmafkk000055lqad6h2i7n",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_63582288d3f981cc3adeb110214d3aea",
@@ -73,7 +73,7 @@
     {
       "group_name": "机构小密圈",
       "channelUuid": "cmq20q6q500006d762w5r8y36",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_8df9cc48e7efc18e730cf575ccd1bebc",
@@ -89,10 +89,11 @@
     {
       "group_name": "格兰投研",
       "channelUuid": "cmq20q7o500016d76plcu3b9l",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
-          "chat_id": "oc_59e60fac5df9004879dcb917f48a49d1"
+          "chat_id": "oc_759eba3aec2f843a90180de401bcb0e9",
+          "chat_group_name": "格兰投研"
         }
       ],
       "webhooks": [],
@@ -104,7 +105,7 @@
     {
       "group_name": "全能的野人",
       "channelUuid": "cmq20op640001bgx21kcz056j",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_58e33a4a0624faea8076320f9b907a97",
@@ -120,7 +121,7 @@
     {
       "group_name": "花月痕",
       "channelUuid": "181f5059-db8a-4a95-9359-50b41faa871d",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_1539d810483e19f72074f6f939ee8e9d"
@@ -135,10 +136,11 @@
     {
       "group_name": "小猎豹",
       "channelUuid": "ec10e284-0440-445c-b723-30957f504d23",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
-          "chat_id": "oc_2778c4634e51c1b8310b5959547ce558"
+          "chat_id": "oc_75006cd2312cc0e29596791426e63a2a",
+          "chat_group_name": "小猎豹"
         }
       ],
       "webhooks": [],
@@ -150,10 +152,11 @@
     {
       "group_name": "私募机构圈",
       "channelUuid": "81e8687a-b2f2-4dca-a724-67abaf5e9243",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
-          "chat_id": "oc_a4c7bfce4e5a4fd73894209487f63307"
+          "chat_id": "oc_8d0075b8159fef57f90aef0b621ca292",
+          "chat_group_name": "私募机构圈"
         }
       ],
       "webhooks": [],
@@ -165,7 +168,7 @@
     {
       "group_name": "潘凤",
       "channelUuid": "4a2b5a0f-e20b-4ca8-a8c9-e04d15f0306b",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_7a9d9ae89bc01a2892346460359afe48",
@@ -181,7 +184,7 @@
     {
       "group_name": "猫十三",
       "channelUuid": "63f39733-3dc9-4c85-bdf9-70a2eea67974",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_19a9a3384e654e9711df0c80c0b3e05f"
@@ -196,7 +199,7 @@
     {
       "group_name": "大V合集",
       "channelUuid": "015fb74d-2af4-4c9a-ab78-a790de142501",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_fdc5d73360e0212fb5e5b226a49d90bc",
@@ -212,7 +215,7 @@
     {
       "group_name": "杰哥进阶",
       "channelUuid": "1588373b-7bc4-401a-a37f-f3d1d6ad40b0",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_f23f926aded997fba978458f48ca14cf"
@@ -227,7 +230,7 @@
     {
       "group_name": "复盘哥",
       "channelUuid": "61f3b07d-4b5c-4012-9ebf-2e4e7311fe3e",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_e2c144b69e70af3bc062d3f7382c6346"
@@ -242,7 +245,7 @@
     {
       "group_name": "黑火信息差",
       "channelUuid": "3e706b02-ca75-4d5a-aadf-51fb0d828e29",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_9c4fca23712a44b7cb228712e2be233f"
@@ -257,10 +260,10 @@
     {
       "group_name": "大师兄",
       "channelUuid": "a54a533f-cb24-4eee-8b37-ccb6220dd6ce",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
-          "chat_id": "oc_e8c0263eb93eabfb67847742b1b0a6ca",
+          "chat_id": "oc_09295c0c6d0aaafe249359eceb10a254",
           "chat_group_name": "大师兄"
         }
       ],
@@ -273,7 +276,7 @@
     {
       "group_name": "震哥",
       "channelUuid": "b3f740e0-b246-41a3-a158-f97d783e06ce",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_bedbc7662fbaf6f4501d4f0aa90cb1d8"
@@ -288,10 +291,11 @@
     {
       "group_name": "大成路",
       "channelUuid": "ee102132-0d5c-4268-b588-b3db07b21086",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
-          "chat_id": "oc_fe58d95cb604b9b26c411cd89ede4b98"
+          "chat_id": "oc_9780a3a0c63a15d09c9a4e76b5844849",
+          "chat_group_name": "大成路"
         }
       ],
       "webhooks": [],
@@ -303,7 +307,7 @@
     {
       "group_name": "坦途宏观",
       "channelUuid": "408b7dc6-e518-44ae-a025-ac2e5435a144",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_8c0e400b239940c233c8c5eca3f62647",
@@ -319,7 +323,7 @@
     {
       "group_name": "橙子橙",
       "channelUuid": "39bfe597-2aaf-447a-9fa9-129a4fa940c8",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_7b35bb95d103110301ba2cfb079ae29a",
@@ -333,24 +337,9 @@
       "ocr_enabled": true
     },
     {
-      "group_name": "嗅嗅挖金",
-      "channelUuid": "002feb6c-7348-4d8f-b0e1-9894f996f4bf",
-      "init_time": "2026-06-09 00:00:00",
-      "chat_ids": [
-        {
-          "chat_id": "oc_4ece8a2f7c8a9abdecf6e18960557d4a"
-        }
-      ],
-      "webhooks": [],
-      "interval_windows": [],
-      "enable": true,
-      "fail_count": 0,
-      "ocr_enabled": true
-    },
-    {
       "group_name": "洪灏",
       "channelUuid": "a54f6e0b-03ec-43e3-a333-43e6d5c57986",
-      "init_time": "2026-06-09 00:00:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_072a529e0d0455bbaa04ca0c03ec6b34",
@@ -364,9 +353,9 @@
       "ocr_enabled": true
     },
     {
-      "group_name": "小A滚雪球",
+      "group_name": "神仙作手888",
       "channelUuid": "cmq9oi7ss00a7pysyhydr5fn7",
-      "init_time": "2026-06-11T23:00",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_8571921ced2cbaf5b5552a1fc51f750c",
@@ -382,7 +371,7 @@
     {
       "group_name": "傅里叶的猫",
       "channelUuid": "cmqb0ocja00079wil1ro70k0q",
-      "init_time": "2026-06-12T09:23",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_e0021905a18a194f8579a8e4cee2f1a3",
@@ -398,7 +387,7 @@
     {
       "group_name": "苏三",
       "channelUuid": "cmqb0ptwd00089wilvlr5d7bc",
-      "init_time": "2026-06-12T14:24",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_4a28a41a5fb0083fbb0b5cac02da1aac",
@@ -414,10 +403,10 @@
     {
       "group_name": "投星资产",
       "channelUuid": "cmqb195x7000h9wiltxgozg51",
-      "init_time": "2026-06-12T15:39",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
-          "chat_id": "oc_dd312e37ab5cc860305129607805b080",
+          "chat_id": "oc_12e32583535028bb7d0576c572d5fd32",
           "chat_group_name": "投星资产"
         }
       ],
@@ -430,7 +419,7 @@
     {
       "group_name": "金融小妖女",
       "channelUuid": "cmqb1bx3y000k9wil22nju95s",
-      "init_time": "2026-06-12T15:41",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_5d1c5be41a2589d4205ad6c9140eba13",
@@ -446,7 +435,7 @@
     {
       "group_name": "李梦尘",
       "channelUuid": "cmqb1ecwz000l9wil0jkwgnr6",
-      "init_time": "2026-07-12T19:55",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_acd43a8b80df4054b339b5b5c224df71",
@@ -462,10 +451,10 @@
     {
       "group_name": "老多",
       "channelUuid": "cmqb1gm5u000o9wilfiqwnta8",
-      "init_time": "2026-06-12T16:45",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
-          "chat_id": "oc_0e2c15dfb20eb18ecc89b429dc1d2b55",
+          "chat_id": "oc_96339b67fecf38169d3e6746412c949c",
           "chat_group_name": "老多"
         }
       ],
@@ -478,10 +467,10 @@
     {
       "group_name": "星星奶爸",
       "channelUuid": "cmqb1jaka000p9wilbqldn57m",
-      "init_time": "2026-06-12T14:47",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
-          "chat_id": "oc_8961de2a9b33910712a9501c8a881360",
+          "chat_id": "oc_0bbeabe29ded5bda1f2efd279c6b4083",
           "chat_group_name": "星星奶爸"
         }
       ],
@@ -494,10 +483,10 @@
     {
       "group_name": "姆爷的守护",
       "channelUuid": "cmqb1m6ar000q9wilklkt4iu6",
-      "init_time": "2026-06-12T15:49",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
-          "chat_id": "oc_b876948ebdd1aafa774dc404831f9da2",
+          "chat_id": "oc_a627fec3cb992012e4a25a0292edc153",
           "chat_group_name": "姆爷的守护"
         }
       ],
@@ -510,10 +499,10 @@
     {
       "group_name": "壹霆",
       "channelUuid": "cmqb1nnja000t9wilklpw15k4",
-      "init_time": "2026-06-12T13:50",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
-          "chat_id": "oc_cea5f494538412b4f0f5a0cfe8f8231d",
+          "chat_id": "oc_701654abd4fa2198f72e61154c676675",
           "chat_group_name": "壹霆"
         }
       ],
@@ -526,7 +515,7 @@
     {
       "group_name": "水木调研",
       "channelUuid": "cmqbtucf500gc6cn0vtm8naet",
-      "init_time": "2026-06-13T00:59",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_d10823faf58bb73369ba4a4d45046f09",
@@ -540,41 +529,9 @@
       "ocr_enabled": true
     },
     {
-      "group_name": "信息早知道",
-      "channelUuid": "cmqbutja900001iw23h85i8as",
-      "init_time": "2026-06-13T00:27",
-      "chat_ids": [
-        {
-          "chat_id": "oc_63f65cea50cd8b97ff8583e98255c524",
-          "chat_group_name": "信息早知道"
-        }
-      ],
-      "webhooks": [],
-      "interval_windows": [],
-      "enable": true,
-      "fail_count": 0,
-      "ocr_enabled": true
-    },
-    {
-      "group_name": "信息平权",
-      "channelUuid": "cmqgtm9fo05ha2sluzjhncz8x",
-      "init_time": "2026-06-16T18:52",
-      "chat_ids": [
-        {
-          "chat_id": "oc_b6b04cfeb43c48608ec932c983b77b19",
-          "chat_group_name": "信息平权"
-        }
-      ],
-      "webhooks": [],
-      "interval_windows": [],
-      "enable": true,
-      "fail_count": 0,
-      "ocr_enabled": true
-    },
-    {
       "group_name": "春秋研究院",
       "channelUuid": "cmqi4g55v00jrzbyqk0ui89nx",
-      "init_time": "2026-06-17T13:43",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_1f1df11c861550bebcffdaf05457ad8a",
@@ -590,7 +547,7 @@
     {
       "group_name": "舒九的小酒馆",
       "channelUuid": "cmqi52rvm0044j5z22c018s20",
-      "init_time": "2026-06-17T18:01",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_08f51875f3a630b2606bdcb42afcc859",
@@ -606,7 +563,7 @@
     {
       "group_name": "格知研究",
       "channelUuid": "cmqi71jrv00ggj5z2otkbfsw8",
-      "init_time": "2026-06-17T15:56",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_be1cb580fd5adf8656f637b079c7b3b2",
@@ -622,7 +579,7 @@
     {
       "group_name": "调研组-bro哥",
       "channelUuid": "cmqk81qb10000cp2b8dkn83fi",
-      "init_time": "2026-06-18T18:40",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_279db02e146686de5729983d3c44e6a2",
@@ -638,7 +595,7 @@
     {
       "group_name": "科学玩吧",
       "channelUuid": "cmqk87ufw00b7cp2b6mt31224",
-      "init_time": "2026-06-18T09:04",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_efa5a6d809a92298c6e64984ed1bbf6d",
@@ -654,7 +611,7 @@
     {
       "group_name": "丸子",
       "channelUuid": "cmqk8bn3200bccp2bsfcy32z1",
-      "init_time": "2026-06-18T09:07",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_77f4c1c2e5307cd248d3d297b9b1a59c",
@@ -670,7 +627,7 @@
     {
       "group_name": "李一恩",
       "channelUuid": "cmqk8d5zh00bdcp2bw65a42ka",
-      "init_time": "2026-06-18T09:08",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_b893a25b6c518ba4e3bdbf80af66e7b2",
@@ -686,10 +643,10 @@
     {
       "group_name": "鑫多多",
       "channelUuid": "cmqv2v2n807w0fggw65orr065",
-      "init_time": "2026-06-26T15:20",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
-          "chat_id": "oc_b1f4f0846323d32090ed27339d01a374",
+          "chat_id": "oc_5dc6f6a48b80e719b073cab7fb493b62",
           "chat_group_name": "鑫多多"
         }
       ],
@@ -702,7 +659,7 @@
     {
       "group_name": "冷眼局中人",
       "channelUuid": "cmrhmk2ig0h8jbk9lf9b0pfph",
-      "init_time": "2026-07-12T18:02",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_2b8f0e7c317b63a301a4325f268038c6",
@@ -718,7 +675,7 @@
     {
       "group_name": "三线文案大锅饭",
       "channelUuid": "cmrhmm1e50h8xbk9lrbevjwk2",
-      "init_time": "2026-07-12T18:03",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_d5aaa46e26421cb201672af44d51ef40",
@@ -734,7 +691,7 @@
     {
       "group_name": "2030FY",
       "channelUuid": "cmrhxeyjx0i1obk9lb1855jnr",
-      "init_time": "2026-07-12T21:06",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_a8bf3fc1f5ccd60e9002d4aa7ca4f88a",
@@ -750,7 +707,7 @@
     {
       "group_name": "主升战神",
       "channelUuid": "cmrj6nrh60occbk9l94rlcvpw",
-      "init_time": "2026-07-12T20:12",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_75ff62dc7f77ede6b058a664844d0cb2",
@@ -766,7 +723,7 @@
     {
       "group_name": "时冲",
       "channelUuid": "cmrm385eq072mwhw048dm3s33",
-      "init_time": "2026-07-13T20:59",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_3af1a57adb10120811d498a06cc52f26",
@@ -782,7 +739,7 @@
     {
       "group_name": "悟道寻龙",
       "channelUuid": "cmrm3t6sg076pwhw09ute4fa5",
-      "init_time": "2026-07-12T21:16",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_37d2c596f1410184015c51cfdf912477",
@@ -798,7 +755,7 @@
     {
       "group_name": "星星寻龙",
       "channelUuid": "cmv3m003908uurqpiqxhyqsem",
-      "init_time": "2026-09-01T17:16",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_58c972584698bef021971708688e537c",
@@ -814,7 +771,7 @@
     {
       "group_name": "若冰",
       "channelUuid": "cmv9mdsgj003z2dc2yiwuoqk0",
-      "init_time": "2026-10-14T22:14",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_c51ab17ca72b9a1bcf967531af975545",
@@ -830,7 +787,7 @@
     {
       "group_name": "夏天晴",
       "channelUuid": "cmv9mg42u00492dc2fln5e1cs",
-      "init_time": "2026-10-14T22:15",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_a3cb521139783c51f74ac90ddb5a3f89",
@@ -846,7 +803,7 @@
     {
       "group_name": "即时消息合集",
       "channelUuid": "cmv9mib4q00jt2dc2pnmpccow",
-      "init_time": "2026-10-14T22:17",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_e643c4f6b834dc9bd68be52d55ea62cb",
@@ -862,7 +819,7 @@
     {
       "group_name": "幻神",
       "channelUuid": "cmv9mkszx04702dc2mtqgdp9n",
-      "init_time": "2026-10-14T22:20",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_8e8641e3fc22d3efee739fb055042de1",
@@ -878,7 +835,7 @@
     {
       "group_name": "缠中学禅",
       "channelUuid": "cmv9mofhg04v52dc22ab2bas8",
-      "init_time": "2026-10-14T22:22",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_3d2a45afe2b2cd10dccc9fef602ab29b",
@@ -894,7 +851,7 @@
     {
       "group_name": "股海听桥",
       "channelUuid": "cmv9nhalo04xl2dc2nnzbjz9f",
-      "init_time": "2026-10-14T22:44",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_7b80ee28cd48ad977ef488aedf06181e",
@@ -910,7 +867,7 @@
     {
       "group_name": "求道作手哥",
       "channelUuid": "cmv9njdt704xt2dc2t4arpm3h",
-      "init_time": "2026-10-14T22:46",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_209f683bf0769f6a610daa4a9ef6f240",
@@ -926,7 +883,7 @@
     {
       "group_name": "义水北路",
       "channelUuid": "cmv9nl94j04y42dc23kkwndk3",
-      "init_time": "2026-10-14T22:47",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_9dec6d534c98f05e88f9072a706e21dc",
@@ -942,7 +899,7 @@
     {
       "group_name": "唐史主任",
       "channelUuid": "cmv9nnalh04yd2dc2po82nt17",
-      "init_time": "2026-10-14T22:49",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_11136af7d6ea3a17a2b5eef916b67684",
@@ -958,7 +915,7 @@
     {
       "group_name": "年大",
       "channelUuid": "cmv9nw5e905232dc2altct968",
-      "init_time": "2026-10-14T22:56",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_3a4e3642a59c49c7b8c11e4716e45e06",
@@ -974,11 +931,603 @@
     {
       "group_name": "新生代柚子",
       "channelUuid": "cmv9o634w05492dc2r0h5epqh",
-      "init_time": "2026-10-14T23:04",
+      "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_62d2e8d1f13066bfbe9cd3c9b30b4c16",
           "chat_group_name": "新生代柚子"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "妖股刺客",
+      "channelUuid": "cmvi44nou0oq751may306l4de",
+      "init_time": "2026-10-20T20:52",
+      "chat_ids": [
+        {
+          "chat_id": "oc_8b20a5e86266232e36ff65afc27bd1dd",
+          "chat_group_name": "妖股刺客"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "财联社脱水研报",
+      "channelUuid": "cmvjiork40u0h51maysgd06uq",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_b1ff9d39ef9669262721f725fd422fc5",
+          "chat_group_name": "财联社脱水研报"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "新生代龙空龙",
+      "channelUuid": "cmvjis7xd0u0r51ma6m22wr1u",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_c58ab7ba4b449691a4dbc0031e6e2825",
+          "chat_group_name": "新生代龙空龙"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "至尊宝集训营",
+      "channelUuid": "cmvjiuvmt0u1251mah4tf3hui",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_b81b5f698f64f0d89da62f8232e8fd28",
+          "chat_group_name": "至尊宝集训营"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "77的实盘",
+      "channelUuid": "cmvjiy6vs0u2751maku6rxvm3",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_a03c3eed0fbafa04372af472e5474514",
+          "chat_group_name": "77的实盘"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "短线荣耀",
+      "channelUuid": "cmvjizs490u2851may6czthav",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_1f5a1aa1794ab6b87aed1f9354c2418e",
+          "chat_group_name": "短线荣耀"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "核心逻辑社",
+      "channelUuid": "cmvjj4fix0u2q51makpufr8h0",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_b6731574758640c5b79f50849732e7e9",
+          "chat_group_name": "核心逻辑社"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "梅森",
+      "channelUuid": "cmvjj5stk0u2r51mascpnx8e2",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_6709c2735dfb38eceed85f9c949c7d1b",
+          "chat_group_name": "梅森"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "洛飞",
+      "channelUuid": "cmvjj7q470u3751mak5lrr6ss",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_fa6e27f9adccc67764d62a7263bb19f5",
+          "chat_group_name": "洛飞"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "平凡之路",
+      "channelUuid": "cmvjj98050u3a51ma358d3sub",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_3d88568e2bb756ef03d55299ae34ae32",
+          "chat_group_name": "平凡之路"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "龙中追龙",
+      "channelUuid": "cmvjjatmt0u3f51mac2a4qbgz",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_3788215d36e88199147b9e9c36fce8bb",
+          "chat_group_name": "龙中追龙"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "先知",
+      "channelUuid": "cmvjjdz340u3u51ma4v08t0vy",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_05b192f00985e024ab7d4837497ca553",
+          "chat_group_name": "先知"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "借势而为",
+      "channelUuid": "cmvp5pepr1umn51mawbeb801j",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_4585e1fc443ec21873721f77e1cf4741",
+          "chat_group_name": "借势而为"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "浮光",
+      "channelUuid": "cmvp5sa7v1un451mazq7bd33b",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_4dfc498b76a23a9cbd45eebb4e1dfba9",
+          "chat_group_name": "浮光"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "橙子不糊涂",
+      "channelUuid": "cmvp5url31unk51maes1bbgz1",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_426162b853b2e5ab2433f2868f5574d3",
+          "chat_group_name": "橙子不糊涂"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "银河投递员",
+      "channelUuid": "cmvp5vzoj1unr51ma9jyf1gmr",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_3a469d0fe3340f95f2c88749b52e0a43",
+          "chat_group_name": "银河投递员"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "极致D线",
+      "channelUuid": "cmvp5ypho1unw51maiuy8wyii",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_c474a3b49161477b7881f9d265c4fbf2",
+          "chat_group_name": "极致D线"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "林尚沃",
+      "channelUuid": "cmvp5zwid1uo151mak5wwz1ar",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_8a330494cd190c9afca8cc385070f810",
+          "chat_group_name": "林尚沃"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "潇湘段公子",
+      "channelUuid": "cmvpbp3on1vm051maf1yrrp10",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_c4f6e557f172dbbe3265df24c37f8f54",
+          "chat_group_name": "潇湘段公子"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "情绪流C神",
+      "channelUuid": "cmvpbr4s71vn851ma5da52vm1",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_2b31d23df60f326116d0c679d8ba680f",
+          "chat_group_name": "情绪流C神"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "盘面说",
+      "channelUuid": "cmvpbs84j0000xb4ourwvtj7j",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_3dd9e844de3802096722faee6646c14c",
+          "chat_group_name": "盘面说"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "板块风云",
+      "channelUuid": "cmvpbt4ih00nlrf1ke0w78grp",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_e830922c3e59b42567fb6b26439942bd",
+          "chat_group_name": "板块风云"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "林荫大道",
+      "channelUuid": "cmvpbugum00qjrf1k8vvb753b",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_19df8ed8cd324b952fcc5b6c0bfe55e5",
+          "chat_group_name": "林荫大道"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "书房的猫先生",
+      "channelUuid": "cmvpbvzu400qyrf1kpm7558wi",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_fd41f21341d59959fcc886a24c61c192",
+          "chat_group_name": "书房的猫先生"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "BS小圈",
+      "channelUuid": "cmvpbx6xt00r6rf1k7ecj25wa",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_f499271dfe2fe26de70146f510babab1",
+          "chat_group_name": "BS小圈"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "长安大诗人",
+      "channelUuid": "cmvpc9v6100w6rf1ki4ql8l09",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_65ff501a36c7735459fbfae1656359e6",
+          "chat_group_name": "长安大诗人"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "主升龙头真经",
+      "channelUuid": "cmvpflbv40000mh2ucazdngox",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_e99dccd0477d9ae2e93cfe865acfe992",
+          "chat_group_name": "主升龙头真经"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "小杰夜报",
+      "channelUuid": "cmvpfo2am0009mh2ueqra4yhb",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_64b2b48c58ab64a283b27d7dfb95cf33",
+          "chat_group_name": "小杰夜报"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "清北",
+      "channelUuid": "cmvpfpf33000jmh2uizxzcoky",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_14661edda8cf37b97b16b77067f15b7d",
+          "chat_group_name": "清北"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "茶哥",
+      "channelUuid": "cmvpfqxzz000ymh2uybfs6zc4",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_49eb336c1b808b59c157c07a9944ff49",
+          "chat_group_name": "茶哥"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "思想钢印",
+      "channelUuid": "cmvpfscr70015mh2u0f3r9diu",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_8061201a02745bdb4b51839607aedca9",
+          "chat_group_name": "思想钢印"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "混沌与概率",
+      "channelUuid": "cmvpfu7rc001hmh2u3qnboqal",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_6c8b572eda17051e6072ee256c694c31",
+          "chat_group_name": "混沌与概率"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "小林",
+      "channelUuid": "cmvpfw57s001smh2u1ix17e75",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_8d6957119f83ce3f742f5d2927682a1c",
+          "chat_group_name": "小林"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "帝凌风",
+      "channelUuid": "cmvpfxb7v001tmh2usfiruv69",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_2457180c4e0874fc61a42038ddc27de1",
+          "chat_group_name": "帝凌风"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "混江龙",
+      "channelUuid": "cmvpfzr59002lmh2ujmolk03r",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_623607e9af914977de5d636f8d8c1d5e",
+          "chat_group_name": "混江龙"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "好运哥",
+      "channelUuid": "cmvphjiez00a2mh2u757zivwx",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_e51515637882c314e5bb560b40757217",
+          "chat_group_name": "好运哥"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
+    },
+    {
+      "group_name": "闫小旺",
+      "channelUuid": "cmvphk9ay00a9mh2ujo2aj2mg",
+      "init_time": "2026-10-26T23:16",
+      "chat_ids": [
+        {
+          "chat_id": "oc_be2d792d1a9e324d189281f47de396db",
+          "chat_group_name": "闫小旺"
         }
       ],
       "webhooks": [],
