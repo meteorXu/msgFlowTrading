@@ -232,6 +232,45 @@ def drop_ocr_zombies(entries):
     return keep, dropped
 
 
+def _parse_ocr_entry_time(value):
+    if not value:
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.astimezone(datetime.timezone.utc)
+
+
+def drop_expired_ocr_entries(entries, now=None, max_age_days=7):
+    """Split entries whose source message is older than the OCR retention window.
+
+    Entries with missing or malformed timestamps are retained deliberately: an
+    unknown age must not turn into an irreversible data discard.
+    """
+    try:
+        age_days = float(max_age_days)
+    except (TypeError, ValueError):
+        age_days = 7.0
+    if age_days < 0:
+        age_days = 0.0
+    current = now or datetime.datetime.now(datetime.timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=datetime.timezone.utc)
+    cutoff = current.astimezone(datetime.timezone.utc) - datetime.timedelta(days=age_days)
+
+    keep, expired = [], []
+    for entry in entries or []:
+        created_at = _parse_ocr_entry_time(entry.get("createdAt")) if isinstance(entry, dict) else None
+        if created_at is not None and created_at < cutoff:
+            expired.append(entry)
+        else:
+            keep.append(entry)
+    return keep, expired
+
+
 def load_ocr_retry_outbox(channel_uuid):
     if not channel_uuid:
         return []
@@ -262,17 +301,18 @@ def load_ocr_failed_outbox(channel_uuid):
 
 def cleanup_zombie_ocr_outboxes():
     cleaned_total = 0
-    for path in STATE_DIR.glob("ocr_retry_outbox_*.json"):
-        data = read_json(path, [])
-        if not isinstance(data, list):
-            continue
-        keep, dropped = drop_ocr_zombies(data)
-        if dropped:
-            cleaned_total += dropped
-            try:
-                atomic_write_json(path, keep)
-                print(f"[OCR] cleanup {dropped} zombie(s) from {path.name}")
-            except Exception as exc:
-                print(f"[OCR] cleanup write failed for {path.name}: {exc}")
+    for prefix in ("ocr_retry_outbox_", "ocr_failed_outbox_"):
+        for path in STATE_DIR.glob(f"{prefix}*.json"):
+            data = read_json(path, [])
+            if not isinstance(data, list):
+                continue
+            keep, dropped = drop_ocr_zombies(data)
+            if dropped:
+                cleaned_total += dropped
+                try:
+                    atomic_write_json(path, keep)
+                    print(f"[OCR] cleanup {dropped} zombie(s) from {path.name}")
+                except Exception as exc:
+                    print(f"[OCR] cleanup write failed for {path.name}: {exc}")
     if cleaned_total:
         print(f"[OCR] cleanup total: {cleaned_total} zombie(s) discarded across all channels")

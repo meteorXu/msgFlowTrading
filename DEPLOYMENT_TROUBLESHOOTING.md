@@ -113,3 +113,59 @@ Keep PowerShell, Python, and remote Bash syntax in distinct layers. Do not place
 - `/api/admin/channels/sync` provides channel task definitions. Trading refreshes those tasks from Web; this endpoint does not carry `global_filters`.
 - `sync_config.json` is server-owned during source deployment and is excluded from normal rsync, so source deployment alone cannot add a keyword to production filters. Check the active server file after config-only pushes and verify the actual filter list, not only channel count or task refresh logs.
 - Channel changes and global filter changes therefore have different evidence paths: verify Web notification/webhook and task refresh for channels; verify the runtime `global_filters.keywords` for content filtering.
+
+## Verified Web audit backlog (2026-10-27)
+
+The following items were checked against the current Web source and/or the recorded production snapshot. A report finding is not treated as fixed merely because a local edit exists; production deployment and behavior still need separate evidence.
+
+### Confirmed and queued for correction
+
+1. **Registration-code exposure and storage separation** — `registration.ts` stores the pending code, email, and expiry in `SystemSettings` under `register_code:*`. The existing `admin/settings` endpoint used to expose the full key/value table; the local worktree now has the admin check, but production still needs deployment verification. The durable fix is a separate verification-code store with expiry/cleanup, plus removal of stale abandoned codes.
+2. **Crawler bearer secret in source and verbose auth failure logging** — `src/app/api/stock/temperature/push/route.ts` contains a literal token and logs both received and expected values on failure. Move the secret to an environment variable, use constant-time comparison, and rotate the exposed token.
+3. **Archive/delete race can lose a re-ingested message** — `message-history.ts` uses `createMany({ skipDuplicates: true })` and then deletes every selected `Message` row regardless of how many history rows were created. Delete only rows whose archive insert succeeded, or make the archive operation idempotent per `feishuMsgId` before deletion.
+4. **AI request cost controls are missing** — the source has no shared per-user rate/credit gate on the AI routes, and `/kol-compare` additionally performs post-generation rewrites. Add a common request budget and make any optional rewrite explicit and bounded.
+5. **Cache stampede** — `cachedJson` has no in-flight promise map. Concurrent misses can invoke the same LLM loader multiple times. Add per-process in-flight coalescing and keep Redis as the cross-process cache.
+6. **Unbounded admin/research reads** — the OCR failure list loads all matching events before grouping, and several admin/research queries need explicit limits or cursor pagination. Add database-side limits and pagination before further production growth.
+7. **Default LLM endpoint is plaintext HTTP** — `llm-config.ts` has a hard-coded HTTP fallback. Production environment values may override it, but a missing/malformed environment must fail closed rather than send an API key over HTTP.
+8. **Trading runtime has multiple operational risk points** — the file lease, config ownership, OCR orphan reconciliation, and deployment marker must remain in the queue until production evidence proves one active `/app` tree, one authoritative config, and converging OCR retry/orphan states. The earlier snapshot confirmed 93 active Web channels versus 77 `/app` tasks.
+
+### Confirmed locally but deployment/production verification is still pending
+
+1. The lightweight fetch-interval endpoint and authenticated full settings GET exist in the Web worktree. Deploy and verify the running Web container, then verify Trading receives `200/304` and applies the interval within the intended 24-hour refresh window.
+2. The Trading webhook still contains optional-signature acceptance for GitLab/GitHub and an unauthenticated `/deploy/manual` route in the local source. Make missing signatures fail closed, remove or protect manual deployment, move the secret to environment configuration, and replace the Flask development server before exposing it.
+3. The Trading ingest client now keeps the queue when URL/token configuration is missing, but this change is not production-proven until a deployment marker, process path, and real ingest response are captured.
+
+### Not promoted to a change task yet
+
+- Changing `User.name` to unique, deleting duplicate/dead UI files, changing timestamp columns, replacing `lark-cli`, Redis key redesign, and broad dependency/image cleanup require a migration or production workload measurement first.
+- Claims about exact CPU, traffic, process counts, and provider failure percentages remain observational until reproduced from current logs/metrics.
+- The healthy channel-message read path and SSE permission flow were reviewed as sound; no change is queued there.
+
+## Current work queue checkpoint (2026-10-27 23:40 Asia/Shanghai)
+
+### Completed this checkpoint
+
+1. **One-time Web → Trading channel sync executed through Paramiko.** The server backed up `/app/msgflowtrading/sync_config.json` to `/app/backups/channel-sync-manual-20261027_233940`, applied **93** Web Admin tasks (previously 77), and pushed the updated configuration. GitHub `master` changed from `281b0a3585b3706aadfcb12c062447aa38852eb3` to `d30ff551b670d6df3349ec6f24e9f4b291c57f01`. This was a config-only update; no full Trading restart was requested.
+2. **Per-channel digest input budget raised in the Web worktree.** `/digest` now defaults to 500 messages and 120,000 characters per channel, preserves message timestamps/IDs, and truncates at message boundaries. The limits can be overridden with `DIGEST_MAX_CHANNEL_MESSAGES` and `DIGEST_MAX_CHANNEL_CHARS`. TypeScript checking found only pre-existing `investmentStyle` test fixture errors; the new code had no reported type error. A direct smoke test for the new KOL evidence helper passed.
+
+### In progress
+
+1. **Deploy and verify the Web worktree changes.** Existing unrelated Web modifications remain uncommitted; no production deployment is claimed yet.
+2. **Runtime confirmation of the 93-task config.** The active file, GitHub push, and subsequent dynamic-worker batches are now proven; logs showed Tasks 91, 92, and 93 after the sync.
+
+### Pending next tasks
+
+1. Convert `/kol-compare` from one large synchronous cross-channel LLM call into bounded per-channel asynchronous extraction plus a compact evidence-based comparison step. The current helper/parser exists locally but is not yet wired into the production result/UI.
+2. Deploy the already-local settings/interval endpoint fix and verify anonymous access is denied and Trading receives `200/304` without full settings payloads.
+3. Fix the confirmed Web security/data items above, in order: registration-code storage/exposure, crawler token rotation, archive/delete race, AI rate/credit limits, cache stampede, unbounded admin reads, and plaintext LLM fallback.
+4. Reconcile OCR orphan/pending records and invalid historical messages only after the running Trading SHA, active config, and exact Web database are verified.
+
+**Follow-up evidence:** the post-sync worker check observed `Task 91`, `Task 92`, and `Task 93` in successive 15-second batches, so the hot-loaded 93-task configuration is now confirmed. Those same summaries reported `pushed=0` alongside `ingested=5227`; treat that metric combination as a separate observability/semantics issue, not as proof that all downstream message content is correct.
+
+### Acceptance evidence for the queued security/data items
+
+- No anonymous access to settings or registration-code values; no secret/token values in source or logs.
+- Archive repair test proves a duplicate history insert does not delete the live message.
+- Concurrent cache test proves one loader call per cache key in a process.
+- Admin/OCR/research endpoints show bounded SQL result counts and stable pagination.
+- Production proof includes Web image/container ID, deployed commit, service process path, and one real request/DB result; local tests alone are insufficient.

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import requests
 
-from ingest_client import ingest_to_msgflowweb
+from ingest_client import ingest_to_msgflowweb, sync_terminal_ocr_statuses
 from lease_lock import chat_file_lock
 from notifier import send_notify as _send_notify_impl
 from ocr_admin_reprocess import report_admin_reprocess_entries
@@ -24,6 +24,7 @@ from state_store import (
     load_ocr_retry_outbox,
     save_ocr_failed_outbox,
     save_ocr_retry_outbox,
+    drop_expired_ocr_entries,
     update_message_state,
 )
 from webhook_sender import send_card_with_context as _send_card, webhook_allowed as _webhook_allowed
@@ -249,6 +250,67 @@ def _build_failed_status_ingest_messages(entries):
     return build_failed_status_ingest_messages(entries)
 
 
+def _sync_terminal_image_statuses(entries, cfg):
+    return sync_terminal_ocr_statuses(_HTTP, entries, cfg)
+
+
+def _ocr_max_pending_age_days():
+    try:
+        value = float(os.environ.get("OCR_MAX_PENDING_AGE_DAYS", "7"))
+    except (TypeError, ValueError):
+        value = 7.0
+    return max(0.0, value)
+
+
+def _discard_expired_ocr_entries(queues_by_channel, cfg, runtime_map, load_outbox, save_outbox, label):
+    """Close old local OCR entries in Web before removing them from the outbox.
+
+    If the Web status update fails, the old entries stay on disk but are not
+    selected for OCR in this pass; the next pass retries the status update.
+    """
+    if not queues_by_channel:
+        return {}
+
+    processable = {}
+    max_age_days = _ocr_max_pending_age_days()
+    for channel_uuid, queue in queues_by_channel.items():
+        keep, expired = drop_expired_ocr_entries(queue, max_age_days=max_age_days)
+        if not expired:
+            processable[channel_uuid] = queue
+            continue
+
+        terminal_entries = [dict(entry, terminalReason="failed") for entry in expired]
+        if not _sync_terminal_image_statuses(terminal_entries, cfg):
+            print(
+                f"[OCR][expired] status sync failed; skipping old entries this pass "
+                f"channel={channel_uuid} label={label} count={len(expired)}"
+            )
+            continue
+
+        for entry in expired:
+            update_message_state(
+                channel_uuid,
+                entry.get("feishuMsgId") or entry.get("messageId"),
+                ocrStatus="ocr_expired",
+                ocrTerminalReason="expired_7d",
+                ocrFinalDiscarded=True,
+            )
+
+        result = save_ocr_retry_outbox_preserving_new(
+            channel_uuid,
+            queue,
+            keep,
+            load_outbox,
+            save_outbox,
+        )
+        processable[channel_uuid] = result["entries"]
+        print(
+            f"[OCR][expired] discarded {len(expired)} old image(s) "
+            f"channel={channel_uuid} label={label} age_days={max_age_days:g}"
+        )
+    return {channel: queue for channel, queue in processable.items() if queue}
+
+
 def _record_terminal_download_failures(channel_uuid, entries, cfg, group_name):
     if not entries:
         return
@@ -266,6 +328,8 @@ def _record_terminal_download_failures(channel_uuid, entries, cfg, group_name):
             f"[OCR][terminal] channel={group_name} reason={reason} "
             f"msg={log_msg_id(msg_id)} image_key={entry.get('imageKey')}"
         )
+    if not _sync_terminal_image_statuses(entries, cfg):
+        print(f"[OCR][terminal] batch status sync incomplete channel={channel_uuid}")
     messages = _build_failed_status_ingest_messages(entries)
     if messages and not ingest_to_msgflowweb(_HTTP, channel_uuid, messages, cfg):
         print(
@@ -589,6 +653,14 @@ def drain_ocr_queue_once(task_tid=None):
     runtime_map = _channel_runtime_map(cfg)
     batch_size = _resolve_batch_size(cfg)
     queues_by_channel = _load_pending_queues()
+    queues_by_channel = _discard_expired_ocr_entries(
+        queues_by_channel,
+        cfg,
+        runtime_map,
+        load_ocr_retry_outbox,
+        save_ocr_retry_outbox,
+        "retry",
+    )
     if not queues_by_channel:
         return 0
 
@@ -670,15 +742,24 @@ def drain_failed_ocr_queue_once(task_tid=None):
     global _FAILED_CHANNEL_WINDOW_CURSOR
     import ocr_engine as _ocr_eng
 
+    cfg = _load_config()
+    runtime_map = _channel_runtime_map(cfg)
+    batch_size = _resolve_batch_size(cfg)
+    queues_by_channel = _load_failed_queues()
+    queues_by_channel = _discard_expired_ocr_entries(
+        queues_by_channel,
+        cfg,
+        runtime_map,
+        load_ocr_failed_outbox,
+        save_ocr_failed_outbox,
+        "failed",
+    )
+
     has_minimax = getattr(_ocr_eng, "_has_minimax_key_source", lambda: False)()
     if not has_minimax:
         return 0
 
-    cfg = _load_config()
     filters = cfg.get("global_filters", {})
-    runtime_map = _channel_runtime_map(cfg)
-    batch_size = _resolve_batch_size(cfg)
-    queues_by_channel = _load_failed_queues()
     if not queues_by_channel:
         return 0
 

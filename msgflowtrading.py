@@ -302,6 +302,8 @@ def run_worker(tid, group_name, task):
     ymd_hms = time.strftime("%Y-%m-%d %H:%M:%S")
     with open(log_file, "a", encoding="utf-8") as f:
         f.write(f"=== Task {tid} [{group_name}] start {ymd_hms} ===\n")
+        f.flush()
+        output_start = f.tell()
 
     # Redirect stdout/stderr to log file (append mode)
     with open(log_file, "a", encoding="utf-8") as f:
@@ -320,8 +322,10 @@ def run_worker(tid, group_name, task):
             exit_code = -1
             f.write(f"[{ymd_hms}] Worker killed after {worker_timeout}s timeout\n")
 
-    # Read back output for batch-level fail_count analysis
-    output = log_file.read_text(encoding="utf-8", errors="replace")
+    # Read only this invocation; old successes must not reset the watchdog.
+    with open(log_file, "rb") as f:
+        f.seek(output_start)
+        output = f.read().decode("utf-8", errors="replace")
 
     # Append footer
     with open(log_file, "a", encoding="utf-8") as f:

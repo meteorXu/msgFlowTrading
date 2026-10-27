@@ -24,9 +24,10 @@ BAIDU_PAN_RE = re.compile(r"(?:https?://)?pan\.baidu\.com/[^\s]*", re.IGNORECASE
 VIP_PUBLISH_GROUP_RE = re.compile("VIP\u4fe1\u606f\u53d1\u5e03\u7fa4", re.IGNORECASE)
 
 FEISHU_PLACEHOLDER = "\u8bf7\u5347\u7ea7\u81f3\u6700\u65b0\u7248\u672c\u5ba2\u6237\u7aef\uff0c\u4ee5\u67e5\u770b\u5185\u5bb9"
+IMAGE_PLACEHOLDER = "\u56fe\u7247"
 
 def is_feishu_placeholder(text):
-    return bool(text and text.strip() == FEISHU_PLACEHOLDER)
+    return bool(text and text.strip() in {FEISHU_PLACEHOLDER, IMAGE_PLACEHOLDER})
 
 
 

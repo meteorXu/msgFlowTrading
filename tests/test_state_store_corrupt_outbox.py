@@ -8,6 +8,21 @@ import state_store
 
 
 class StateStoreCorruptOutboxTests(unittest.TestCase):
+    def test_drop_expired_ocr_entries_uses_created_at_and_keeps_unknown_dates(self):
+        now = state_store.datetime.datetime(2026, 10, 27, tzinfo=state_store.datetime.timezone.utc)
+        keep, expired = state_store.drop_expired_ocr_entries(
+            [
+                {"imageKey": "old", "createdAt": "2026-10-19T23:59:59Z"},
+                {"imageKey": "new", "createdAt": "2026-10-21T00:00:01Z"},
+                {"imageKey": "unknown"},
+            ],
+            now=now,
+            max_age_days=7,
+        )
+
+        self.assertEqual([entry["imageKey"] for entry in expired], ["old"])
+        self.assertEqual([entry["imageKey"] for entry in keep], ["new", "unknown"])
+
     def test_load_ocr_retry_outbox_recovers_missing_content_quote_and_rewrites_file(self):
         original_state_dir = state_store.STATE_DIR
         td = Path.cwd() / f"tmp_state_store_test_{next(tempfile._get_candidate_names())}"

@@ -19,12 +19,18 @@ from worker_message_pipeline import (
     should_skip_empty_raw_message,
     TEXT_SELF_SUFFICIENT_PATTERNS,
     text_self_sufficient,
+    is_feishu_placeholder,
 )
 from content_filter import clean_text
 from ocr_image_pipeline import LEGACY_IMAGE_PLACEHOLDER, image_ingest_entry
 
 
 class WorkerMessagePipelineTests(unittest.TestCase):
+    def test_image_placeholder_is_detected_only_when_the_whole_text_is_placeholder(self):
+        self.assertTrue(is_feishu_placeholder("图片"))
+        self.assertTrue(is_feishu_placeholder("\n 图片 \n"))
+        self.assertFalse(is_feishu_placeholder("图片内容见下方"))
+
     def test_build_final_message_text_omits_image_placeholder_when_no_text(self):
         self.assertEqual(build_final_message_text("", ["img-1"], {"img-1": None}), "")
 

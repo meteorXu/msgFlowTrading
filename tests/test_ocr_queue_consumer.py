@@ -9,12 +9,45 @@ from unittest.mock import patch
 import ocr_queue_consumer
 from ocr_queue_consumer import (
     _build_failed_status_ingest_messages,
+    _discard_expired_ocr_entries,
     merge_retry_queue_after_batch,
     select_fair_ocr_jobs,
 )
 
 
 class OcrQueueConsumerTests(unittest.TestCase):
+    @patch("ocr_queue_consumer._sync_terminal_image_statuses", return_value=True)
+    @patch("ocr_queue_consumer.update_message_state")
+    def test_expired_entries_are_synced_as_failed_and_removed(
+        self, mock_update_state, mock_sync_status
+    ):
+        queue = [
+            {"feishuMsgId": "old-msg", "imageKey": "old-img", "createdAt": "2026-10-01T00:00:00Z"},
+            {"feishuMsgId": "new-msg", "imageKey": "new-img", "createdAt": "2026-10-27T00:00:00Z"},
+        ]
+        saved = []
+
+        def load(_channel):
+            return list(queue)
+
+        def save(_channel, entries):
+            saved.append(list(entries))
+
+        result = _discard_expired_ocr_entries(
+            {"channel-1": queue},
+            {},
+            {},
+            load,
+            save,
+            "retry",
+        )
+
+        self.assertEqual([entry["imageKey"] for entry in result["channel-1"]], ["new-img"])
+        self.assertEqual([entry["imageKey"] for entry in saved[0]], ["new-img"])
+        mock_sync_status.assert_called_once()
+        self.assertEqual(mock_sync_status.call_args.args[0][0]["terminalReason"], "failed")
+        self.assertTrue(mock_update_state.called)
+
     def test_select_fair_ocr_jobs_round_robins_across_channels(self):
         queues = {
             "oc_a": [
@@ -109,22 +142,30 @@ class OcrQueueConsumerTests(unittest.TestCase):
         self.assertEqual(messages[1]["feishuMsgId"], "m2")
         self.assertEqual(messages[1]["images"][0]["ocrStatus"], "failed")
 
-    def test_build_failed_status_ingest_messages_never_persists_feishu_placeholder(self):
+    def test_build_failed_status_ingest_messages_clears_placeholder_and_marks_image_failed(self):
         messages = _build_failed_status_ingest_messages([
             {
                 "feishuMsgId": "placeholder-msg",
                 "imageKey": "img-1",
                 "content": "\u8bf7\u5347\u7ea7\u81f3\u6700\u65b0\u7248\u672c\u5ba2\u6237\u7aef\uff0c\u4ee5\u67e5\u770b\u5185\u5bb9",
+                "createdAt": "2026-10-26T05:37:04Z",
+                "terminalReason": "resource_deleted",
             },
         ])
 
-        self.assertEqual(messages, [])
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0]["feishuMsgId"], "placeholder-msg")
+        self.assertEqual(messages[0]["content"], "")
+        self.assertEqual(messages[0]["images"], [
+            {"imageKey": "img-1", "ocrText": "", "ocrStatus": "resource_deleted"},
+        ])
 
     @patch("ocr_queue_consumer.report_admin_reprocess_entries")
     @patch("ocr_queue_consumer.ingest_to_msgflowweb", return_value=True)
+    @patch("ocr_queue_consumer._sync_terminal_image_statuses", return_value=True)
     @patch("ocr_queue_consumer.update_message_state")
     def test_terminal_resource_failure_updates_state_and_database_status(
-        self, mock_update_state, mock_ingest, _mock_report
+        self, mock_update_state, _mock_sync_status, mock_ingest, _mock_report
     ):
         entry = {
             "feishuMsgId": "msg-deleted",
@@ -148,7 +189,29 @@ class OcrQueueConsumerTests(unittest.TestCase):
         payload = mock_ingest.call_args.args[2]
         self.assertEqual(payload[0]["feishuMsgId"], "msg-deleted")
         self.assertEqual(payload[0]["content"], "card text")
-        self.assertEqual(payload[0]["images"][0]["ocrStatus"], "failed")
+        self.assertEqual(payload[0]["images"][0]["ocrStatus"], "resource_deleted")
+
+    @patch("ocr_queue_consumer.report_admin_reprocess_entries")
+    @patch("ocr_queue_consumer.ingest_to_msgflowweb", return_value=True)
+    @patch("ocr_queue_consumer._sync_terminal_image_statuses", return_value=True)
+    @patch("ocr_queue_consumer.update_message_state")
+    def test_terminal_placeholder_is_cleared_before_ingest(
+        self, _mock_update_state, mock_sync_status, mock_ingest, _mock_report
+    ):
+        entry = {
+            "feishuMsgId": "msg-placeholder",
+            "imageKey": "img-deleted",
+            "content": "\u8bf7\u5347\u7ea7\u81f3\u6700\u65b0\u7248\u672c\u5ba2\u6237\u7aef\uff0c\u4ee5\u67e5\u770b\u5185\u5bb9",
+            "createdAt": "2026-10-26T05:37:04Z",
+            "terminalReason": "resource_deleted",
+        }
+
+        ocr_queue_consumer._record_terminal_download_failures("channel-1", [entry], {}, "demo")
+
+        mock_sync_status.assert_called_once()
+        payload = mock_ingest.call_args.args[2]
+        self.assertEqual(payload[0]["content"], "")
+
 
     @patch("ocr_queue_consumer.save_ocr_retry_outbox_preserving_new")
     @patch("ocr_queue_consumer.save_ocr_failed_outbox")

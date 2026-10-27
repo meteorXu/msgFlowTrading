@@ -1,7 +1,13 @@
 """Shared payload contract for msgFlowWeb /api/ingest."""
 
 INGEST_CONTRACT_VERSION = 1
-VALID_OCR_STATUSES = {"success", "failed", "pending"}
+VALID_OCR_STATUSES = {
+    "success",
+    "failed",
+    "pending",
+    "resource_deleted",
+    "resource_permission_failed",
+}
 
 
 def _clean_string(value):

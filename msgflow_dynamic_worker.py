@@ -13,30 +13,54 @@ BASE_DIR = Path(__file__).parent.resolve()
 MSGFLOW_SCRIPT = BASE_DIR / "msgflowtrading.py"
 SYNC_CONFIG_FILE = BASE_DIR / "sync_config.json"
 API_BASE = os.environ.get("MSGFLOW_API_BASE", "https://msgflow.vip")
-SETTINGS_API = f"{API_BASE}/api/admin/settings"
+SETTINGS_API = f"{API_BASE}/api/internal/settings/fetch-interval"
 CHANNELS_SYNC_API = f"{API_BASE}/api/admin/channels/sync"
 DEFAULT_INTERVAL = 300  # 5 minutes default
-CONFIG_CHECK_INTERVAL = 60  # Check for config changes every 60 seconds
+CONFIG_CHECK_INTERVAL = 85200  # Revalidate before 24h, allowing for a 10-minute fetch run
 IS_WINDOWS = sys.platform == "win32"
 
-def get_fetch_interval():
-    """Fetch the configured interval from admin settings API."""
-    print(f"[Worker] Fetching settings from {SETTINGS_API}...", flush=True)
+def get_ingest_token():
+    """Read the existing internal API credential without logging its value."""
+    token = os.environ.get("INGEST_SECRET", "").strip()
+    if token:
+        return token
+
     try:
-        response = requests.get(SETTINGS_API, timeout=10)
+        with open(SYNC_CONFIG_FILE, "r", encoding="utf-8") as config_file:
+            config = json.load(config_file)
+        return str(config.get("msgflowweb_ingest_token") or "").strip()
+    except (OSError, ValueError, TypeError):
+        return ""
+
+def get_fetch_interval(current_interval=None, etag=None):
+    """Fetch the single scheduler setting, retaining the last good value on errors."""
+    print(f"[Worker] Fetching settings from {SETTINGS_API}...", flush=True)
+    token = get_ingest_token()
+    if not token:
+        print("[Worker] Settings API credential is not configured; retaining current interval", flush=True)
+        return current_interval or DEFAULT_INTERVAL, etag
+
+    headers = {"Authorization": f"Bearer {token}"}
+    if etag:
+        headers["If-None-Match"] = etag
+
+    try:
+        response = requests.get(SETTINGS_API, headers=headers, timeout=10)
         print(f"[Worker] Settings response: HTTP {response.status_code}", flush=True)
+        if response.status_code == 304:
+            return current_interval or DEFAULT_INTERVAL, response.headers.get("ETag", etag)
+
         if response.status_code == 200:
             settings = response.json()
             interval = settings.get("fetch_interval_seconds")
-            if interval:
-                print(f"[Worker] Got interval: {interval}s", flush=True)
-                return int(interval)
-            else:
-                print(f"[Worker] No fetch_interval_seconds in response, using default", flush=True)
+            parsed_interval = int(interval)
+            if parsed_interval > 0:
+                print(f"[Worker] Got interval: {parsed_interval}s", flush=True)
+                return parsed_interval, response.headers.get("ETag", etag)
+            print("[Worker] Invalid fetch interval; retaining current value", flush=True)
     except Exception as e:
         print(f"[Worker] Failed to fetch settings: {e}", flush=True)
-        print(f"[Worker] Using default interval: {DEFAULT_INTERVAL}s", flush=True)
-    return DEFAULT_INTERVAL
+    return current_interval or DEFAULT_INTERVAL, etag
 
 def sync_channels():
     """Sync channel configuration from Web admin API."""
@@ -125,7 +149,7 @@ def main():
     sys.stdout.flush()
 
     print(f"[Worker] Step 1: Getting fetch interval...", flush=True)
-    current_interval = get_fetch_interval()
+    current_interval, settings_etag = get_fetch_interval()
     print(f"[Worker] Initial fetch interval: {current_interval}s", flush=True)
     print(f"[Worker] Step 2: Entering main loop...", flush=True)
     sys.stdout.flush()
@@ -138,7 +162,7 @@ def main():
 
         # Check for config updates periodically
         if now - last_config_check >= CONFIG_CHECK_INTERVAL:
-            new_interval = get_fetch_interval()
+            new_interval, settings_etag = get_fetch_interval(current_interval, settings_etag)
             if new_interval != current_interval:
                 print(f"[Worker] Interval changed: {current_interval}s -> {new_interval}s")
                 current_interval = new_interval

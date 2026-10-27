@@ -12,6 +12,7 @@ class IngestContractTests(unittest.TestCase):
             images=[
                 {"imageKey": "img-1", "ocrText": "text", "ocrStatus": "success"},
                 {"imageKey": "img-2", "ocrStatus": "unknown"},
+                {"imageKey": "img-3", "ocrStatus": "resource_deleted"},
             ],
             links=[
                 {"url": "https://example.com/a", "urlType": "docx", "fetchStatus": "success"},
@@ -21,6 +22,7 @@ class IngestContractTests(unittest.TestCase):
         self.assertEqual(message["feishuMsgId"], "msg-1")
         self.assertEqual(message["images"][0]["ocrStatus"], "success")
         self.assertEqual(message["images"][1]["ocrStatus"], "pending")
+        self.assertEqual(message["images"][2]["ocrStatus"], "resource_deleted")
         self.assertEqual(message["links"][0]["url"], "https://example.com/a")
 
     def test_build_ingest_request_wraps_channel_and_messages(self):

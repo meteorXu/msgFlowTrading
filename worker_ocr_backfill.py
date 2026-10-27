@@ -5,9 +5,7 @@ import json
 import time
 
 from ingest_contract import build_ingest_message
-
-
-FEISHU_PLACEHOLDER = "\u8bf7\u5347\u7ea7\u81f3\u6700\u65b0\u7248\u672c\u5ba2\u6237\u7aef\uff0c\u4ee5\u67e5\u770b\u5185\u5bb9"
+from worker_message_pipeline import is_feishu_placeholder
 
 
 def format_ocr_backfill_time(created_at):
@@ -45,8 +43,13 @@ def build_failed_status_ingest_messages(entries):
         msg_id = str(entry.get("feishuMsgId") or "").strip()
         image_key = str(entry.get("imageKey") or "").strip()
         content = str(entry.get("content") or "")
-        if not msg_id or not image_key or content.strip() == FEISHU_PLACEHOLDER:
+        if not msg_id or not image_key:
             continue
+        if is_feishu_placeholder(content):
+            content = ""
+        status = str(entry.get("terminalReason") or "failed")
+        if status not in {"resource_deleted", "resource_permission_failed"}:
+            status = "failed"
         payload = messages_by_id.setdefault(
             msg_id,
             build_ingest_message(
@@ -59,7 +62,7 @@ def build_failed_status_ingest_messages(entries):
         payload["images"].append({
             "imageKey": image_key,
             "ocrText": "",
-            "ocrStatus": "failed",
+            "ocrStatus": status,
         })
     return list(messages_by_id.values())
 
