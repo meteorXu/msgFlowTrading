@@ -14,10 +14,10 @@ from ocr_image_pipeline import has_ocr_text, image_ingest_entry, normalize_ocr_t
 
 TEXT_SELF_SUFFICIENT_PATTERNS = (
     r"https?://",
-    r"缃戠洏",
-    r"鎻愬彇鐮?",
-    r"瀵嗙爜\s*[:锛歖]",
-    r"浜岀淮鐮?",
+    r"网盘",
+    r"提取码",
+    r"密码\s*[:：]",
+    r"二维码",
 )
 TIME_HEAD_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[^\d]\d{2}:\d{2}(?::\d{2})?\b")
 BAIDU_PAN_RE = re.compile(r"(?:https?://)?pan\.baidu\.com/[^\s]*", re.IGNORECASE)
@@ -140,14 +140,8 @@ def build_final_message_text(raw_text, image_keys, image_ocr_results):
     return "\n".join(parts).strip()
 
 
-def collect_ingest_links(raw_links, clean_text, seen_urls, url_pattern_res):
+def collect_ingest_links(raw_links, clean_text, url_pattern_res):
     urls_in_clean = extract_urls(clean_text)
-    seen_urls_changed = False
-    for url in urls_in_clean:
-        if url not in seen_urls:
-            seen_urls.add(url)
-            seen_urls_changed = True
-
     ingest_links = [
         entry for entry in raw_links
         if not is_filtered_link(entry.get("url", ""), url_pattern_res)
@@ -156,7 +150,7 @@ def collect_ingest_links(raw_links, clean_text, seen_urls, url_pattern_res):
     for url in urls_in_clean:
         append_link(url, ingest_links, ingest_link_seen, source="clean_text")
 
-    return ingest_links, len(urls_in_clean), seen_urls_changed
+    return ingest_links, len(urls_in_clean)
 
 
 def build_image_ingest_entries(image_keys, ocr_retry_enabled, image_ocr_results):

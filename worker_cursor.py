@@ -45,3 +45,8 @@ def resume_start_time(create_time):
     if not is_valid_create_time(create_time):
         return None
     return str(int(str(create_time)[:10]) + 2)
+
+
+def should_advance_after_delivery(push_required, push_failed):
+    """Allow polling to advance only after required webhook delivery succeeds."""
+    return not push_required or not push_failed

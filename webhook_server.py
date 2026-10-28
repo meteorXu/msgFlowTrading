@@ -7,19 +7,20 @@ GitLab/GitHub webhook 服务器 - 自动部署 msgflowtrading
 from flask import Flask, request, jsonify
 import subprocess
 import os
-import hmac
-import hashlib
 import logging
 from datetime import datetime
 import threading
 import time
+from webhook_auth import verify_signature, verify_token
 
 app = Flask(__name__)
 
 # 配置
 SERVER_PATH = "/app/msgflowtrading"
 GIT_BRANCH = "master"
-WEBHOOK_SECRET = "msgflow-2024-secret"  # 需要与 Git 平台设置的 secret 一致
+WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "").strip()
+MANUAL_DEPLOY_TOKEN = os.environ.get("MANUAL_DEPLOY_TOKEN", "").strip()
+SYNC_TOKEN = os.environ.get("SYNC_TOKEN", "").strip()
 
 # 日志配置
 logging.basicConfig(
@@ -31,15 +32,6 @@ logging.basicConfig(
     ]
 )
 logger = logging.getLogger(__name__)
-
-def verify_signature(payload_body, signature, secret):
-    """验证 webhook 签名"""
-    expected_signature = hmac.new(
-        secret.encode(),
-        payload_body,
-        hashlib.sha256
-    ).hexdigest()
-    return hmac.compare_digest(f"sha256={expected_signature}", signature)
 
 def run_command(cmd, cwd=None):
     """执行命令"""
@@ -76,8 +68,7 @@ def gitlab_webhook():
     """GitLab webhook"""
     signature = request.headers.get('X-Gitlab-Token', '')
 
-    # 验证签名（如果设置了 webhook token）
-    if signature and not hmac.compare_digest(signature, WEBHOOK_SECRET):
+    if not verify_token(signature, WEBHOOK_SECRET):
         logger.warning("GitLab webhook 签名验证失败")
         return jsonify({"error": "Signature verification failed"}), 401
 
@@ -107,8 +98,7 @@ def github_webhook():
     signature = request.headers.get('X-Hub-Signature-256', '')
     payload_body = request.get_data()
 
-    # 验证签名
-    if signature and not verify_signature(payload_body, signature, WEBHOOK_SECRET):
+    if not verify_signature(payload_body, signature, WEBHOOK_SECRET):
         logger.warning("GitHub webhook 签名验证失败")
         return jsonify({"error": "Signature verification failed"}), 401
 
@@ -152,6 +142,10 @@ def health_check():
 @app.route('/deploy/manual', methods=['POST'])
 def manual_deploy():
     """手动触发部署"""
+    token = request.headers.get('X-Manual-Deploy-Token', '')
+    if not verify_token(token, MANUAL_DEPLOY_TOKEN):
+        logger.warning("Manual deploy authorization failed")
+        return jsonify({"error": "Unauthorized"}), 401
     threading.Thread(target=deploy, daemon=True).start()
     return jsonify({"status": "deploying"}), 202
 
@@ -188,9 +182,7 @@ def sync_channels():
     try:
         # 验证 token
         token = request.headers.get('X-Sync-Token')
-        expected_token = os.environ.get('SYNC_TOKEN', 'msgflow-sync-2024')
-
-        if token != expected_token:
+        if not verify_token(token, SYNC_TOKEN):
             logger.warning(f"Channels 同步请求 token 验证失败")
             return jsonify({"error": "Unauthorized"}), 401
 

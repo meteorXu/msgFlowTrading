@@ -47,18 +47,23 @@ class WorkerMessagePipelineTests(unittest.TestCase):
         )
 
     def test_collect_ingest_links_filters_raw_and_adds_clean_text_links(self):
-        seen_urls = set()
-        links, clean_count, changed = collect_ingest_links(
+        links, clean_count = collect_ingest_links(
             [{"url": "https://blocked.example/a", "fetchStatus": "skipped"}],
             "正文 https://kept.example/b",
-            seen_urls,
             [re.compile(r"https?://blocked\.example[^\s]*")],
         )
 
         self.assertEqual(clean_count, 1)
-        self.assertTrue(changed)
         self.assertEqual([link["url"] for link in links], ["https://kept.example/b"])
-        self.assertEqual(seen_urls, {"https://kept.example/b"})
+
+    def test_same_url_in_a_later_message_is_preserved(self):
+        raw_links = [{"url": "https://example.com/share", "fetchStatus": "skipped"}]
+        filters = []
+
+        first, _ = collect_ingest_links(raw_links, "", filters)
+        later, _ = collect_ingest_links(raw_links, "", filters)
+
+        self.assertEqual(first, later)
 
     def test_baidu_pan_link_is_preserved_despite_stale_filter_config(self):
         configured = ["pan.baidu.com", "blocked.example"]
@@ -69,13 +74,12 @@ class WorkerMessagePipelineTests(unittest.TestCase):
         ]
         original = "正文 https://pan.baidu.com/s/abc123 https://blocked.example/remove"
         cleaned = clean_text(original, url_patterns=patterns, url_pattern_res=compiled)
-        links, _, _ = collect_ingest_links(
+        links, _ = collect_ingest_links(
             [
                 {"url": "https://pan.baidu.com/s/abc123"},
                 {"url": "https://blocked.example/remove"},
             ],
             cleaned,
-            set(),
             compiled,
         )
 
@@ -194,8 +198,12 @@ class WorkerMessagePipelineTests(unittest.TestCase):
 
     def test_text_self_sufficient_requires_length_and_info_pattern(self):
         self.assertFalse(text_self_sufficient("https://a.co"))
-        self.assertFalse(text_self_sufficient("杩欐槸涓€娈佃冻澶熼暱浣嗘病鏈夊叧閿俊鎭殑鏂囨湰"))
-        self.assertTrue(text_self_sufficient("鎻愬彇鐮?1234 https://example.com"))
+        self.assertFalse(text_self_sufficient("这是一段足够长但没有关键信息的文本"))
+        self.assertTrue(text_self_sufficient("提取码 1234 请及时保存并使用"))
+        self.assertTrue(text_self_sufficient("本次分享文件请前往网盘查看和下载内容"))
+        self.assertTrue(text_self_sufficient("密码：abc123 请妥善保管并尽快使用"))
+        self.assertTrue(text_self_sufficient("扫描二维码即可查看完整内容并获取详细说明"))
+        self.assertFalse(text_self_sufficient("鎻愬彇鐮?1234 请及时保存并使用"))
 
     def test_text_self_sufficient_patterns_are_valid_regexes(self):
         for pattern in TEXT_SELF_SUFFICIENT_PATTERNS:

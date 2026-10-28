@@ -30,7 +30,7 @@ Only `/app/msgflowtrading` is the Trading Git checkout and runtime tree. Do not 
 
 1. Check the actual systemd `WorkingDirectory` and `ExecStart`.
 2. Check the target is a Git checkout, its remote, branch, ownership, and current commit.
-3. Back up `.env`, `sync_config.json`, `tmp_state`, and logs.
+3. Back up `.env`, `sync_config.json`, persistent `tmp_state` state, and logs. Exclude runtime lease files (`*.lease.json`, `*.lease.lock`, `*.stale.*`) and interrupted atomic-write leftovers (`*.tmp`); they are not portable deployment state and can disappear while services stop.
 4. Stop both systemd services.
 5. Terminate leftover Trading, worker, OCR consumer, and lark-cli children owned by the target tree.
 6. Fetch and hard-reset the target checkout to `origin/master`.
@@ -40,6 +40,8 @@ Only `/app/msgflowtrading` is the Trading Git checkout and runtime tree. Do not 
 10. Verify settings, lark-cli fetch, text ingest, image download, OCR, cleaned OCR ingest, and database counts.
 
 Never run `git reset --hard` before backing up server-owned runtime state. Never report deployment success from `systemctl is-active` alone.
+
+If a deployment backup reports `cp: cannot stat ...tmp_state/...lease.json`, treat it as a runtime-file race. Lease files, their lock companions, and interrupted atomic-write leftovers are ephemeral coordination state; stop services, remove them after confirming the worker children stopped, back up only persistent `tmp_state` files, and do not restore those ephemeral files.
 
 ## Pipeline diagnosis
 

@@ -28,13 +28,31 @@ for _ in {1..20}; do
   sleep 1
 done
 pkill -KILL -f "$APP_DIR/(msgflow_dynamic_worker|msgflowtrading|msgflow_worker|ocr_queue_consumer)\.py" || true
-for item in .env sync_config.json tmp_state; do
+if [[ -d "$APP_DIR/tmp_state" ]]; then
+  find "$APP_DIR/tmp_state" -maxdepth 1 -type f \
+    \( -name '*.lease.json' -o -name '*.lease.lock' -o -name '*.stale.*' -o -name '*.tmp' \) \
+    -delete || log "warning: could not clean ephemeral tmp_state files"
+fi
+for item in .env sync_config.json; do
   if [[ -e "$APP_DIR/$item" ]]; then
     cp -a "$APP_DIR/$item" "$STATE_BACKUP/" || {
       log "warning: could not back up $APP_DIR/$item; continuing with stopped services"
     }
   fi
 done
+if [[ -d "$APP_DIR/tmp_state" ]]; then
+  mkdir -p "$STATE_BACKUP/tmp_state"
+  # Leases and atomic-write leftovers are runtime coordination files. They are
+  # intentionally not carried across a deployment and may disappear mid-copy.
+  rsync -a \
+    --exclude='*.lease.json' \
+    --exclude='*.lease.lock' \
+    --exclude='*.stale.*' \
+    --exclude='*.tmp' \
+    "$APP_DIR/tmp_state/" "$STATE_BACKUP/tmp_state/" || {
+      log "warning: could not fully back up persistent tmp_state; continuing with stopped services"
+    }
+fi
 if [[ -n "$SOURCE_DIR" ]]; then
   log "syncing staged source $SOURCE_DIR"
   rsync -a --exclude=.env --exclude=sync_config.json --exclude=tmp_state/ --exclude=logs/ "$SOURCE_DIR/" "$APP_DIR/"
@@ -43,12 +61,21 @@ else
   git -C "$APP_DIR" fetch --prune origin master
   git -C "$APP_DIR" reset --hard origin/master
 fi
-for item in .env sync_config.json tmp_state; do
+for item in .env sync_config.json; do
   if [[ -e "$STATE_BACKUP/$item" ]]; then
     rm -rf "$APP_DIR/$item"
     cp -a "$STATE_BACKUP/$item" "$APP_DIR/"
   fi
 done
+if [[ -d "$STATE_BACKUP/tmp_state" ]]; then
+  mkdir -p "$APP_DIR/tmp_state"
+  rsync -a \
+    --exclude='*.lease.json' \
+    --exclude='*.lease.lock' \
+    --exclude='*.stale.*' \
+    --exclude='*.tmp' \
+    "$STATE_BACKUP/tmp_state/" "$APP_DIR/tmp_state/"
+fi
 chmod 600 "$APP_DIR/.env" 2>/dev/null || true
 chown -R root:root "$APP_DIR"
 systemctl daemon-reload

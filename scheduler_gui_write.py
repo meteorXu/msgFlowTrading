@@ -330,8 +330,7 @@ function Show-AdvancedDialog {
                     $cursorFile = Join-Path $STATE_DIR "${cid}_cursor.txt"
                     $bakFile = Join-Path $STATE_DIR "${cid}_cursor.txt.bak"
                     $tmpFile = Join-Path $STATE_DIR "${cid}_processed.tmp"
-                    $urlsFile = Join-Path $STATE_DIR "${cid}_urls.txt"
-                    foreach ($f in @($cursorFile, $bakFile, $tmpFile, $urlsFile)) {
+                    foreach ($f in @($cursorFile, $bakFile, $tmpFile)) {
                         if (Test-Path $f) {
                             Remove-Item $f -Force
                             Log "Deleted: $f"

@@ -79,10 +79,10 @@ msgFlowTrading 从指定的飞书群拉取消息，解析富文本（含图片 O
 - 每个 chat_id 独立维护自己的 cursor，独立拉取消息
 - 支持 per-chat 自定义群名称（`chat_group_name`），用于卡片头部标签
 
-### 9. 全局 URL 去重
+### 9. 链接采集
 
-- 跨消息、跨 session 持久化去重集合（`tmp_state/{chat_id}_urls.txt`）
-- 同一 URL 只在首次出现时发送，避免重复推送
+- 从消息正文和原始链接结构中收集入库链接，并应用配置的 URL 过滤规则
+- 不跨消息过滤重复 URL；每条消息保留自身链接及来源上下文
 
 ### 10. LLM / OCR 日志
 

@@ -77,6 +77,7 @@ from worker_message_list import (
 )
 from worker_cursor import (
     parse_cursor_file,
+    should_advance_after_delivery,
     write_cursor_file,
     write_valid_cursor_file,
 )
@@ -92,7 +93,6 @@ from worker_ocr_outbox import (
     ocr_retry_entry_key,
     save_ocr_retry_outbox_preserving_new,
 )
-from worker_url_seen import load_seen_urls, save_seen_urls
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 sys.stderr.reconfigure(encoding='utf-8', errors='replace')
@@ -673,16 +673,10 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
     chat_group_name: 用于多 chat_id 时卡片头部的来源群名称显示"""
     cur = STATE_DIR / f"{chat_id}_cursor.txt"
     tmp = STATE_DIR / f"{chat_id}_processed.tmp"
-    url_seen = STATE_DIR / f"{chat_id}_urls.txt"
 
     last_id, last_ct = parse_cursor_file(cur)
     last_id = last_id or ""
     last_ct = last_ct or ""
-
-    # 全局URL去重集合(跨消息、跨session持久化)
-    # 限制最大条数防止 OOM，超出时清理最旧的一半
-    seen_urls = load_seen_urls(url_seen)
-    seen_urls_changed = False
 
     if not last_id:
         # 首次运行:用 init_time 找到 >= init_time 的最早消息作为起点
@@ -745,6 +739,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
     count = 0
     header_label = chat_group_name if len(_normalize_chat_ids(task.get("chat_ids", []))) > 1 else None
     ingest_only = bool(task.get("channelUuid")) and not webhooks
+    push_required = bool(webhooks and _webhook_allowed(group_name))
 
     # URL 过滤：支持任务级别的 skip_url_filters 例外
     skip_url_filters = task.get("skip_url_filters", False)
@@ -790,6 +785,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             has_more = False
             break
 
+        retry_page = False
         for item in items:
             msg_id = item.get("message_id", "")
             ct = item.get("create_time", "") or ""
@@ -899,13 +895,11 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     _write_cursor(cur, msg_id, ct)
                 continue
 
-            ingest_links, clean_link_count, links_changed = collect_ingest_links(
+            ingest_links, clean_link_count = collect_ingest_links(
                 raw_links,
                 clean,
-                seen_urls,
                 url_pattern_res,
             )
-            seen_urls_changed = seen_urls_changed or links_changed
             if ingest_links:
                 print(
                     f"[{tid}] Chat {chat_id} ingest links msg={msg_id} "
@@ -952,36 +946,50 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                 _enqueue_ocr_retry_entries(channel_uuid, failed_ocr_entries)
 
             # 拆分段落，逐段发卡
+            push_failed = False
+            push_attempted = False
             paragraphs = split_paragraphs(clean) if clean else []
             for para_idx, para in enumerate(paragraphs):
                 # 判断文本是否已含时间格式（避免重复加时间 head）
                 # 匹配纯时间格式如 2026-05-29 15:24:42 或 2026-05-29 15:24
                 skip_time_head = message_has_time_head(para)
-                if webhooks and _webhook_allowed(group_name):
+                if push_required:
+                    push_attempted = True
                     ok = _send_card(para, ymd_hms, webhooks, tid, group_name, header_label=header_label, skip_time_head=skip_time_head)
                     if not ok:
+                        push_failed = True
                         print(f"[{tid}] __PUSH_FAIL__")
                         update_message_state(task.get("channelUuid"), msg_id, pushed=False)
                         send_notify(f"❌ Task {tid} Webhook Fail\n\n{group_name}\nmsg_id={msg_id}", notify_ids=notify_ids)
                     else:
                         print(f"[{tid}] __PUSH_OK__")
-                        update_message_state(task.get("channelUuid"), msg_id, pushed=True)
                 else:
                     print(f"[{tid}] __PUSH_SKIP__ no webhook configured")
                 count += 1
                 print(f"[{tid}] Chat {chat_id} sent card: msg={_log_msg_id(msg_id)}")
 
+            if push_attempted:
+                update_message_state(
+                    task.get("channelUuid"),
+                    msg_id,
+                    pushed=not push_failed,
+                )
+
             # 每条消息处理完成后写入 cursor
-            if msg_id:
+            if msg_id and should_advance_after_delivery(push_required and push_attempted, push_failed):
                 _write_cursor(cur, msg_id, ct)
+            elif msg_id:
+                print(f"[{tid}] Chat {chat_id} cursor deferred after webhook failure: msg={_log_msg_id(msg_id)}")
+                retry_page = True
+                break
+        if retry_page:
+            print(f"[{tid}] Chat {chat_id} stopping page after delivery failure; page will retry")
+            break
         page = r.get("data", {}).get("page_token", "")
         has_more = r.get("data", {}).get("has_more", False)
         if not has_more:
             break
         time.sleep(0.2)
-
-    if seen_urls_changed:
-        save_seen_urls(url_seen, seen_urls)
 
     return count
 

@@ -55,6 +55,31 @@ class StateStoreCorruptOutboxTests(unittest.TestCase):
             state_store.STATE_DIR = original_state_dir
             shutil.rmtree(td, ignore_errors=True)
 
+    def test_cleanup_zombie_entries_covers_retry_and_failed_outboxes(self):
+        original_state_dir = state_store.STATE_DIR
+        td = Path.cwd() / f"tmp_state_store_test_{next(tempfile._get_candidate_names())}"
+        prefixes = ("ocr_retry_outbox_", "ocr_failed_outbox_")
+        try:
+            td.mkdir(parents=True, exist_ok=True)
+            state_store.STATE_DIR = td
+            for prefix in prefixes:
+                (td / f"{prefix}channel-1.json").write_text(
+                    json.dumps([
+                        {"imageKey": "zombie", "attempts": 100},
+                        {"imageKey": "live", "attempts": 99},
+                    ]),
+                    encoding="utf-8",
+                )
+
+            state_store.cleanup_zombie_ocr_outboxes()
+
+            for prefix in prefixes:
+                saved = json.loads((td / f"{prefix}channel-1.json").read_text(encoding="utf-8"))
+                self.assertEqual([entry["imageKey"] for entry in saved], ["live"])
+        finally:
+            state_store.STATE_DIR = original_state_dir
+            shutil.rmtree(td, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

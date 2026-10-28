@@ -6,6 +6,7 @@ from worker_cursor import (
     is_valid_create_time,
     parse_cursor_file,
     resume_start_time,
+    should_advance_after_delivery,
     write_cursor_file,
     write_valid_cursor_file,
 )
@@ -50,6 +51,11 @@ class WorkerCursorTests(unittest.TestCase):
             path = Path(td) / "cursor.txt"
             write_cursor_file(path, "msg-1", "1719123456789")
             self.assertEqual(path.read_text(encoding="utf-8"), "msg-1|1719123456789")
+
+    def test_delivery_failure_blocks_cursor_advance_only_when_delivery_is_required(self):
+        self.assertFalse(should_advance_after_delivery(True, True))
+        self.assertTrue(should_advance_after_delivery(True, False))
+        self.assertTrue(should_advance_after_delivery(False, True))
 
 
 if __name__ == "__main__":

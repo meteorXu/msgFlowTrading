@@ -333,6 +333,45 @@ def run_worker(tid, group_name, task):
 
     return tid, group_name, exit_code, output
 
+
+def summarize_worker_output(outputs):
+    summary = {
+        "fetched": 0,
+        "pushed": 0,
+        "push_failed": 0,
+        "push_attempted": 0,
+        "push_skipped": 0,
+        "ingested": 0,
+        "ingest_skipped": 0,
+        "ocr_success": 0,
+        "ocr_failed": 0,
+        "quota_blocked": 0,
+    }
+    for output in outputs:
+        summary["fetched"] += output.count("__FETCHED__")
+        summary["pushed"] += output.count("__PUSH_OK__")
+        summary["push_failed"] += output.count("__PUSH_FAIL__")
+        summary["push_skipped"] += output.count("__PUSH_SKIP__")
+        summary["ingested"] += sum(
+            int(new_count)
+            for new_count, _ in re.findall(r"msgflowweb\s+(\d+)\s+new,\s+(\d+)\s+skip", output)
+        )
+        summary["ingest_skipped"] += sum(
+            int(skip_count)
+            for _, skip_count in re.findall(r"msgflowweb\s+(\d+)\s+new,\s+(\d+)\s+skip", output)
+        )
+        summary["ocr_success"] += output.count("success provider=siliconflow")
+        summary["quota_blocked"] += output.count("siliconflow breaker pause armed")
+        summary["ocr_failed"] += sum(
+            int(errors)
+            for _, errors in re.findall(r"BATCH SUMMARY.*?success=(\d+)\s+error=(\d+)", output)
+        )
+
+    # Delivery markers are emitted per webhook card paragraph, not per source message.
+    summary["push_attempted"] = summary["pushed"] + summary["push_failed"]
+    return summary
+
+
 def run_batch(interval):
     """并行跑完全部 task，失败计数达到 10 则禁用该 task"""
     with open(CONFIG_FILE, encoding="utf-8-sig") as f:
@@ -394,34 +433,17 @@ def run_batch(interval):
                 log(f"[msgflowtrading] Task {tid} [{group_name}] ERROR: {e}")
                 results.append((tid, group_name, -1, str(e)))
 
-    summary = {
-        "fetched": 0,
-        "pushed": 0,
-        "push_failed": 0,
-        "ingested": 0,
-        "ingest_skipped": 0,
-        "ocr_success": 0,
-        "ocr_failed": 0,
-        "quota_blocked": 0,
-    }
-    for _, _, _, output in results:
-        summary["fetched"] += output.count("__FETCHED__")
-        summary["pushed"] += output.count("__PUSH_OK__")
-        summary["push_failed"] += output.count("__PUSH_FAIL__")
-        summary["ocr_success"] += output.count("success provider=siliconflow")
-        summary["quota_blocked"] += output.count("siliconflow breaker pause armed")
-        for new_count, skip_count in re.findall(r"msgflowweb\s+(\d+)\s+new,\s+(\d+)\s+skip", output):
-            summary["ingested"] += int(new_count)
-            summary["ingest_skipped"] += int(skip_count)
-        for _, errors in re.findall(r"BATCH SUMMARY.*?success=(\d+)\s+error=(\d+)", output):
-            summary["ocr_failed"] += int(errors)
+    summary = summarize_worker_output(output for _, _, _, output in results)
 
     log(
         "__BATCH_SUMMARY__ "
         + " ".join(f"{key}={value}" for key, value in summary.items())
     )
     if pending and summary["pushed"] == 0 and summary["ingested"] == 0:
-        log("[WATCHDOG] no PUSH_OK or INGEST_NEW in this batch")
+        log(
+            "[WATCHDOG] no successful webhook delivery or message ingest in this batch "
+            f"(push_attempted={summary['push_attempted']}, push_skipped={summary['push_skipped']})"
+        )
 
     # 分析每条 output，更新 fail_count / enable
     for tid, group_name, code, output in results:

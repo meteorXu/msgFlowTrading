@@ -10,10 +10,31 @@ import time
 import uuid
 from contextlib import contextmanager
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows keeps the exclusive-create fallback.
+    fcntl = None
+
+
+@contextmanager
+def _lease_guard(lock_path, exclusive=True):
+    """Serialize stale-lease inspection and replacement on POSIX."""
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if fcntl is not None:
+            operation = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+            fcntl.flock(fd, operation)
+        yield
+    finally:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
 
 @contextmanager
 def chat_file_lock(state_dir, chat_id):
     lease_path = state_dir / f"{chat_id}.lease.json"
+    guard_path = state_dir / f"{chat_id}.lease.lock"
     lease_ttl = int(os.environ.get("MSGFLOW_LEASE_TTL_SEC", "420"))
     heartbeat_sec = max(5, min(60, lease_ttl // 4))
     owner = f"{socket.gethostname()}:{os.getpid()}:{threading.get_ident()}:{uuid.uuid4().hex}"
@@ -48,7 +69,7 @@ def chat_file_lock(state_dir, chat_id):
                 pass
             raise
 
-    def current_owner():
+    def read_owner_unlocked():
         try:
             data = json.loads(lease_path.read_text(encoding="utf-8-sig"))
             return data.get("owner"), float(data.get("expiresAtTs") or 0)
@@ -58,10 +79,11 @@ def chat_file_lock(state_dir, chat_id):
     def heartbeat():
         while not stop_event.wait(heartbeat_sec):
             try:
-                existing_owner, _ = current_owner()
-                if existing_owner != owner:
-                    return
-                write_lease()
+                with _lease_guard(guard_path):
+                    existing_owner, _ = read_owner_unlocked()
+                    if existing_owner != owner:
+                        return
+                    write_lease()
             except Exception as exc:
                 print(f"[LEASE] heartbeat failed chat={chat_id}: {exc}")
 
@@ -69,26 +91,32 @@ def chat_file_lock(state_dir, chat_id):
     heartbeat_thread = None
     try:
         for _ in range(3):
-            try:
-                create_lease()
-                acquired = True
+            contended = False
+            with _lease_guard(guard_path):
+                try:
+                    create_lease()
+                    acquired = True
+                except FileExistsError:
+                    existing_owner, expires_at = read_owner_unlocked()
+                    if existing_owner and expires_at > time.time():
+                        contended = True
+                    else:
+                        stale_path = lease_path.with_suffix(
+                            f".stale.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.json"
+                        )
+                        try:
+                            os.rename(lease_path, stale_path)
+                        except FileNotFoundError:
+                            continue
+                        try:
+                            stale_path.unlink()
+                        except OSError:
+                            pass
+            if acquired:
                 break
-            except FileExistsError:
-                existing_owner, expires_at = current_owner()
-                if existing_owner and expires_at > time.time():
-                    yield False
-                    return
-                stale_path = lease_path.with_suffix(
-                    f".stale.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.json"
-                )
-                try:
-                    os.rename(lease_path, stale_path)
-                except FileNotFoundError:
-                    continue
-                try:
-                    stale_path.unlink()
-                except OSError:
-                    pass
+            if contended:
+                yield False
+                return
         if not acquired:
             print(f"[LEASE] acquire contention chat={chat_id}")
             yield False
@@ -105,8 +133,9 @@ def chat_file_lock(state_dir, chat_id):
             if heartbeat_thread:
                 heartbeat_thread.join(timeout=2)
             try:
-                existing_owner, _ = current_owner()
-                if existing_owner == owner and lease_path.exists():
-                    lease_path.unlink()
+                with _lease_guard(guard_path):
+                    existing_owner, _ = read_owner_unlocked()
+                    if existing_owner == owner and lease_path.exists():
+                        lease_path.unlink()
             except Exception:
                 pass
