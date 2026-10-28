@@ -11,9 +11,6 @@ SYR_PNG_NOISE_RE = re.compile(
 )
 
 OCR_NOISE_RE = re.compile(r"图片中没有文字|该图片中没有文字")
-SHORT_LINK_RE = re.compile(
-    r"https?://(?:curl\.so|t\.co|bit\.ly|tinyurl\.com|goo\.gl)/[^\s]*"
-)
 PHONE_RE = re.compile(r"\b1[3-9]\d{9}\b")
 DEFAULT_NOISE_KEYWORDS = (
     "\u4e00\u624b\u8ba2\u9605",
@@ -139,7 +136,12 @@ def _keyword_variants(keyword):
 
 
 def clean_text(content, kws=None, url_patterns=None, url_pattern_res=None):
-    """Apply HTML, keyword, URL, OCR-noise, and phone cleanup."""
+    """Apply text cleanup while preserving all valid URLs.
+
+    URL filter arguments remain accepted for configuration compatibility, but
+    ingest no longer drops links by domain or short-link provider.
+    """
+    del url_patterns, url_pattern_res
     content = sanitize_html_text(content)
     """过滤关键词、URL、OCR 失效提示和手机号,返回干净文本"""
     content = OCR_NOISE_RE.sub("", content)
@@ -166,14 +168,6 @@ def clean_text(content, kws=None, url_patterns=None, url_pattern_res=None):
             for variant in _keyword_variants(k):
                 content = content.replace(variant, "")
 
-    if url_pattern_res:
-        for url_re in url_pattern_res:
-            content = url_re.sub("", content)
-    elif url_patterns:
-        for pat in url_patterns:
-            content = re.sub(r"https?://" + re.escape(pat) + r"[^\s]*", "", content)
-
-    content = SHORT_LINK_RE.sub("", content)
     content = PHONE_RE.sub("****_mask****", content)
     content = "\n".join(
         line for line in content.splitlines() if not NOISE_ONLY_LINE_RE.fullmatch(line)

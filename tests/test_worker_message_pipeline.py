@@ -20,6 +20,7 @@ from worker_message_pipeline import (
     TEXT_SELF_SUFFICIENT_PATTERNS,
     text_self_sufficient,
     is_feishu_placeholder,
+    normalize_image_placeholder_text,
 )
 from content_filter import clean_text
 from ocr_image_pipeline import LEGACY_IMAGE_PLACEHOLDER, image_ingest_entry
@@ -30,6 +31,28 @@ class WorkerMessagePipelineTests(unittest.TestCase):
         self.assertTrue(is_feishu_placeholder("图片"))
         self.assertTrue(is_feishu_placeholder("\n 图片 \n"))
         self.assertFalse(is_feishu_placeholder("图片内容见下方"))
+
+    def test_standalone_image_placeholder_is_cleared_without_removing_prose(self):
+        self.assertEqual(normalize_image_placeholder_text(" 图片\n"), "")
+        self.assertEqual(normalize_image_placeholder_text("图片内容见下方"), "图片内容见下方")
+
+    def test_image_placeholder_payload_keeps_image_pending_with_empty_content(self):
+        content = normalize_image_placeholder_text("图片")
+        payload, _, _ = build_message_ingest_payload(
+            "msg-image-placeholder",
+            content,
+            "1793010000000",
+            ["img-placeholder"],
+            True,
+            {"img-placeholder": None},
+            [],
+        )
+
+        self.assertEqual(payload["content"], "")
+        self.assertEqual(
+            payload["images"],
+            [{"imageKey": "img-placeholder", "ocrText": "", "ocrStatus": "pending"}],
+        )
 
     def test_build_final_message_text_omits_image_placeholder_when_no_text(self):
         self.assertEqual(build_final_message_text("", ["img-1"], {"img-1": None}), "")
@@ -46,7 +69,7 @@ class WorkerMessagePipelineTests(unittest.TestCase):
             "正文",
         )
 
-    def test_collect_ingest_links_filters_raw_and_adds_clean_text_links(self):
+    def test_collect_ingest_links_preserves_raw_and_adds_clean_text_links(self):
         links, clean_count = collect_ingest_links(
             [{"url": "https://blocked.example/a", "fetchStatus": "skipped"}],
             "正文 https://kept.example/b",
@@ -54,7 +77,10 @@ class WorkerMessagePipelineTests(unittest.TestCase):
         )
 
         self.assertEqual(clean_count, 1)
-        self.assertEqual([link["url"] for link in links], ["https://kept.example/b"])
+        self.assertEqual(
+            [link["url"] for link in links],
+            ["https://blocked.example/a", "https://kept.example/b"],
+        )
 
     def test_same_url_in_a_later_message_is_preserved(self):
         raw_links = [{"url": "https://example.com/share", "fetchStatus": "skipped"}]
@@ -65,14 +91,17 @@ class WorkerMessagePipelineTests(unittest.TestCase):
 
         self.assertEqual(first, later)
 
-    def test_baidu_pan_link_is_preserved_despite_stale_filter_config(self):
-        configured = ["pan.baidu.com", "blocked.example"]
+    def test_all_links_are_preserved_despite_stale_domain_and_short_link_config(self):
+        configured = ["pan.baidu.com", "blocked.example", "bit.ly"]
         patterns = active_url_filter_patterns(configured)
         compiled = [
             re.compile(r"https?://" + re.escape(pattern) + r"[^\s]*")
-            for pattern in patterns
+            for pattern in configured
         ]
-        original = "正文 https://pan.baidu.com/s/abc123 https://blocked.example/remove"
+        original = (
+            "正文 https://pan.baidu.com/s/abc123 "
+            "https://blocked.example/remove https://bit.ly/short"
+        )
         cleaned = clean_text(original, url_patterns=patterns, url_pattern_res=compiled)
         links, _ = collect_ingest_links(
             [
@@ -83,10 +112,18 @@ class WorkerMessagePipelineTests(unittest.TestCase):
             compiled,
         )
 
-        self.assertEqual(patterns, ["blocked.example"])
+        self.assertEqual(patterns, [])
         self.assertIn("https://pan.baidu.com/s/abc123", cleaned)
-        self.assertNotIn("blocked.example", cleaned)
-        self.assertEqual([item["url"] for item in links], ["https://pan.baidu.com/s/abc123"])
+        self.assertIn("https://blocked.example/remove", cleaned)
+        self.assertIn("https://bit.ly/short", cleaned)
+        self.assertEqual(
+            [item["url"] for item in links],
+            [
+                "https://pan.baidu.com/s/abc123",
+                "https://blocked.example/remove",
+                "https://bit.ly/short",
+            ],
+        )
 
     def test_build_image_ingest_entries_marks_pending_when_retry_enabled(self):
         self.assertEqual(

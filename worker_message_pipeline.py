@@ -8,7 +8,6 @@ from ingest_contract import build_ingest_message
 from message_parser import (
     append_link,
     extract_urls,
-    is_filtered_link,
 )
 from ocr_image_pipeline import has_ocr_text, image_ingest_entry, normalize_ocr_text
 
@@ -28,6 +27,13 @@ IMAGE_PLACEHOLDER = "\u56fe\u7247"
 
 def is_feishu_placeholder(text):
     return bool(text and text.strip() in {FEISHU_PLACEHOLDER, IMAGE_PLACEHOLDER})
+
+
+def normalize_image_placeholder_text(text):
+    """Clear only a standalone image placeholder, preserving real prose."""
+    if text and text.strip() == IMAGE_PLACEHOLDER:
+        return ""
+    return text
 
 
 
@@ -58,17 +64,9 @@ def message_matches_filter_content(content, filter_content):
 
 
 def active_url_filter_patterns(url_patterns):
-    """Keep Baidu Pan URLs even when stale runtime config lists that domain."""
-    active = []
-    for pattern in url_patterns or []:
-        value = str(pattern).strip().lower()
-        host = re.sub(r"^https?://", "", value)
-        host = host.split("/", 1)[0].split(":", 1)[0]
-        host = host[4:] if host.startswith("www.") else host
-        if host == "pan.baidu.com" or host.endswith(".pan.baidu.com"):
-            continue
-        active.append(pattern)
-    return active
+    """Return no URL filters; ingest preserves all valid links."""
+    del url_patterns
+    return []
 
 
 def contains_baidu_pan_content(content, raw_links=None):
@@ -140,12 +138,9 @@ def build_final_message_text(raw_text, image_keys, image_ocr_results):
     return "\n".join(parts).strip()
 
 
-def collect_ingest_links(raw_links, clean_text, url_pattern_res):
+def collect_ingest_links(raw_links, clean_text, _url_pattern_res=None):
     urls_in_clean = extract_urls(clean_text)
-    ingest_links = [
-        entry for entry in raw_links
-        if not is_filtered_link(entry.get("url", ""), url_pattern_res)
-    ]
+    ingest_links = list(raw_links or [])
     ingest_link_seen = {entry.get("url") for entry in ingest_links}
     for url in urls_in_clean:
         append_link(url, ingest_links, ingest_link_seen, source="clean_text")

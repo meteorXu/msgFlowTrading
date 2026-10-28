@@ -61,6 +61,7 @@ from worker_message_pipeline import (
     message_matches_filter_content,
     message_created_at_iso,
     message_has_time_head,
+    normalize_image_placeholder_text,
     should_discard_empty_clean_message,
     should_skip_empty_raw_message,
     text_self_sufficient,
@@ -741,17 +742,9 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
     ingest_only = bool(task.get("channelUuid")) and not webhooks
     push_required = bool(webhooks and _webhook_allowed(group_name))
 
-    # URL 过滤：支持任务级别的 skip_url_filters 例外
-    skip_url_filters = task.get("skip_url_filters", False)
-    configured_url_patterns = filters.get("url_patterns", []) if not skip_url_filters else []
-    url_patterns = active_url_filter_patterns(configured_url_patterns)
-    url_pattern_res = [
-        re.compile(r"https?://" + re.escape(pat) + r"[^\s]*")
-        for pat in url_patterns
-    ] if url_patterns else []
-
-    if skip_url_filters:
-        print(f"[{tid}] Chat {chat_id} skip_url_filters=True, 允许所有 URL（包括百度网盘）")
+    # Ignore legacy URL blacklist settings; ingest preserves all valid links.
+    url_patterns = active_url_filter_patterns(filters.get("url_patterns", []))
+    url_pattern_res = []
 
     # 续跑：用 cursor 中存储的 create_time（不需要查 API）
     # 只接受数字格式（13 位毫秒时间戳），字符串格式（如 "2026-05-29 15:20"）则降级用 ts 或 start_time
@@ -806,6 +799,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             text_parts, image_keys, raw_links = extract_text_and_images(body_content)
             raw_text_for_check = "".join(text_parts)
             placeholder_only = is_feishu_placeholder(raw_text_for_check) and bool(image_keys)
+            raw_text_for_check = normalize_image_placeholder_text(raw_text_for_check)
             if placeholder_only:
                 print(f"[{tid}] Chat {chat_id} Feishu placeholder detected; deferring ingest until OCR: msg={_log_msg_id(msg_id)}")
                 raw_text_for_check = ""
