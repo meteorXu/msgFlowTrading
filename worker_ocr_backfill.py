@@ -5,7 +5,7 @@ import json
 import time
 
 from ingest_contract import build_ingest_message
-from worker_message_pipeline import is_feishu_placeholder
+from worker_message_pipeline import normalize_image_placeholder_text
 
 
 def format_ocr_backfill_time(created_at):
@@ -45,8 +45,7 @@ def build_failed_status_ingest_messages(entries):
         content = str(entry.get("content") or "")
         if not msg_id or not image_key:
             continue
-        if is_feishu_placeholder(content):
-            content = ""
+        content = normalize_image_placeholder_text(content)
         status = str(entry.get("terminalReason") or "failed")
         if status not in {"resource_deleted", "resource_permission_failed"}:
             status = "failed"

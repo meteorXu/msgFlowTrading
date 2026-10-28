@@ -59,12 +59,6 @@ def append_link(url, link_entries, seen_link_urls, source="raw"):
     link_entries.append(link_ingest_entry(cleaned, source=source))
 
 
-def is_filtered_link(url, url_pattern_res):
-    if not url:
-        return False
-    return any(url_re.search(url) for url_re in (url_pattern_res or []))
-
-
 def get_message_body_content(message):
     """Accept raw API messages (body.content) and CLI-normalized messages (content)."""
     if not isinstance(message, dict):

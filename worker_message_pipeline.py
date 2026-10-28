@@ -24,16 +24,29 @@ VIP_PUBLISH_GROUP_RE = re.compile("VIP\u4fe1\u606f\u53d1\u5e03\u7fa4", re.IGNORE
 
 FEISHU_PLACEHOLDER = "\u8bf7\u5347\u7ea7\u81f3\u6700\u65b0\u7248\u672c\u5ba2\u6237\u7aef\uff0c\u4ee5\u67e5\u770b\u5185\u5bb9"
 IMAGE_PLACEHOLDER = "\u56fe\u7247"
+IMAGE_PLACEHOLDER_LINE_RE = re.compile(
+    r"^\s*(?:\u56fe\u7247|\u3010[^\u3011\r\n]+\u3011\s*[:\uff1a]\s*\u56fe\u7247)\s*$"
+)
+
 
 def is_feishu_placeholder(text):
-    return bool(text and text.strip() in {FEISHU_PLACEHOLDER, IMAGE_PLACEHOLDER})
+    if not text:
+        return False
+    stripped = text.strip()
+    if stripped == FEISHU_PLACEHOLDER:
+        return True
+    lines = [line for line in stripped.splitlines() if line.strip()]
+    return bool(lines) and all(IMAGE_PLACEHOLDER_LINE_RE.fullmatch(line) for line in lines)
 
 
 def normalize_image_placeholder_text(text):
-    """Clear only a standalone image placeholder, preserving real prose."""
-    if text and text.strip() == IMAGE_PLACEHOLDER:
+    """Remove standalone image placeholder lines while preserving real prose."""
+    if not text:
+        return text
+    if str(text).strip() == FEISHU_PLACEHOLDER:
         return ""
-    return text
+    lines = [line for line in str(text).splitlines() if not IMAGE_PLACEHOLDER_LINE_RE.fullmatch(line)]
+    return "\n".join(lines).strip()
 
 
 

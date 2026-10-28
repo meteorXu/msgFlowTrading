@@ -51,6 +51,49 @@ class OcrRetryPipelineTests(unittest.TestCase):
             [{"imageKey": "img-placeholder", "ocrText": "图片中的实际正文", "ocrStatus": "success"}],
         )
 
+    def test_successful_ocr_removes_source_labeled_image_placeholder(self):
+        decision = process_ocr_retry_results(
+            [
+                {
+                    "feishuMsgId": "msg-labeled-placeholder",
+                    "imageKey": "img-labeled-placeholder",
+                    "content": "【群主】：图片",
+                    "createdAt": "2026-10-29T01:02:03Z",
+                }
+            ],
+            {"img-labeled-placeholder": "OCR正文"},
+            {"url_patterns": ["pan.baidu.com"]},
+        )
+
+        self.assertEqual(decision["successful_messages"][0]["content"], "")
+        self.assertEqual(
+            decision["successful_messages"][0]["images"],
+            [{"imageKey": "img-labeled-placeholder", "ocrText": "OCR正文", "ocrStatus": "success"}],
+        )
+
+    def test_ocr_text_keeps_pan_baidu_link(self):
+        decision = process_ocr_retry_results(
+            [
+                {
+                    "feishuMsgId": "msg-pan",
+                    "imageKey": "img-pan",
+                    "content": "原正文",
+                    "createdAt": "2026-10-29T01:02:03Z",
+                }
+            ],
+            {"img-pan": "资料链接 https://pan.baidu.com/s/abc123"},
+            {"url_patterns": ["pan.baidu.com"]},
+        )
+
+        self.assertEqual(
+            decision["successful_messages"][0]["images"][0]["ocrText"],
+            "资料链接 https://pan.baidu.com/s/abc123",
+        )
+        self.assertEqual(
+            [link["url"] for link in decision["successful_messages"][0]["links"]],
+            ["https://pan.baidu.com/s/abc123"],
+        )
+
     def test_process_ocr_retry_results_increments_attempts_for_missing_text(self):
         decision = process_ocr_retry_results(
             [{"feishuMsgId": "msg-1", "imageKey": "img-1", "attempts": 2}],

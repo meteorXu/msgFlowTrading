@@ -2,12 +2,11 @@
 
 import datetime
 import os
-import re
 
 from content_filter import clean_text
 from ingest_contract import build_ingest_message
 from ocr_image_pipeline import has_ocr_text, image_ingest_entry
-from worker_message_pipeline import is_feishu_placeholder
+from worker_message_pipeline import collect_ingest_links, normalize_image_placeholder_text
 
 # 单张图片的最大 OCR 尝试次数。超过即判定为"这张图 OCR 不出来",
 # 移出重试循环(交给 exhausted_entries,由 consumer 落终态)。
@@ -20,13 +19,6 @@ from worker_message_pipeline import is_feishu_placeholder
 OCR_MAX_ATTEMPTS = int(os.environ.get("OCR_MAX_ATTEMPTS", "8"))
 
 
-def _url_pattern_res(url_patterns):
-    return [
-        re.compile(r"https?://" + re.escape(pat) + r"[^\s]*")
-        for pat in (url_patterns or [])
-    ]
-
-
 def _utc_now_iso():
     return datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -34,8 +26,6 @@ def _utc_now_iso():
 def process_ocr_retry_results(batch, retry_results, filters, no_text_marker=None, retry_later_markers=None, now_iso_factory=None, max_attempts=None):
     now_iso_factory = now_iso_factory or _utc_now_iso
     kws = (filters or {}).get("keywords")
-    url_patterns = (filters or {}).get("url_patterns", [])
-    url_pattern_res = _url_pattern_res(url_patterns)
     successful_messages = {}
     successful_ocr_texts = {}
     still_pending = []
@@ -70,21 +60,27 @@ def process_ocr_retry_results(batch, retry_results, filters, no_text_marker=None
             else:
                 still_pending.append(next_entry)
             continue
-        cleaned = clean_text(raw, kws=kws, url_patterns=url_patterns, url_pattern_res=url_pattern_res)
+        cleaned = clean_text(raw, kws=kws)
         if not cleaned:
             filtered_entries.append(entry)
             continue
         msg_id = entry.get("feishuMsgId")
+        normalized_content = normalize_image_placeholder_text(entry.get("content") or "")
+        original_links, _ = collect_ingest_links([], normalized_content)
         payload = successful_messages.setdefault(
             msg_id,
             build_ingest_message(
                 msg_id,
-                "" if is_feishu_placeholder(entry.get("content")) else entry.get("content") or "",
+                normalized_content,
                 entry.get("createdAt") or now_iso_factory(),
                 images=[],
+                links=original_links if original_links else None,
             ),
         )
         payload["images"].append(image_ingest_entry(image_key, cleaned))
+        links, _ = collect_ingest_links(payload.get("links", []), cleaned)
+        if links:
+            payload["links"] = links
         successful_ocr_texts.setdefault(msg_id, []).append(cleaned)
 
     return {

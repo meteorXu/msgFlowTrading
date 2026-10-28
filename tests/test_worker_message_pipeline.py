@@ -30,10 +30,14 @@ class WorkerMessagePipelineTests(unittest.TestCase):
     def test_image_placeholder_is_detected_only_when_the_whole_text_is_placeholder(self):
         self.assertTrue(is_feishu_placeholder("图片"))
         self.assertTrue(is_feishu_placeholder("\n 图片 \n"))
+        self.assertTrue(is_feishu_placeholder("【群主】：图片"))
+        self.assertFalse(is_feishu_placeholder("【群主】：图片\n真实正文"))
         self.assertFalse(is_feishu_placeholder("图片内容见下方"))
 
     def test_standalone_image_placeholder_is_cleared_without_removing_prose(self):
         self.assertEqual(normalize_image_placeholder_text(" 图片\n"), "")
+        self.assertEqual(normalize_image_placeholder_text("【群主】：图片\nOCR正文"), "OCR正文")
+        self.assertEqual(normalize_image_placeholder_text("OCR正文\n【来源】：图片"), "OCR正文")
         self.assertEqual(normalize_image_placeholder_text("图片内容见下方"), "图片内容见下方")
 
     def test_image_placeholder_payload_keeps_image_pending_with_empty_content(self):

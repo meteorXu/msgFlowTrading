@@ -1,6 +1,7 @@
 import unittest
 
 from worker_ocr_backfill import (
+    build_failed_status_ingest_messages,
     coerce_ingest_images,
     format_ocr_backfill_time,
     log_msg_id,
@@ -28,6 +29,19 @@ class WorkerOcrBackfillTests(unittest.TestCase):
         message_id = "om_1234567890abcdefghijklmnopqrstuvwxyz"
         self.assertEqual(log_msg_id(message_id), message_id)
         self.assertEqual(log_msg_id(""), "<missing>")
+
+    def test_terminal_ocr_update_removes_source_labeled_image_placeholder(self):
+        messages = build_failed_status_ingest_messages([
+            {
+                "feishuMsgId": "msg-labeled-placeholder",
+                "imageKey": "img-1",
+                "content": "【来源】：图片",
+                "createdAt": "2026-10-29T01:02:03Z",
+                "terminalReason": "resource_deleted",
+            }
+        ])
+
+        self.assertEqual(messages[0]["content"], "")
 
 
 if __name__ == "__main__":
