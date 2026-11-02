@@ -1583,6 +1583,22 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true
+    },
+    {
+      "group_name": "51zangyn",
+      "channelUuid": "cmvz51b171v5bt7ufgnvtlwbi",
+      "init_time": "2026-10-12 00:00:00",
+      "chat_ids": [
+        {
+          "chat_id": "oc_da8a0c8b6708900f8247cf42ce3b5308",
+          "chat_group_name": "51zangyn"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
     }
   ]
 }
