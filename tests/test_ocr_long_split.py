@@ -31,6 +31,28 @@ def _import_without_cv2(name, globals=None, locals=None, fromlist=(), level=0):
 
 
 class OcrLongSplitTests(unittest.TestCase):
+    def setUp(self):
+        # 走 _ocr_one 路由的用例需要存在 siliconflow 通道槽位，而槽位来自
+        # _get_siliconflow_accounts()（读 SILICONFLOW_API_KEYS）。CI runner 上
+        # 没有 .env.local，槽位会是 0 个 —— 用例会因为"环境里没有密钥"而失败，
+        # 而不是被测逻辑坏了。这里固定成单账号 sf-1，让路由在所有平台可复现。
+        self._old_accounts = ocr_engine._get_siliconflow_accounts
+        self._old_accounts_cache = ocr_engine._siliconflow_accounts
+        self._old_pool = ocr_engine._siliconflow_account_pool
+        self._old_key = ocr_engine._siliconflow_api_key
+        # 用生产里的构造器造账号，形状与真实账号完全一致（id/name/api_key/...）。
+        ocr_engine._get_siliconflow_accounts = lambda: [
+            ocr_engine._build_siliconflow_account("sf-1", "unit-test-placeholder")
+        ]
+        ocr_engine._siliconflow_accounts = None
+        ocr_engine._siliconflow_account_pool = None
+        ocr_engine._siliconflow_api_key = None
+
+    def tearDown(self):
+        ocr_engine._get_siliconflow_accounts = self._old_accounts
+        ocr_engine._siliconflow_accounts = self._old_accounts_cache
+        ocr_engine._siliconflow_account_pool = self._old_pool
+        ocr_engine._siliconflow_api_key = self._old_key
     def test_extreme_long_image_detection(self):
         self.assertTrue(image_meta.is_extreme_long_image(1024, 14038, aspect=6, min_long=3000))
         self.assertFalse(image_meta.is_extreme_long_image(1024, 1800, aspect=6, min_long=3000))
