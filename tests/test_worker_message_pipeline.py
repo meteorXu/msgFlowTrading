@@ -44,6 +44,8 @@ class WorkerMessagePipelineTests(unittest.TestCase):
         self.assertEqual(normalize_image_placeholder_text(" 图片\n"), "")
         self.assertEqual(normalize_image_placeholder_text("【群主】：图片\nOCR正文"), "OCR正文")
         self.assertEqual(normalize_image_placeholder_text("OCR正文\n【来源】：图片"), "OCR正文")
+        self.assertEqual(normalize_image_placeholder_text("博主说：图片\nOCR正文"), "OCR正文")
+        self.assertEqual(normalize_image_placeholder_text("图片]图片\nOCR正文"), "OCR正文")
         self.assertEqual(normalize_image_placeholder_text("图片内容见下方"), "图片内容见下方")
 
     def test_image_placeholder_payload_keeps_image_pending_with_empty_content(self):

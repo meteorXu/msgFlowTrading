@@ -25,7 +25,12 @@ VIP_PUBLISH_GROUP_RE = re.compile("VIP\u4fe1\u606f\u53d1\u5e03\u7fa4", re.IGNORE
 FEISHU_PLACEHOLDER = "\u8bf7\u5347\u7ea7\u81f3\u6700\u65b0\u7248\u672c\u5ba2\u6237\u7aef\uff0c\u4ee5\u67e5\u770b\u5185\u5bb9"
 IMAGE_PLACEHOLDER = "\u56fe\u7247"
 IMAGE_PLACEHOLDER_LINE_RE = re.compile(
-    r"^\s*(?:\u56fe\u7247|\u3010[^\u3011\r\n]+\u3011\s*[:\uff1a]\s*\u56fe\u7247)\s*$"
+    r"^\s*(?:"
+    r"\u56fe\u7247"
+    r"|\u3010[^\u3011\r\n]+\u3011\s*[:\uff1a]\s*\u56fe\u7247"
+    r"|[^\r\n:：\[\]【】]{1,80}\s*[:\uff1a]\s*\u56fe\u7247"
+    r"|[^\r\n]{1,80}[\]】）)]\s*\u56fe\u7247"
+    r")\s*$"
 )
 
 
