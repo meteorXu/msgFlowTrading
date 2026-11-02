@@ -1551,6 +1551,22 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true
+    },
+    {
+      "group_name": "来去由心",
+      "channelUuid": "cmvz4xiy51v3at7uf6ds43bq7",
+      "init_time": "2026-11-01T18:47",
+      "chat_ids": [
+        {
+          "chat_id": "oc_05e2f01e9e37451b5189cacfe9090ecc",
+          "chat_group_name": "来去由心"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
     }
   ]
 }
