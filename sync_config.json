@@ -1567,6 +1567,22 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true
+    },
+    {
+      "group_name": "老樊研究院",
+      "channelUuid": "cmvz4yxvu1v3rt7ufeuebnn0h",
+      "init_time": "2026-11-01T18:48",
+      "chat_ids": [
+        {
+          "chat_id": "oc_9d32f8e9fd2e465343c8e0869f75c1ee",
+          "chat_group_name": "老樊研究院"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
     }
   ]
 }
