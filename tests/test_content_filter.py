@@ -1,8 +1,19 @@
-from content_filter import clean_text, sanitize_html_text
+from content_filter import clean_text, contains_any_keyword, sanitize_html_text
 
 
 def test_clean_text_always_removes_subscription_and_card_title_noise():
     assert clean_text("\u4e00\u624b\u8ba2\u9605\n\u6d88\u606f\u5185\u5bb9\nreal body") == "real body"
+
+
+def test_contains_any_keyword_supports_literals_regexes_and_string_config():
+    assert contains_any_keyword("废话 @修仙之路 心魔渊", ["@修仙之路"])
+    assert contains_any_keyword("下载第 42 集", [r"regex:\d+"])
+    assert contains_any_keyword("ABC 正文", "ABC")
+    assert not contains_any_keyword("正常观点", ["@修仙之路"])
+
+
+def test_clean_text_treats_string_keyword_as_one_keyword():
+    assert clean_text("ABC 正文", kws="ABC") == "正文"
 
 
 def test_clean_text_removes_subscription_and_message_labels():

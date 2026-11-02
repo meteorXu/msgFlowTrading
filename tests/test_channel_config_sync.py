@@ -52,7 +52,13 @@ class ChannelConfigSyncTests(unittest.TestCase):
         config = {
             "global_filters": {"keywords": ["keep"]},
             "tasks": [
-                {"channelUuid": "active", "group_name": "old", "fail_count": 10, "enable": False},
+                {
+                    "channelUuid": "active",
+                    "group_name": "old",
+                    "fail_count": 10,
+                    "enable": False,
+                    "keywords": ["@channel-only"],
+                },
                 {"channelUuid": "removed", "group_name": "removed", "fail_count": 1, "enable": True},
             ],
         }
@@ -78,8 +84,21 @@ class ChannelConfigSyncTests(unittest.TestCase):
         self.assertEqual(result["tasks"][0]["group_name"], "renamed")
         self.assertFalse(result["tasks"][0]["enable"])
         self.assertEqual(result["tasks"][0]["fail_count"], 10)
+        self.assertEqual(result["tasks"][0]["keywords"], ["@channel-only"])
         self.assertEqual(result["tasks"][1]["fail_count"], 0)
         self.assertEqual(result["global_filters"], {"keywords": ["keep"]})
+
+    def test_web_task_can_explicitly_replace_runtime_keywords(self):
+        config = {"tasks": [{"channelUuid": "active", "keywords": ["old"]}]}
+
+        result = merge_admin_tasks(config, [{
+            "channelUuid": "active",
+            "group_name": "active",
+            "chat_ids": [],
+            "keywords": [],
+        }])
+
+        self.assertEqual(result["tasks"][0]["keywords"], [])
 
     def test_duplicate_or_malformed_tasks_are_rejected(self):
         base = {"channelUuid": "same", "group_name": "channel", "chat_ids": []}

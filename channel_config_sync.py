@@ -44,6 +44,8 @@ def merge_admin_tasks(config, incoming_tasks):
             task["fail_count"] = fail_count
             if fail_count >= 10 and previous.get("enable") is False:
                 task["enable"] = False
+            if "keywords" not in task and "keywords" in previous:
+                task["keywords"] = previous["keywords"]
         else:
             task.setdefault("fail_count", 0)
         merged.append(task)

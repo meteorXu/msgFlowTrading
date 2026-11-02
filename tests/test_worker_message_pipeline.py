@@ -22,11 +22,17 @@ from worker_message_pipeline import (
     is_feishu_placeholder,
     normalize_image_placeholder_text,
 )
-from content_filter import clean_text
+from content_filter import clean_text, contains_any_keyword
 from ocr_image_pipeline import LEGACY_IMAGE_PLACEHOLDER, image_ingest_entry
 
 
 class WorkerMessagePipelineTests(unittest.TestCase):
+    def test_channel_blacklist_keyword_match_supports_literals_and_regexes(self):
+        self.assertTrue(contains_any_keyword("活动通知 @修仙之路 心魔渊", ["@修仙之路"]))
+        self.assertTrue(contains_any_keyword("下载第 42 集", [r"regex:\d+"]))
+        self.assertTrue(contains_any_keyword("ABC 正文", "ABC"))
+        self.assertFalse(contains_any_keyword("正常观点", ["@修仙之路"]))
+
     def test_image_placeholder_is_detected_only_when_the_whole_text_is_placeholder(self):
         self.assertTrue(is_feishu_placeholder("图片"))
         self.assertTrue(is_feishu_placeholder("\n 图片 \n"))

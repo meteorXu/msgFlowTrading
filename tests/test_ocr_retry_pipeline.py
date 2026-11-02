@@ -127,6 +127,18 @@ class OcrRetryPipelineTests(unittest.TestCase):
         self.assertEqual(decision["filtered_entries"], [entry])
         self.assertEqual(decision["successful_messages"], [])
 
+    def test_process_ocr_retry_results_drops_channel_blacklisted_keyword(self):
+        entry = {"feishuMsgId": "msg-game-spam", "imageKey": "img-game-spam"}
+        decision = process_ocr_retry_results(
+            [entry],
+            {"img-game-spam": "活动通知 @修仙之路 心魔渊"},
+            {},
+            blocked_keywords=["@修仙之路"],
+        )
+
+        self.assertEqual(decision["keyword_filtered_entries"], [entry])
+        self.assertEqual(decision["successful_messages"], [])
+
     def test_failed_ocr_stops_retrying_at_max_attempts(self):
         """到达上限的条目移出重试队列,防止同一张图无限重投。"""
         below = {"feishuMsgId": "msg-1", "imageKey": "img-1", "attempts": 2}

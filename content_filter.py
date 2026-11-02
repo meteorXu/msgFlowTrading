@@ -135,6 +135,33 @@ def _keyword_variants(keyword):
             yield item
 
 
+def _normalize_keywords(kws):
+    if isinstance(kws, str):
+        return [kws] if kws else []
+    if isinstance(kws, (list, tuple, set)):
+        return [keyword for keyword in kws if isinstance(keyword, str) and keyword]
+    return []
+
+
+def contains_any_keyword(content, kws):
+    text = sanitize_html_text(content)
+    for keyword in _normalize_keywords(kws):
+        if keyword.startswith("regex:"):
+            pattern = keyword[len("regex:"):]
+        elif _is_regex(keyword):
+            pattern = keyword
+        else:
+            if any(variant in text for variant in _keyword_variants(keyword)):
+                return True
+            continue
+        try:
+            if re.search(pattern, text):
+                return True
+        except re.error:
+            continue
+    return False
+
+
 def clean_text(content, kws=None, url_patterns=None, url_pattern_res=None):
     """Apply text cleanup while preserving all valid URLs.
 
@@ -155,7 +182,7 @@ def clean_text(content, kws=None, url_patterns=None, url_pattern_res=None):
     content = PROMO_PLANT_RE.sub("", content)
     content = PROMO_WX_RE.sub("", content)
 
-    all_keywords = list(DEFAULT_NOISE_KEYWORDS) + list(kws or [])
+    all_keywords = list(DEFAULT_NOISE_KEYWORDS) + _normalize_keywords(kws)
     for k in sorted((k for k in all_keywords if isinstance(k, str)), key=len, reverse=True):
         if k.startswith("regex:"):
             try:

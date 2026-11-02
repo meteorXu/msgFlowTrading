@@ -44,7 +44,7 @@ jobs:
             systemctl is-active --quiet msgflow-dynamic-worker.service
             systemctl is-active --quiet msgflow-webhook.service
             test "$(cat /app/msgflowtrading/.deployed_commit)" = "${{ github.sha }}"
-            for file in channel_config_sync.py message_parser.py msgflowtrading.py msgflow_worker.py; do
+            for file in channel_config_sync.py content_filter.py message_parser.py msgflowtrading.py msgflow_worker.py ocr_retry_pipeline.py; do
               cmp -s "/app/.deploy-staging/${{ github.sha }}/$file" "/app/msgflowtrading/$file"
             done
             worker_pid="$(systemctl show msgflow-dynamic-worker.service -p MainPID --value)"

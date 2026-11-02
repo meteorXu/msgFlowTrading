@@ -17,7 +17,7 @@ from lark_client import (
     is_transient_lark_network_error,
     run_lark,
 )
-from content_filter import clean_text, split_paragraphs
+from content_filter import clean_text, contains_any_keyword, split_paragraphs
 from ingest_client import flush_ingest_queue, ingest_to_msgflowweb
 from lease_lock import chat_file_lock
 from link_fetcher import fetch_link_content as _fetch_link_content
@@ -199,6 +199,23 @@ def _log_msg_id(value):
     return log_msg_id(value)
 
 
+def _channel_task_keywords(config, channel_uuid):
+    if not isinstance(config, dict):
+        return []
+    tasks = config.get("tasks")
+    if not isinstance(tasks, list):
+        return []
+    for task in tasks:
+        if isinstance(task, dict) and task.get("channelUuid") == channel_uuid:
+            keywords = task.get("keywords")
+            if isinstance(keywords, str):
+                return [keywords] if keywords else []
+            if isinstance(keywords, list):
+                return [keyword for keyword in keywords if isinstance(keyword, str) and keyword]
+            return []
+    return []
+
+
 def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=None, group_name=None, limit=10, chat_id=None, notify_ids=None):
     if not INLINE_OCR_RETRY_ENABLED:
         return
@@ -307,6 +324,7 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
         filters,
         no_text_marker=_NO_TEXT,
         retry_later_markers=[_RETRY_LATER] if _RETRY_LATER else None,
+        blocked_keywords=_channel_task_keywords(cfg, channel_uuid),
     )
     terminal_entries = (
         retry_decision.get("resource_deleted_entries", [])
@@ -341,11 +359,17 @@ def _process_ocr_retry_outbox(channel_uuid, cfg, filters, task_tid, webhooks=Non
         print(f"[OCR][retry] DROP filtered_empty channel={group_name} "
               f"msg={_log_msg_id(entry.get('feishuMsgId'))} image_key={entry.get('imageKey')} "
               f"(OCR raw cleaned to noise only)")
+    for entry in retry_decision["keyword_filtered_entries"]:
+        update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty")
+        print(f"[OCR][retry] DROP channel-keyword match channel={group_name} "
+              f"msg={_log_msg_id(entry.get('feishuMsgId'))} image_key={entry.get('imageKey')}")
     no_text_count = len(retry_decision["no_text_entries"])
     filtered_count = len(retry_decision["filtered_entries"])
     pan_count = len(pan_notify_only_entries)
-    if no_text_count or filtered_count or pan_count:
-        print(f"[OCR][retry] dropped no_text={no_text_count} filtered_empty={filtered_count} pan_notify_only={pan_count} from queue")
+    keyword_filtered_count = len(retry_decision["keyword_filtered_entries"])
+    if no_text_count or filtered_count or keyword_filtered_count or pan_count:
+        print(f"[OCR][retry] dropped no_text={no_text_count} filtered_empty={filtered_count} "
+              f"channel_keyword={keyword_filtered_count} pan_notify_only={pan_count} from queue")
 
     ingest_messages = retry_decision["successful_messages"]
     successful_ocr_texts = retry_decision["successful_ocr_texts"]
@@ -512,6 +536,7 @@ def _process_ocr_failed_outbox(channel_uuid, cfg, filters, task_tid, webhooks=No
         filters,
         no_text_marker=no_text_marker,
         retry_later_markers=[_RETRY_LATER] if _RETRY_LATER else None,
+        blocked_keywords=_channel_task_keywords(cfg, channel_uuid),
     )
     terminal_entries = (
         retry_decision.get("resource_deleted_entries", [])
@@ -537,6 +562,8 @@ def _process_ocr_failed_outbox(channel_uuid, cfg, filters, task_tid, webhooks=No
     for entry in retry_decision["no_text_entries"]:
         update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty", ocrFinalDiscarded=True)
     for entry in retry_decision["filtered_entries"]:
+        update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty", ocrFinalDiscarded=True)
+    for entry in retry_decision["keyword_filtered_entries"]:
         update_message_state(channel_uuid, entry.get("feishuMsgId"), ocrStatus="ocr_empty", ocrFinalDiscarded=True)
 
     final_failed_entries = list(retry_decision["still_pending"]) + list(retry_decision.get("exhausted_entries") or [])
@@ -846,16 +873,18 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                         _write_cursor(cur, msg_id, ct)
                     continue
 
-            # ============================================================
-            # 内容清理：合并 global + task-level keywords 黑名单过滤
-            # ============================================================
-            # 合并全局过滤和任务级过滤
-            global_keywords = filters.get("keywords", [])
             task_keywords = task.get("keywords", [])
-            merged_keywords = list(global_keywords) + list(task_keywords) if task_keywords else global_keywords
+            if contains_any_keyword(final_text, task_keywords):
+                print(f"[{tid}] Chat {chat_id} channel keyword matched; discarding message: msg={_log_msg_id(msg_id)}")
+                if msg_id:
+                    _write_cursor(cur, msg_id, ct)
+                continue
+
+            # Global keywords clean content; channel blacklists were handled above.
+            global_keywords = filters.get("keywords", [])
 
             clean = clean_text(final_text,
-                               kws=merged_keywords,
+                               kws=global_keywords,
                                url_patterns=url_patterns,
                                url_pattern_res=url_pattern_res)
 

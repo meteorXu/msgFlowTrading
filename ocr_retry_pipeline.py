@@ -3,7 +3,7 @@
 import datetime
 import os
 
-from content_filter import clean_text
+from content_filter import clean_text, contains_any_keyword
 from ingest_contract import build_ingest_message
 from ocr_image_pipeline import has_ocr_text, image_ingest_entry
 from worker_message_pipeline import collect_ingest_links, normalize_image_placeholder_text
@@ -23,7 +23,7 @@ def _utc_now_iso():
     return datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def process_ocr_retry_results(batch, retry_results, filters, no_text_marker=None, retry_later_markers=None, now_iso_factory=None, max_attempts=None):
+def process_ocr_retry_results(batch, retry_results, filters, no_text_marker=None, retry_later_markers=None, now_iso_factory=None, max_attempts=None, blocked_keywords=None):
     now_iso_factory = now_iso_factory or _utc_now_iso
     kws = (filters or {}).get("keywords")
     successful_messages = {}
@@ -32,6 +32,7 @@ def process_ocr_retry_results(batch, retry_results, filters, no_text_marker=None
     exhausted_entries = []
     no_text_entries = []
     filtered_entries = []
+    keyword_filtered_entries = []
     resource_deleted_entries = []
     resource_permission_failed_entries = []
     retry_later_markers = set(retry_later_markers or [])
@@ -59,6 +60,9 @@ def process_ocr_retry_results(batch, retry_results, filters, no_text_marker=None
                 exhausted_entries.append(next_entry)
             else:
                 still_pending.append(next_entry)
+            continue
+        if contains_any_keyword(raw, blocked_keywords):
+            keyword_filtered_entries.append(entry)
             continue
         cleaned = clean_text(raw, kws=kws)
         if not cleaned:
@@ -90,6 +94,7 @@ def process_ocr_retry_results(batch, retry_results, filters, no_text_marker=None
         "exhausted_entries": exhausted_entries,
         "no_text_entries": no_text_entries,
         "filtered_entries": filtered_entries,
+        "keyword_filtered_entries": keyword_filtered_entries,
         "resource_deleted_entries": resource_deleted_entries,
         "resource_permission_failed_entries": resource_permission_failed_entries,
     }
