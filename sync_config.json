@@ -1535,6 +1535,22 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true
+    },
+    {
+      "group_name": "趋势天际线",
+      "channelUuid": "cmvz4wcfu1v33t7uflarpuidj",
+      "init_time": "2026-11-01T18:46",
+      "chat_ids": [
+        {
+          "chat_id": "oc_15d1850916ce2a51615f1ef29bdfcdeb",
+          "chat_group_name": "趋势天际线"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
     }
   ]
 }
