@@ -76,6 +76,21 @@ if [[ -d "$STATE_BACKUP/tmp_state" ]]; then
     --exclude='*.tmp' \
     "$STATE_BACKUP/tmp_state/" "$APP_DIR/tmp_state/"
 fi
+# 安装 Python 依赖。此前部署完全不动依赖，requirements.txt 改了也不会生效，
+# 服务器上的环境只能靠手工维护、无法复现。安装失败即中止部署（fail closed），
+# 旧版本继续运行，而不是带着缺依赖的新代码上线。
+if [ -f "$APP_DIR/requirements.txt" ]; then
+  log "installing python dependencies"
+  if ! python3 -m pip install --disable-pip-version-check --no-input -r "$APP_DIR/requirements.txt" >>"$STATE_BACKUP/pip-install.log" 2>&1; then
+    log "ERROR: pip install failed; see $STATE_BACKUP/pip-install.log"
+    die "dependency install failed"
+  fi
+  if ! python3 -c "import requests, PIL, cv2, flask, bs4, numpy, sqlalchemy, psycopg" >>"$STATE_BACKUP/pip-install.log" 2>&1; then
+    log "ERROR: dependency import verification failed; see $STATE_BACKUP/pip-install.log"
+    die "dependency verification failed"
+  fi
+  log "python dependencies installed and verified"
+fi
 chmod 600 "$APP_DIR/.env" 2>/dev/null || true
 chown -R root:root "$APP_DIR"
 systemctl daemon-reload

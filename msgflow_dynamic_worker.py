@@ -66,7 +66,9 @@ def sync_channels():
     """Sync channel configuration from Web admin API."""
     print(f"[Worker] Syncing channels from {CHANNELS_SYNC_API}...", flush=True)
     try:
-        response = requests.get(CHANNELS_SYNC_API, timeout=10)
+        token = get_ingest_token()
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        response = requests.get(CHANNELS_SYNC_API, headers=headers, timeout=10)
         print(f"[Worker] Channels response: HTTP {response.status_code}", flush=True)
         if response.status_code != 200:
             print(f"[Worker] Channel sync failed: HTTP {response.status_code}")

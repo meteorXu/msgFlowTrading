@@ -1,4 +1,11 @@
+# 运行时依赖 —— 与代码里实际的 import 保持一致。
+# 此前这里只有 4 个包，bs4 / numpy / sqlalchemy / psycopg 全靠手工安装，
+# 服务器环境无法从仓库复现。
 requests>=2.31
 Pillow>=10.0
 opencv-python-headless>=4.9
 Flask>=3.0
+beautifulsoup4>=4.12
+numpy>=1.26
+sqlalchemy>=2.0
+psycopg[binary]>=3.1

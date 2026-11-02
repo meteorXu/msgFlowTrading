@@ -19,6 +19,18 @@ REPO_DIR = Path(__file__).parent.resolve()
 CONFIG_FILE = REPO_DIR / "sync_config.json"
 
 
+def _ingest_token():
+    """读取采集侧凭据：优先环境变量，其次本机 sync_config.json。"""
+    token = str(os.environ.get("INGEST_SECRET", "")).strip()
+    if token:
+        return token
+    try:
+        cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        return str(cfg.get("msgflowweb_ingest_token") or "").strip()
+    except Exception:
+        return ""
+
+
 def run_git(args, cwd, check=True):
     result = subprocess.run(
         ["git", *args],
@@ -43,7 +55,9 @@ def canonical_json(value):
 
 
 def sync_channels_to_github():
-    response = requests.get(API_URL, timeout=(5, 20))
+    token = _ingest_token()
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    response = requests.get(API_URL, headers=headers, timeout=(5, 20))
     response.raise_for_status()
     data = response.json()
     tasks = data.get("tasks") if isinstance(data, dict) else None
