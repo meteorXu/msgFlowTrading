@@ -1615,6 +1615,22 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true
+    },
+    {
+      "group_name": "扶摇直上九千点",
+      "channelUuid": "cmw0u96vy0nhk1431azatwejj",
+      "init_time": "2026-11-02T23:24",
+      "chat_ids": [
+        {
+          "chat_id": "oc_9f64f5d168f4dc5275007662907ec9cc",
+          "chat_group_name": "扶摇直上九千点"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
     }
   ]
 }
