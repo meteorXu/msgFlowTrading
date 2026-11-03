@@ -1599,6 +1599,22 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true
+    },
+    {
+      "group_name": "九财花-实战",
+      "channelUuid": "cmw0u79ix0ngp1431fw9eql7l",
+      "init_time": "2026-11-03T23:22",
+      "chat_ids": [
+        {
+          "chat_id": "oc_fcd2f932962a573ad71dad067ad493e7",
+          "chat_group_name": "九财花-实战"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true
     }
   ]
 }
