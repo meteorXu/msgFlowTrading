@@ -1521,22 +1521,6 @@
       "ocr_enabled": true
     },
     {
-      "group_name": "闫小旺",
-      "channelUuid": "cmvphk9ay00a9mh2ujo2aj2mg",
-      "init_time": "2026-10-26T23:16",
-      "chat_ids": [
-        {
-          "chat_id": "oc_be2d792d1a9e324d189281f47de396db",
-          "chat_group_name": "闫小旺"
-        }
-      ],
-      "webhooks": [],
-      "interval_windows": [],
-      "enable": true,
-      "fail_count": 0,
-      "ocr_enabled": true
-    },
-    {
       "group_name": "趋势天际线",
       "channelUuid": "cmvz4wcfu1v33t7uflarpuidj",
       "init_time": "2026-11-01T18:46",
