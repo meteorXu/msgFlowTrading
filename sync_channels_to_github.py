@@ -83,7 +83,7 @@ def sync_channels_to_github():
             original_config = read_json(remote_config_path) if remote_config_path.exists() else {}
             remote_config = dict(original_config)
 
-            merge_admin_tasks(remote_config, tasks)
+            merge_admin_tasks(remote_config, tasks, runtime_fallback=live_config)
             published_config = remote_config
 
             if canonical_json(original_config) == canonical_json(published_config):

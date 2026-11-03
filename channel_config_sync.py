@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
-def merge_admin_tasks(config, incoming_tasks):
+def merge_admin_tasks(config, incoming_tasks, runtime_fallback=None):
     if not isinstance(incoming_tasks, list):
         raise ValueError("Web channel sync response must contain a tasks list")
 
@@ -17,6 +17,14 @@ def merge_admin_tasks(config, incoming_tasks):
     existing_by_id = {
         task.get("channelUuid"): task
         for task in existing_tasks
+        if isinstance(task, dict) and task.get("channelUuid")
+    }
+    fallback_tasks = (runtime_fallback or {}).get("tasks", [])
+    if not isinstance(fallback_tasks, list):
+        fallback_tasks = []
+    fallback_by_id = {
+        task.get("channelUuid"): task
+        for task in fallback_tasks
         if isinstance(task, dict) and task.get("channelUuid")
     }
     seen = set()
@@ -36,6 +44,8 @@ def merge_admin_tasks(config, incoming_tasks):
 
         task = dict(source)
         previous = existing_by_id.get(channel_id)
+        fallback = fallback_by_id.get(channel_id)
+        task.setdefault("fail_count", 0)
         if previous:
             try:
                 fail_count = max(0, int(previous.get("fail_count", 0)))
@@ -44,10 +54,10 @@ def merge_admin_tasks(config, incoming_tasks):
             task["fail_count"] = fail_count
             if fail_count >= 10 and previous.get("enable") is False:
                 task["enable"] = False
-            if "keywords" not in task and "keywords" in previous:
-                task["keywords"] = previous["keywords"]
-        else:
-            task.setdefault("fail_count", 0)
+        if "keywords" not in task and fallback and "keywords" in fallback:
+            task["keywords"] = fallback["keywords"]
+        elif "keywords" not in task and previous and "keywords" in previous:
+            task["keywords"] = previous["keywords"]
         merged.append(task)
 
     config["tasks"] = merged

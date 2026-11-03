@@ -25,6 +25,16 @@ fi
 mkdir -p "$BACKUP_ROOT" "$APP_DIR/tmp_state" "$APP_DIR/logs"
 STATE_BACKUP="$BACKUP_ROOT/$STAMP"
 mkdir -p "$STATE_BACKUP"
+chmod 700 "$STATE_BACKUP"
+RUNTIME_SOURCE_BACKUP="$STATE_BACKUP/runtime-source"
+RUNTIME_SOURCE_EXCLUDES=(
+  --exclude='.git/'
+  --exclude='.env'
+  --exclude='sync_config.json'
+  --exclude='tmp_state/'
+  --exclude='logs/'
+  --exclude='.deployed_commit'
+)
 
 SERVICE_WAS_ACTIVE=0
 WEBHOOK_WAS_ACTIVE=0
@@ -46,7 +56,7 @@ restore_failed_deploy() {
     pkill -TERM -f "$APP_DIR/(msgflow_dynamic_worker|msgflowtrading|msgflow_worker|ocr_queue_consumer)\.py" >/dev/null 2>&1 || true
     sleep 2
     pkill -KILL -f "$APP_DIR/(msgflow_dynamic_worker|msgflowtrading|msgflow_worker|ocr_queue_consumer)\.py" >/dev/null 2>&1 || true
-    if [[ -n "$OLD_HEAD" && -d "$APP_DIR/.git" ]]; then
+    if [[ -z "$SOURCE_DIR" && -n "$OLD_HEAD" && -d "$APP_DIR/.git" ]]; then
       git -C "$APP_DIR" reset --hard "$OLD_HEAD" >>"$STATE_BACKUP/rollback.log" 2>&1 || true
     fi
     for item in .env sync_config.json; do
@@ -55,6 +65,30 @@ restore_failed_deploy() {
         cp -a "$STATE_BACKUP/$item" "$APP_DIR/" || true
       fi
     done
+    if [[ -d "$STATE_BACKUP/tmp_state" ]]; then
+      mkdir -p "$APP_DIR/tmp_state"
+      rsync -a \
+        --exclude='*.lease.json' \
+        --exclude='*.lease.lock' \
+        --exclude='*.stale.*' \
+        --exclude='*.tmp' \
+        "$STATE_BACKUP/tmp_state/" "$APP_DIR/tmp_state/" || true
+    fi
+    if [[ -d "$RUNTIME_SOURCE_BACKUP" ]]; then
+      if ! rsync -a --delete "${RUNTIME_SOURCE_EXCLUDES[@]}" \
+        "$RUNTIME_SOURCE_BACKUP/" "$APP_DIR/"; then
+        log "ERROR: source rollback failed; services will remain stopped"
+        return "$rc"
+      fi
+    fi
+    if [[ -e "$STATE_BACKUP/.deployed_commit" ]]; then
+      cp -a "$STATE_BACKUP/.deployed_commit" "$APP_DIR/.deployed_commit" || {
+        log "ERROR: deployment marker rollback failed; services will remain stopped"
+        return "$rc"
+      }
+    else
+      rm -f "$APP_DIR/.deployed_commit"
+    fi
     chmod 600 "$APP_DIR/.env" 2>/dev/null || true
     chown -R root:root "$APP_DIR" >/dev/null 2>&1 || true
     systemctl daemon-reload >/dev/null 2>&1 || true
@@ -83,6 +117,16 @@ if [[ -f "$DEPENDENCY_SOURCE/requirements.txt" ]]; then
     die "dependency verification failed"
   fi
   log "python dependencies installed and verified"
+fi
+
+log "backing up active source tree before deployment"
+mkdir -p "$RUNTIME_SOURCE_BACKUP"
+chmod 700 "$RUNTIME_SOURCE_BACKUP"
+rsync -a "${RUNTIME_SOURCE_EXCLUDES[@]}" "$APP_DIR/" "$RUNTIME_SOURCE_BACKUP/" || \
+  die "could not back up active source tree"
+if [[ -e "$APP_DIR/.deployed_commit" ]]; then
+  cp -a "$APP_DIR/.deployed_commit" "$STATE_BACKUP/.deployed_commit" || \
+    die "could not back up deployment marker"
 fi
 
 log "stopping services"

@@ -39,6 +39,16 @@ Only `/app/msgflowtrading` is the Trading Git checkout and runtime tree. Do not 
 9. Verify all child processes belong to the target tree and no old tree is running.
 10. Verify settings, lark-cli fetch, text ingest, image download, OCR, cleaned OCR ingest, and database counts.
 
+For a staged-source deployment (`SOURCE_DIR` is set), also make a mode-700 snapshot
+of the active source tree before stopping services. Exclude only separately backed-up
+runtime state (`.env`, `sync_config.json`, `tmp_state/`, `logs/`), Git metadata, and
+the deployment marker. If the deployment fails, restore this exact snapshot; do not
+use the server checkout's `HEAD` as a substitute because the live `/app` source may
+have been staged from a different commit. If source restoration fails, leave both
+services stopped and report the rollback failure instead of starting mixed files.
+Back up and restore `.deployed_commit` separately so a failed deployment cannot
+leave a marker that describes the rejected source.
+
 Never run `git reset --hard` before backing up server-owned runtime state. Never report deployment success from `systemctl is-active` alone.
 
 If a deployment backup reports `cp: cannot stat ...tmp_state/...lease.json`, treat it as a runtime-file race. Lease files, their lock companions, and interrupted atomic-write leftovers are ephemeral coordination state; stop services, remove them after confirming the worker children stopped, back up only persistent `tmp_state` files, and do not restore those ephemeral files.
@@ -72,6 +82,15 @@ A successful local commit, `git push`, or green-looking service status is not su
 6. `systemctl show` `ExecStart`, `WorkingDirectory`, and `MainPID`; then verify `/proc/<MainPID>/cwd` and inspect the complete child process tree, including Python workers, OCR consumers, and `lark-cli`.
 7. Runtime logs and database content for the behavior being changed. Process health does not prove message quality or OCR success.
 
+On 2026-11-04, production read-only inspection found both services active under
+`/app/msgflowtrading`; the active source matched staging for marker
+`968d11b0eb738c2faa4a17b6f1befb66b91d8599`. The server Git `HEAD` was
+`e0fad39299f67240be9dc34e748c3ae3d74af307`, and 43 paths differed from that
+checkout. This is not by itself evidence that the running source is wrong: use the
+deployment marker, staged-file hashes, and process path to identify the active
+release. It does mean rollback must preserve the active source snapshot rather than
+resetting to the server Git `HEAD`.
+
 If these identifiers disagree, stop calling the release deployed. Identify the first point of divergence before retrying. A network failure while querying GitHub means the remote SHA and Actions state are unverified; do not infer success from a local tracking ref.
 
 ### Runtime configuration is separate from source deployment
@@ -96,6 +115,87 @@ Never claim cleanup based only on a command exit code, an unrelated database con
 
 Keep PowerShell, Python, and remote Bash syntax in distinct layers. Do not place Bash command substitutions or `||` directly inside a PowerShell double-quoted command. For Paramiko, construct the Python command as a separate string and pass it as one argument; first test with a harmless read-only command. After a quoting/parser error, confirm whether the command ran at all, inspect state, and only then retry with a simpler quoting strategy. Never interpret a local PowerShell parse error as a server-side result.
 
+## Web deployment incidents and durable fixes (2026-11-03)
+
+These incidents affected the Web release pipeline. They are recorded here because
+the Trading and Web deployments share the same `/app` production host and release
+verification rules.
+
+### Prisma P3018: dropping an index owned by a unique constraint
+
+The migration `20261021000000_message_image_per_message` originally used:
+
+```sql
+DROP INDEX IF EXISTS "MessageImage_imageKey_key";
+```
+
+PostgreSQL rejected this with `2BP01` because the index backed a table-level unique
+constraint. The durable fix is to drop the constraint, then create replacement
+indexes:
+
+```sql
+ALTER TABLE "MessageImage" DROP CONSTRAINT IF EXISTS "MessageImage_imageKey_key";
+```
+
+Inspect `_prisma_migrations` after recovery and confirm `finished_at` is set and
+`rolled_back_at` is null.
+
+### Prisma P1000: Compose used the wrong database credentials
+
+The temporary app container used for `prisma migrate deploy` did not consistently
+load the server-owned production env file. It then used a password different from
+the running Postgres container and failed with `P1000: Authentication failed`.
+
+The authoritative production env file is `/app/msgflowweb.env`. Every Compose build,
+migration, status check, and app replacement must use it explicitly:
+
+```bash
+docker compose --env-file /app/msgflowweb.env \
+  -f /app/msgFlowWeb/deploy/debian/docker-compose.yml run --rm --no-deps app \
+  ./node_modules/.bin/prisma migrate deploy
+```
+
+Verify password agreement without printing secrets, then check `/api/health` reports
+`db: up`.
+
+### Beijing date test mismatch
+
+`buildPushedStockTemperatureSnapshot` derives `snapshotDate` in Asia/Shanghai.
+The instant `2026-06-19T18:00:00Z` is `2026-06-20` in Beijing, so a test expecting
+`2026-06-19` was incorrect. Keep date logic independent of the CI host timezone.
+
+### Next.js duplicate route after a Route Group rename
+
+The Web change moved `src/app/(main)/news/page.tsx` to
+`src/app/(public)/news/page.tsx`. Both route groups resolve to `/news`; if both files
+remain in the build context, Turbopack fails with:
+
+```text
+You cannot have two parallel pages that resolve to the same path.
+```
+
+Inspect the staged tree and assert there is exactly one page for `/news`.
+
+### rsync does not remove deleted source files in the Web checkout
+
+The Web workflow preserved server-owned env and Compose files, but its ordinary
+`rsync -a` source copy did not delete files removed from Git. A file rename could
+leave stale source under `/app/msgFlowWeb`, creating the duplicate route above even
+when the Git commit was correct.
+
+Use deletion-aware sync for Git-managed source directories while explicitly
+excluding `/app/msgflowweb.env`, the server Compose file, runtime state, and other
+server-owned data. Verify the target route tree and run `npm run build` before
+changing the live container.
+
+### Release proof
+
+A green image build or Git push is not deployment proof. For Web, record the exact
+GitHub SHA, `/app/msgFlowWeb/.deployed_commit`, container health/start time, migration
+ledger status, `/api/health`, and public HTTP status. For Trading, also verify the
+systemd MainPID working directory, complete child process tree, `/app/msgflowtrading`
+source marker, active `sync_config.json`, and a real fetched/ingested batch.
+
 ## Card formatting and message timestamps
 
 - Validate interactive cards with the raw messages API and `card_msg_content_type=raw_card_content`. The `lark-cli im +chat-messages-list` shortcut can return rendered `<card>` text, which does not preserve the raw `json_card` tree needed to verify `br` nodes and the first `sent_time` element.
@@ -115,6 +215,25 @@ Keep PowerShell, Python, and remote Bash syntax in distinct layers. Do not place
 - `/api/admin/channels/sync` provides channel task definitions. Trading refreshes those tasks from Web; this endpoint does not carry `global_filters`.
 - `sync_config.json` is server-owned during source deployment and is excluded from normal rsync, so source deployment alone cannot add a keyword to production filters. Check the active server file after config-only pushes and verify the actual filter list, not only channel count or task refresh logs.
 - Channel changes and global filter changes therefore have different evidence paths: verify Web notification/webhook and task refresh for channels; verify the runtime `global_filters.keywords` for content filtering.
+
+### Per-channel keyword rules during Web task synchronization
+
+The Web Admin channel-sync payload does not currently include task-level
+`keywords`. Trading must preserve an existing runtime rule when the incoming Web
+task omits that field, but must honor an explicit `keywords: []` as a request to
+clear the rule. The Git publisher must apply the same merge rule when rebuilding
+`sync_config.json` from the GitHub version: pass the current active runtime config
+as `runtime_fallback`, or a config-only sync can silently erase a Trading-only
+keyword rule. Focused local tests cover both omission and explicit empty-list
+behavior.
+
+Before activating a production rule, compare the Web Admin task projection with
+the live runtime config, back up the complete database to a new timestamped file,
+verify the dump with `pg_restore --list`, and record the exact database predicate
+and counts. Do not reuse a previously existing dump as proof of a fresh backup.
+Inspect foreign keys before deleting matching messages; `MessageImage`,
+`MessageLink`, and `MessageArtifact` cascade, while `StockFactEvidence` retains a
+row with a null message reference. Keep old OCR queue processing out of scope.
 
 ## Verified Web audit backlog (2026-10-27)
 

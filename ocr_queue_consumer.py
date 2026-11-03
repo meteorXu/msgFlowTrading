@@ -262,7 +262,9 @@ def _ocr_max_pending_age_days():
     return max(0.0, value)
 
 
-def _discard_expired_ocr_entries(queues_by_channel, cfg, runtime_map, load_outbox, save_outbox, label):
+def _discard_expired_ocr_entries(
+    queues_by_channel, cfg, runtime_map, load_outbox, save_outbox, label, now=None
+):
     """Close old local OCR entries in Web before removing them from the outbox.
 
     If the Web status update fails, the old entries stay on disk but are not
@@ -274,7 +276,9 @@ def _discard_expired_ocr_entries(queues_by_channel, cfg, runtime_map, load_outbo
     processable = {}
     max_age_days = _ocr_max_pending_age_days()
     for channel_uuid, queue in queues_by_channel.items():
-        keep, expired = drop_expired_ocr_entries(queue, max_age_days=max_age_days)
+        keep, expired = drop_expired_ocr_entries(
+            queue, max_age_days=max_age_days, now=now
+        )
         if not expired:
             processable[channel_uuid] = queue
             continue

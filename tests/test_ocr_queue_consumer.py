@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 import shutil
@@ -40,6 +41,7 @@ class OcrQueueConsumerTests(unittest.TestCase):
             load,
             save,
             "retry",
+            now=datetime.datetime(2026, 10, 28, tzinfo=datetime.timezone.utc),
         )
 
         self.assertEqual([entry["imageKey"] for entry in result["channel-1"]], ["new-img"])

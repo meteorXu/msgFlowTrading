@@ -100,6 +100,44 @@ class ChannelConfigSyncTests(unittest.TestCase):
 
         self.assertEqual(result["tasks"][0]["keywords"], [])
 
+    def test_runtime_keyword_fallback_is_published_when_web_omits_field(self):
+        config = {"tasks": []}
+        runtime = {"tasks": [{"channelUuid": "active", "keywords": ["@channel-only"]}]}
+
+        result = merge_admin_tasks(config, [{
+            "channelUuid": "active",
+            "group_name": "active",
+            "chat_ids": [],
+        }], runtime_fallback=runtime)
+
+        self.assertEqual(result["tasks"][0]["keywords"], ["@channel-only"])
+        self.assertEqual(result["tasks"][0]["fail_count"], 0)
+
+    def test_explicit_empty_web_keywords_override_runtime_fallback(self):
+        config = {"tasks": []}
+        runtime = {"tasks": [{"channelUuid": "active", "keywords": ["@channel-only"]}]}
+
+        result = merge_admin_tasks(config, [{
+            "channelUuid": "active",
+            "group_name": "active",
+            "chat_ids": [],
+            "keywords": [],
+        }], runtime_fallback=runtime)
+
+        self.assertEqual(result["tasks"][0]["keywords"], [])
+
+    def test_empty_runtime_keyword_fallback_clears_stale_published_rule(self):
+        config = {"tasks": [{"channelUuid": "active", "keywords": ["stale"]}]}
+        runtime = {"tasks": [{"channelUuid": "active", "keywords": []}]}
+
+        result = merge_admin_tasks(config, [{
+            "channelUuid": "active",
+            "group_name": "active",
+            "chat_ids": [],
+        }], runtime_fallback=runtime)
+
+        self.assertEqual(result["tasks"][0]["keywords"], [])
+
     def test_duplicate_or_malformed_tasks_are_rejected(self):
         base = {"channelUuid": "same", "group_name": "channel", "chat_ids": []}
         with self.assertRaises(ValueError):
