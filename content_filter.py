@@ -162,13 +162,13 @@ def contains_any_keyword(content, kws):
     return False
 
 
-def clean_text(content, kws=None, url_patterns=None, url_pattern_res=None):
+def clean_text(content, kws=None):
     """Apply text cleanup while preserving all valid URLs.
 
-    URL filter arguments remain accepted for configuration compatibility, but
-    ingest no longer drops links by domain or short-link provider.
+    曾经这里有"按域名/短链过滤 URL"的行为(参数 url_patterns / url_pattern_res)。
+    那套过滤早已停用,现在连参数都不再保留 —— ingest 一律保留所有链接,
+    唯一的判断是"这是不是一个 URL"(见 message_parser.extract_urls)。
     """
-    del url_patterns, url_pattern_res
     content = sanitize_html_text(content)
     """过滤关键词、URL、OCR 失效提示和手机号,返回干净文本"""
     content = OCR_NOISE_RE.sub("", content)

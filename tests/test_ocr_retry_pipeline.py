@@ -62,7 +62,7 @@ class OcrRetryPipelineTests(unittest.TestCase):
                 }
             ],
             {"img-labeled-placeholder": "OCR正文"},
-            {"url_patterns": ["pan.baidu.com"]},
+            {},
         )
 
         self.assertEqual(decision["successful_messages"][0]["content"], "")
@@ -82,7 +82,7 @@ class OcrRetryPipelineTests(unittest.TestCase):
                 }
             ],
             {"img-pan": "资料链接 https://pan.baidu.com/s/abc123"},
-            {"url_patterns": ["pan.baidu.com"]},
+            {},
         )
 
         self.assertEqual(

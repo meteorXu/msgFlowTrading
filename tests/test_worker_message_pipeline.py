@@ -2,7 +2,6 @@ import re
 import unittest
 
 from worker_message_pipeline import (
-    active_url_filter_patterns,
     build_baidu_pan_notify_text,
     build_failed_ocr_retry_entries,
     build_final_message_text,
@@ -85,7 +84,6 @@ class WorkerMessagePipelineTests(unittest.TestCase):
         links, clean_count = collect_ingest_links(
             [{"url": "https://blocked.example/a", "fetchStatus": "skipped"}],
             "正文 https://kept.example/b",
-            [re.compile(r"https?://blocked\.example[^\s]*")],
         )
 
         self.assertEqual(clean_count, 1)
@@ -96,35 +94,27 @@ class WorkerMessagePipelineTests(unittest.TestCase):
 
     def test_same_url_in_a_later_message_is_preserved(self):
         raw_links = [{"url": "https://example.com/share", "fetchStatus": "skipped"}]
-        filters = []
 
-        first, _ = collect_ingest_links(raw_links, "", filters)
-        later, _ = collect_ingest_links(raw_links, "", filters)
+        first, _ = collect_ingest_links(raw_links, "")
+        later, _ = collect_ingest_links(raw_links, "")
 
         self.assertEqual(first, later)
 
-    def test_all_links_are_preserved_despite_stale_domain_and_short_link_config(self):
-        configured = ["pan.baidu.com", "blocked.example", "bit.ly"]
-        patterns = active_url_filter_patterns(configured)
-        compiled = [
-            re.compile(r"https?://" + re.escape(pattern) + r"[^\s]*")
-            for pattern in configured
-        ]
+    def test_all_links_are_preserved_including_short_links(self):
+        """ingest 一律保留所有链接 —— 网盘、短链、任意域名都不筛。"""
         original = (
             "正文 https://pan.baidu.com/s/abc123 "
             "https://blocked.example/remove https://bit.ly/short"
         )
-        cleaned = clean_text(original, url_patterns=patterns, url_pattern_res=compiled)
+        cleaned = clean_text(original)
         links, _ = collect_ingest_links(
             [
                 {"url": "https://pan.baidu.com/s/abc123"},
                 {"url": "https://blocked.example/remove"},
             ],
             cleaned,
-            compiled,
         )
 
-        self.assertEqual(patterns, [])
         self.assertIn("https://pan.baidu.com/s/abc123", cleaned)
         self.assertIn("https://blocked.example/remove", cleaned)
         self.assertIn("https://bit.ly/short", cleaned)

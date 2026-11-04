@@ -48,7 +48,6 @@ from webhook_sender import (
     webhook_allowed as _webhook_allowed,
 )
 from worker_message_pipeline import (
-    active_url_filter_patterns,
     build_baidu_pan_notify_text,
     build_failed_ocr_retry_entries,
     build_final_message_text,
@@ -769,10 +768,6 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
     ingest_only = bool(task.get("channelUuid")) and not webhooks
     push_required = bool(webhooks and _webhook_allowed(group_name))
 
-    # Ignore legacy URL blacklist settings; ingest preserves all valid links.
-    url_patterns = active_url_filter_patterns(filters.get("url_patterns", []))
-    url_pattern_res = []
-
     # 续跑：用 cursor 中存储的 create_time（不需要查 API）
     # 只接受数字格式（13 位毫秒时间戳），字符串格式（如 "2026-05-29 15:20"）则降级用 ts 或 start_time
     start_time_str = initial_message_start_time(last_ct, ts)
@@ -883,10 +878,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             # Global keywords clean content; channel blacklists were handled above.
             global_keywords = filters.get("keywords", [])
 
-            clean = clean_text(final_text,
-                               kws=global_keywords,
-                               url_patterns=url_patterns,
-                               url_pattern_res=url_pattern_res)
+            clean = clean_text(final_text, kws=global_keywords)
 
             # NOTE: 百度网盘链接过滤已禁用，现在允许这些链接进入 ingestdb
             # if contains_baidu_pan_content(final_text, raw_links):
@@ -918,11 +910,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     _write_cursor(cur, msg_id, ct)
                 continue
 
-            ingest_links, clean_link_count = collect_ingest_links(
-                raw_links,
-                clean,
-                url_pattern_res,
-            )
+            ingest_links, clean_link_count = collect_ingest_links(raw_links, clean)
             if ingest_links:
                 print(
                     f"[{tid}] Chat {chat_id} ingest links msg={msg_id} "

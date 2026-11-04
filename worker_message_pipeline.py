@@ -81,12 +81,6 @@ def message_matches_filter_content(content, filter_content):
     return content.startswith(filter_content)
 
 
-def active_url_filter_patterns(url_patterns):
-    """Return no URL filters; ingest preserves all valid links."""
-    del url_patterns
-    return []
-
-
 def contains_baidu_pan_content(content, raw_links=None):
     """Return true when message text or raw link payload contains pan.baidu.com."""
     if content and BAIDU_PAN_RE.search(str(content)):
@@ -156,7 +150,7 @@ def build_final_message_text(raw_text, image_keys, image_ocr_results):
     return "\n".join(parts).strip()
 
 
-def collect_ingest_links(raw_links, clean_text, _url_pattern_res=None):
+def collect_ingest_links(raw_links, clean_text):
     urls_in_clean = extract_urls(clean_text)
     ingest_links = list(raw_links or [])
     ingest_link_seen = {entry.get("url") for entry in ingest_links}
