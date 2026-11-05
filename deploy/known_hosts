@@ -1,0 +1,5 @@
+# 生产主机 43.133.197.160 的固定主机密钥。
+# 部署脚本用 StrictHostKeyChecking=yes + UserKnownHostsFile 引用它，
+# 这样 SSH 通道被中间人劫持时部署会直接失败，而不是把凭据交出去。
+# 指纹: SHA256:K/GEnUNaUzngLl30rgYycD7Dw8fnl4qT9egphFdfzCE
+43.133.197.160 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFkoTniQPR8N4SohFktqnD2vLmM66F1kXhAkeWT0yqWR
