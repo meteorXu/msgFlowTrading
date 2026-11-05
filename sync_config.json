@@ -69,7 +69,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "机构小密圈",
@@ -86,7 +86,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "格兰投研",
@@ -120,7 +120,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "fast"
     },
     {
       "group_name": "花月痕",
@@ -170,7 +170,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "潘凤",
@@ -187,7 +187,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "fast"
     },
     {
       "group_name": "猫十三",
@@ -203,7 +203,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "大V合集",
@@ -252,7 +252,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "fast"
     },
     {
       "group_name": "黑火信息差",
@@ -268,7 +268,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "大师兄",
@@ -285,7 +285,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "震哥",
@@ -318,7 +318,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "fast"
     },
     {
       "group_name": "坦途宏观",
@@ -335,7 +335,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "橙子橙",
@@ -420,7 +420,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "fast"
     },
     {
       "group_name": "投星资产",
@@ -539,7 +539,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "fast"
     },
     {
       "group_name": "水木调研",
@@ -556,7 +556,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "春秋研究院",
@@ -573,7 +573,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "舒九的小酒馆",
@@ -607,7 +607,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "调研组-bro哥",
@@ -624,7 +624,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "科学玩吧",
@@ -692,7 +692,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "冷眼局中人",
@@ -726,7 +726,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "2030FY",
@@ -862,7 +862,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "fast"
     },
     {
       "group_name": "幻神",
@@ -913,7 +913,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "fast"
     },
     {
       "group_name": "求道作手哥",
@@ -947,7 +947,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "唐史主任",
@@ -964,7 +964,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "年大",
@@ -1151,7 +1151,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "平凡之路",
@@ -1168,7 +1168,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "龙中追龙",
@@ -1185,7 +1185,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "fast"
     },
     {
       "group_name": "先知",
@@ -1219,7 +1219,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "fast"
     },
     {
       "group_name": "浮光",
@@ -1236,7 +1236,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "橙子不糊涂",
@@ -1270,7 +1270,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "极致D线",
@@ -1338,7 +1338,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "fast"
     },
     {
       "group_name": "盘面说",
@@ -1372,7 +1372,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "fast"
     },
     {
       "group_name": "林荫大道",
@@ -1389,7 +1389,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "书房的猫先生",
@@ -1423,7 +1423,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "长安大诗人",
@@ -1440,7 +1440,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "主升龙头真经",
@@ -1457,7 +1457,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "小杰夜报",
@@ -1491,7 +1491,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "茶哥",
@@ -1525,7 +1525,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "混沌与概率",
@@ -1559,7 +1559,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "帝凌风",
@@ -1576,7 +1576,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "fast"
     },
     {
       "group_name": "混江龙",
@@ -1593,7 +1593,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "fast"
     },
     {
       "group_name": "好运哥",
@@ -1627,7 +1627,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "fast"
     },
     {
       "group_name": "来去由心",
@@ -1695,7 +1695,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "扶摇直上九千点",
