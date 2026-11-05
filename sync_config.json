@@ -285,7 +285,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "slow"
+      "poll_tier": "normal"
     },
     {
       "group_name": "震哥",
