@@ -27,14 +27,17 @@ jobs:
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_PASSWORD: ${{ secrets.SSH_PASSWORD }}
         run: |
-          sshpass -p "$SSH_PASSWORD" ssh -o StrictHostKeyChecking=no "$SSH_USER@$SSH_HOST" "rm -rf /app/.deploy-staging/${GITHUB_SHA} && mkdir -p /app/.deploy-staging/${GITHUB_SHA}"
-          sshpass -p "$SSH_PASSWORD" rsync -az --delete --exclude='.git' --exclude='tmp_state' --exclude='logs' --exclude='.env' -e "ssh -o StrictHostKeyChecking=no" ./ "$SSH_USER@$SSH_HOST:/app/.deploy-staging/${GITHUB_SHA}/"
+          sshpass -p "$SSH_PASSWORD" ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=deploy/known_hosts "$SSH_USER@$SSH_HOST" "rm -rf /app/.deploy-staging/${GITHUB_SHA} && mkdir -p /app/.deploy-staging/${GITHUB_SHA}"
+          sshpass -p "$SSH_PASSWORD" rsync -az --delete --exclude='.git' --exclude='tmp_state' --exclude='logs' --exclude='.env' -e "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=deploy/known_hosts" ./ "$SSH_USER@$SSH_HOST:/app/.deploy-staging/${GITHUB_SHA}/"
       - name: Deploy latest master on server
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           password: ${{ secrets.SSH_PASSWORD }}
+          # 固定生产主机的密钥指纹。StrictHostKeyChecking=no 会让 SSH 通道
+          # 被中间人劫持时，部署凭据和源码树一起交出去 —— 这里必须校验。
+          fingerprint: SHA256:K/GEnUNaUzngLl30rgYycD7Dw8fnl4qT9egphFdfzCE
           command_timeout: 15m
           script: |
             set -e
@@ -46,6 +49,9 @@ jobs:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           password: ${{ secrets.SSH_PASSWORD }}
+          # 固定生产主机的密钥指纹。StrictHostKeyChecking=no 会让 SSH 通道
+          # 被中间人劫持时，部署凭据和源码树一起交出去 —— 这里必须校验。
+          fingerprint: SHA256:K/GEnUNaUzngLl30rgYycD7Dw8fnl4qT9egphFdfzCE
           command_timeout: 2m
           script: |
             set -e
