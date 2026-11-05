@@ -1,23 +1,66 @@
 #!/usr/bin/env python3
-"""Dynamic interval worker that fetches messages based on configurable interval from admin settings."""
+"""Dynamic interval worker that fetches messages based on configurable interval from admin settings.
+
+分档调度（2026-11-04）
+======================
+此前这里只有一个全局定时器：每一轮 spawn 一个 msgflowtrading.py，跑完全部 task。
+频道数涨到近百个之后，一轮的墙钟时间线性增长 —— 实际周期变成
+``max(配置的间隔, 一轮墙钟)``，配置的 15 秒早已不是真实值；最急的频道
+（7×24 快讯）只能等整轮跑完。
+
+现在按「拉取档位」拆成三条独立通道：
+
+    fast    高频/重要频道，独立定时器（默认 15s）
+    normal  绝大多数频道（默认沿用 fetch_interval_seconds）
+    slow    研报/中长线等不依赖时效的频道（默认 60s）
+
+每条通道是一个独立的线程，各自 spawn 自己的批处理进程、各自的并行池。
+慢速档再慢也不会占住高频档的并行槽位 —— 这是分档的全部意义。
+
+一个频道属于哪一档，由 Web Admin 的频道管理里设置，采集侧通过
+/api/admin/channels/sync 拿到的 poll_tier 字段决定。
+"""
 
 import os
-import sys
-import time
+import signal
 import subprocess
-import requests
+import sys
+import threading
+import time
 import json
 from pathlib import Path
+
+import requests
+
+from channel_config_sync import config_file_lock, merge_admin_tasks, write_config_atomic
+from poll_tier import (
+    DEFAULT_POLL_TIER_INTERVALS,
+    LEGACY_INTERVAL_KEY,
+    POLL_TIERS,
+    count_tasks_by_tier,
+    resolve_poll_tier_intervals,
+)
 
 BASE_DIR = Path(__file__).parent.resolve()
 MSGFLOW_SCRIPT = BASE_DIR / "msgflowtrading.py"
 SYNC_CONFIG_FILE = BASE_DIR / "sync_config.json"
 API_BASE = os.environ.get("MSGFLOW_API_BASE", "https://msgflow.vip")
 SETTINGS_API = f"{API_BASE}/api/internal/settings/fetch-interval"
+RUNTIME_STATS_API = f"{API_BASE}/api/internal/settings/runtime-stats"
 CHANNELS_SYNC_API = f"{API_BASE}/api/admin/channels/sync"
 DEFAULT_INTERVAL = 300  # 5 minutes default
-CONFIG_CHECK_INTERVAL = 85200  # Revalidate before 24h, allowing for a 10-minute fetch run
+# 多久重读一次调度配置。间隔是配好就不太动的参数，一天一次足够 ——
+# 每天一次的开销可以忽略，也不必为了"万一改了"去打接口。
+# 想立刻生效：kill -HUP <pid>（见 reload_event）。
+CONFIG_CHECK_INTERVAL = 85200  # ≈23.7 小时
+# 单批次的兜底超时。超时会把整棵进程树杀掉，避免留下还在写 cursor 的孤儿 worker。
+BATCH_TIMEOUT_SEC = int(os.environ.get("MSGFLOW_BATCH_TIMEOUT_SEC", "600"))
 IS_WINDOWS = sys.platform == "win32"
+
+# 重读配置的触发器。日常靠 CONFIG_CHECK_INTERVAL（一天一次），
+# 需要立刻生效时给进程发 SIGHUP 就能马上重读，不必等一天。
+reload_event = threading.Event()
+
 
 def get_ingest_token():
     """Read the existing internal API credential without logging its value."""
@@ -32,13 +75,17 @@ def get_ingest_token():
     except (OSError, ValueError, TypeError):
         return ""
 
-def get_fetch_interval(current_interval=None, etag=None):
-    """Fetch the single scheduler setting, retaining the last good value on errors."""
-    print(f"[Worker] Fetching settings from {SETTINGS_API}...", flush=True)
+
+def get_scheduling_settings(current=None, etag=None):
+    """Fetch scheduler settings, retaining the last good values on errors.
+
+    返回 (各档间隔, etag)。读取失败时保留上一次的值 —— 一次网络抖动不该
+    让整条采集停摆。
+    """
     token = get_ingest_token()
     if not token:
-        print("[Worker] Settings API credential is not configured; retaining current interval", flush=True)
-        return current_interval or DEFAULT_INTERVAL, etag
+        print("[Worker] Settings API credential is not configured; retaining current intervals", flush=True)
+        return current or dict(DEFAULT_POLL_TIER_INTERVALS), etag
 
     headers = {"Authorization": f"Bearer {token}"}
     if etag:
@@ -46,21 +93,31 @@ def get_fetch_interval(current_interval=None, etag=None):
 
     try:
         response = requests.get(SETTINGS_API, headers=headers, timeout=10)
-        print(f"[Worker] Settings response: HTTP {response.status_code}", flush=True)
         if response.status_code == 304:
-            return current_interval or DEFAULT_INTERVAL, response.headers.get("ETag", etag)
+            return current or dict(DEFAULT_POLL_TIER_INTERVALS), response.headers.get("ETag", etag)
 
         if response.status_code == 200:
-            settings = response.json()
-            interval = settings.get("fetch_interval_seconds")
-            parsed_interval = int(interval)
-            if parsed_interval > 0:
-                print(f"[Worker] Got interval: {parsed_interval}s", flush=True)
-                return parsed_interval, response.headers.get("ETag", etag)
-            print("[Worker] Invalid fetch interval; retaining current value", flush=True)
+            payload = response.json()
+            settings = payload.get("fetch_intervals")
+            if not isinstance(settings, dict):
+                # 旧接口只回一个 fetch_interval_seconds —— 三个档位都按它算，
+                # 保证还没配分档的实例行为不变。
+                legacy = payload.get(LEGACY_INTERVAL_KEY)
+                try:
+                    legacy_value = int(legacy)
+                except (TypeError, ValueError):
+                    legacy_value = 0
+                if legacy_value > 0:
+                    settings = {tier: legacy_value for tier in POLL_TIERS}
+            if isinstance(settings, dict):
+                intervals = resolve_poll_tier_intervals(settings)
+                print(f"[Worker] Intervals: " + " ".join(f"{k}={v}s" for k, v in intervals.items()), flush=True)
+                return intervals, response.headers.get("ETag", etag)
+            print("[Worker] Invalid scheduler settings; retaining current intervals", flush=True)
     except Exception as e:
         print(f"[Worker] Failed to fetch settings: {e}", flush=True)
-    return current_interval or DEFAULT_INTERVAL, etag
+    return current or dict(DEFAULT_POLL_TIER_INTERVALS), etag
+
 
 def sync_channels():
     """Sync channel configuration from Web admin API."""
@@ -76,109 +133,228 @@ def sync_channels():
 
         data = response.json()
         tasks = data.get("tasks", [])
+        if not isinstance(tasks, list):
+            print("[Worker] Channel sync response has no tasks list")
+            return False
 
-        # Load existing config
-        with open(SYNC_CONFIG_FILE, 'r', encoding='utf-8') as f:
-            config = json.load(f)
+        # 权威任务列表写在 cfg["tasks"]。此前这个函数写的是 cfg["channels"] ——
+        # 那是个没人读的死键，等于同步一直没生效。
+        with config_file_lock(SYNC_CONFIG_FILE):
+            with open(SYNC_CONFIG_FILE, encoding="utf-8-sig") as stream:
+                config = json.load(stream)
+            merge_admin_tasks(config, tasks)
+            write_config_atomic(SYNC_CONFIG_FILE, config)
 
-        # Convert API format to sync_config.json format
-        channels = []
-        for task in tasks:
-            channels.append({
-                "id": task["channelUuid"],
-                "name": task["group_name"],
-                "chat_id": task["chat_ids"][0] if task["chat_ids"] else "",
-                "init_time": task.get("init_time", "2026-10-12 00:00:00"),
-                "ocr_enabled": task.get("ocr_enabled", True)
-            })
-
-        # Check if channels changed
-        old_ids = {c["id"] for c in config.get("channels", [])}
-        new_ids = {c["id"] for c in channels}
-
-        if old_ids != new_ids:
-            added = new_ids - old_ids
-            removed = old_ids - new_ids
-            if added:
-                print(f"[Worker] Added channels: {added}")
-            if removed:
-                print(f"[Worker] Removed channels: {removed}")
-
-            config["channels"] = channels
-
-            with open(SYNC_CONFIG_FILE, 'w', encoding='utf-8') as f:
-                json.dump(config, f, ensure_ascii=False, indent=2)
-
-            print(f"[Worker] Synced {len(channels)} channels from API")
-            return True
-
-        return False
+        print(f"[Worker] Synced {len(tasks)} channels from API")
+        return True
     except Exception as e:
-        print(f"[Worker] Channel sync error: {e}")
+        print(f"[Worker] Channel sync error: {e}", flush=True)
         return False
 
-def run_msgflow():
-    """Run the msgflowtrading.py script."""
+
+def read_lane_task_counts():
+    """当前各档位各有多少个启用中的 task。"""
     try:
-        creation_flags = subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0
-        result = subprocess.run(
-            [sys.executable, str(MSGFLOW_SCRIPT)],
-            capture_output=True,
-            timeout=600,
-            creationflags=creation_flags,
+        with open(SYNC_CONFIG_FILE, encoding="utf-8-sig") as stream:
+            config = json.load(stream)
+        return count_tasks_by_tier(config.get("tasks", []))
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def report_runtime_stats(lane, wall_ms, tasks):
+    """把这一档实测一轮耗时回传给 Web，页面上就能看到真实的延迟下限。
+
+    间隔调得再小也超不过一轮的墙钟时间 —— 让这个数摆出来，
+    比让人凭感觉调要靠谱。
+    """
+    token = get_ingest_token()
+    if not token:
+        return False
+    try:
+        response = requests.post(
+            RUNTIME_STATS_API,
+            headers={"Authorization": f"Bearer {token}"},
+            json={"lane": lane, "wallMs": int(wall_ms), "tasks": int(tasks)},
+            timeout=10,
         )
-        print(f"[Worker] Fetch completed with exit code {result.returncode}")
-        if result.stdout:
-            print(result.stdout.decode('utf-8', errors='replace'))
-        if result.stderr:
-            print(result.stderr.decode('utf-8', errors='replace'))
-        return result.returncode == 0
-    except subprocess.TimeoutExpired:
-        print("[Worker] Fetch timeout after 600s")
-        return False
+        return response.status_code == 200
     except Exception as e:
-        print(f"[Worker] Fetch failed: {e}")
+        print(f"[Worker][{lane}] Failed to report runtime stats: {e}", flush=True)
         return False
 
-def main():
-    print(f"[Worker] ========================================", flush=True)
-    print(f"[Worker] Starting dynamic interval worker", flush=True)
-    print(f"[Worker] Python: {sys.version}", flush=True)
-    print(f"[Worker] Working dir: {os.getcwd()}", flush=True)
-    print(f"[Worker] Settings API: {SETTINGS_API}", flush=True)
-    print(f"[Worker] NOTE: Channels sync now handled by webhook /sync-channels", flush=True)
-    print(f"[Worker] ========================================", flush=True)
-    sys.stdout.flush()
 
-    print(f"[Worker] Step 1: Getting fetch interval...", flush=True)
-    current_interval, settings_etag = get_fetch_interval()
-    print(f"[Worker] Initial fetch interval: {current_interval}s", flush=True)
-    print(f"[Worker] Step 2: Entering main loop...", flush=True)
-    sys.stdout.flush()
+def _kill_process_tree(proc):
+    """连同子进程一起杀掉。
 
-    last_config_check = time.time()
-    last_run = 0
+    msgflowtrading.py 会再 spawn 每个 task 的 worker，worker 再 spawn lark-cli。
+    只 kill 父进程的话，这些孙进程会变成孤儿，继续写 cursor —— 部署文档里
+    一直在处理的 zombie 就是这一类。
+    """
+    try:
+        if IS_WINDOWS:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=30,
+            )
+        else:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def run_lane_batch(lane, interval=None):
+    """跑一个档位的批次：spawn msgflowtrading.py <interval> --lane <lane>。
+
+    返回 {"ok": bool, "wall_ms": int, "tasks": int}
+    """
+    started = time.time()
+    cmd = [sys.executable, str(MSGFLOW_SCRIPT)]
+    if interval:
+        cmd.append(str(int(interval)))
+    cmd += ["--lane", lane]
+    creation_flags = 0
+    if IS_WINDOWS:
+        creation_flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        creation_flags = 0
+
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            cwd=str(BASE_DIR),
+            creationflags=creation_flags,
+            start_new_session=not IS_WINDOWS,
+        )
+    except Exception as e:
+        print(f"[Worker][{lane}] Failed to start batch: {e}", flush=True)
+        return {"ok": False, "wall_ms": int((time.time() - started) * 1000), "tasks": 0}
+
+    timed_out = False
+    try:
+        stdout, _ = proc.communicate(timeout=BATCH_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        print(f"[Worker][{lane}] Batch timeout after {BATCH_TIMEOUT_SEC}s; killing process tree", flush=True)
+        _kill_process_tree(proc)
+        try:
+            stdout, _ = proc.communicate(timeout=30)
+        except Exception:
+            stdout = b""
+    except Exception as e:
+        print(f"[Worker][{lane}] Batch failed: {e}", flush=True)
+        return {"ok": False, "wall_ms": int((time.time() - started) * 1000), "tasks": 0}
+
+    if stdout:
+        print(stdout.decode("utf-8", errors="replace"), flush=True)
+    wall_ms = int((time.time() - started) * 1000)
+    ok = (not timed_out) and proc.returncode == 0
+    print(f"[Worker][{lane}] Batch finished with exit code {proc.returncode} in {wall_ms}ms", flush=True)
+    return {"ok": ok, "wall_ms": wall_ms, "tasks": 0}
+
+
+def lane_loop(lane, state):
+    """一条档位通道的主循环。
+
+    state 是这条通道私有的：{"interval": 秒, "last_run": 时间戳}
+    """
+    # 三条通道错开启动，避免 worker 重启时三批同时开跑造成瞬时并发尖峰。
+    time.sleep(state.get("start_delay", 0))
 
     while True:
         now = time.time()
+        interval = state["interval"]
 
-        # Check for config updates periodically
-        if now - last_config_check >= CONFIG_CHECK_INTERVAL:
-            new_interval, settings_etag = get_fetch_interval(current_interval, settings_etag)
-            if new_interval != current_interval:
-                print(f"[Worker] Interval changed: {current_interval}s -> {new_interval}s")
-                current_interval = new_interval
+        if now - state["last_run"] >= interval:
+            counts = read_lane_task_counts()
+            lane_count = counts.get(lane, 0) if counts else None
+            if lane_count == 0:
+                # 这一档还没有频道 —— 不要空转，每分钟再看一次。
+                state["last_run"] = now
+                state["last_count_check"] = now
+                time.sleep(min(interval, 60))
+                continue
+            print(f"[Worker][{lane}] Running batch (interval: {interval}s, tasks: {lane_count})", flush=True)
+            result = run_lane_batch(lane, interval)
+            state["last_run"] = now
+            # 把实测耗时回传，页面据此显示这一档真实的延迟下限
+            report_runtime_stats(lane, result["wall_ms"], lane_count)
 
-            last_config_check = now
-
-        # Run fetch if interval has elapsed
-        if now - last_run >= current_interval:
-            print(f"[Worker] Running fetch (interval: {current_interval}s)")
-            run_msgflow()
-            last_run = now
-
-        # Sleep for 1 second to avoid busy waiting
         time.sleep(1)
+
+
+def main():
+    print("[Worker] ========================================", flush=True)
+    print("[Worker] Starting tiered dynamic interval worker", flush=True)
+    print(f"[Worker] Python: {sys.version}", flush=True)
+    print(f"[Worker] Working dir: {os.getcwd()}", flush=True)
+    print(f"[Worker] Settings API: {SETTINGS_API}", flush=True)
+    print(f"[Worker] Lanes: {', '.join(POLL_TIERS)}", flush=True)
+    print("[Worker] ========================================", flush=True)
+    sys.stdout.flush()
+
+    print("[Worker] Step 1: Getting scheduling intervals...", flush=True)
+    intervals, settings_etag = get_scheduling_settings()
+    print("[Worker] Step 2: Starting lane loops...", flush=True)
+    sys.stdout.flush()
+
+    # 三条通道各一个线程。共享的只有「间隔」这份配置，
+    # 每条通道的批处理都是独立进程，互不占用对方的并行槽位。
+    states = {tier: {"interval": intervals.get(tier, DEFAULT_POLL_TIER_INTERVALS[tier]),
+                      "last_run": 0.0,
+                      "start_delay": index * 3}
+              for index, tier in enumerate(POLL_TIERS)}
+
+    threads = []
+    for tier in POLL_TIERS:
+        thread = threading.Thread(target=lane_loop, args=(tier, states[tier]), daemon=True,
+                                  name=f"lane-{tier}")
+        thread.start()
+        threads.append(thread)
+
+    # 主线程负责刷新间隔配置：日常一天一次，另外接受 SIGHUP 立即重读。
+    def _handle_sighup(signum, frame):
+        print("[Worker] SIGHUP received; reloading scheduling settings now", flush=True)
+        reload_event.set()
+
+    if hasattr(signal, "SIGHUP") and not IS_WINDOWS:
+        try:
+            signal.signal(signal.SIGHUP, _handle_sighup)
+            print("[Worker] Send SIGHUP to apply interval changes immediately", flush=True)
+        except (ValueError, OSError):
+            pass
+
+    while True:
+        reload_event.wait(timeout=CONFIG_CHECK_INTERVAL)
+        reload_event.clear()
+        new_intervals, settings_etag = get_scheduling_settings(intervals, settings_etag)
+        for tier in POLL_TIERS:
+            new_value = new_intervals.get(tier)
+            if new_value and new_value != states[tier]["interval"]:
+                print(f"[Worker] Interval changed [{tier}]: {states[tier]['interval']}s -> {new_value}s", flush=True)
+                states[tier]["interval"] = new_value
+        intervals = new_intervals
+
+        # 顺带把频道列表也拉一次。
+        #
+        # 档位（poll_tier）来自 Web Admin 的频道配置，写在 sync_config.json 里。
+        # 管理员改档位时 webhook 会推一次，但那是「尽力而为」—— 漏了一次，
+        # 或者像刚部署时那样服务器上的 task 还没有 poll_tier 字段，档位就会失效。
+        # 这里每天兜一次底。
+        #
+        # merge_admin_tasks 在收到不合法的任务列表时会抛错、且写入前校验，
+        # 所以拉取失败不会破坏本地配置。
+        try:
+            sync_channels()
+        except Exception as e:
+            print(f"[Worker] Daily channel refresh failed: {e}", flush=True)
+
 
 if __name__ == "__main__":
     main()

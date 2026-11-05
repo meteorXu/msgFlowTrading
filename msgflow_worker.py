@@ -14,13 +14,16 @@ from pathlib import Path
 from lark_client import (
     build_env,
     check_auth_error,
+    is_rate_limit_error,
     is_transient_lark_network_error,
+    rate_limit_cooldown_seconds,
     run_lark,
 )
 from content_filter import clean_text, contains_any_keyword, split_paragraphs
 from ingest_client import flush_ingest_queue, ingest_to_msgflowweb
 from lease_lock import chat_file_lock
 from link_fetcher import fetch_link_content as _fetch_link_content
+from lark_rate_limit import get_limiter
 from message_parser import (
     extract_card_message_time,
     extract_text_and_images,
@@ -788,6 +791,16 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             print(f"[{tid}] Chat {chat_id} {err_msg}")
             if is_transient_lark_network_error(r):
                 print(f"[{tid}] Chat {chat_id} transient Lark network error, skip notify this cycle")
+                break
+            if is_rate_limit_error(r):
+                # 被开放平台限频了。这一轮不要再撞，也不要每个频道各发一条通知 ——
+                # 上百个频道一起来就是通知风暴，而且限频是全局的、单频道的问题。
+                cooldown = rate_limit_cooldown_seconds(r)
+                get_limiter().cooldown(cooldown)
+                print(
+                    f"[{tid}] Chat {chat_id} rate limited by Lark "
+                    f"({err_msg}); global cooldown {cooldown}s, skip notify this cycle"
+                )
                 break
             if check_auth_error(r):
                 send_notify(f"🔑 Task {tid} Auth Expired\n\n{group_name}\n需要重新登录 lark-cli auth login", notify_ids=notify_ids)

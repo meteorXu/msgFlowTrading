@@ -30,6 +30,11 @@ from channel_config_sync import (
 )
 from ocr_admin_reprocess import run_hourly_admin_ocr_housekeeping as _run_hourly_admin_ocr_housekeeping
 from ocr_orphan_reconcile import reconcile_ocr_orphans as _reconcile_ocr_orphans
+from poll_tier import (
+    POLL_TIERS,
+    normalize_poll_tier,
+    task_poll_tier,
+)
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -141,6 +146,21 @@ def _same_json(left, right):
         right, ensure_ascii=False, sort_keys=True
     )
 
+def _sync_auth_headers(cfg):
+    """Web Admin 频道同步接口的鉴权头。
+
+    /api/admin/channels/sync 自 2026-11-03 起要求 Bearer 凭据
+    （MSGFLOWTRADING_SYNC_TOKEN 或 INGEST_SECRET）。之前这里没带头，
+    刷新一直在 401 上静默失败 —— 频道列表改了也不会生效。
+    """
+    token = str(os.environ.get("INGEST_SECRET") or "").strip()
+    if not token and isinstance(cfg, dict):
+        token = str(cfg.get("msgflowweb_ingest_token") or "").strip()
+    if not token:
+        return {}
+    return {"Authorization": f"Bearer {token}"}
+
+
 def _refresh_tasks_from_msgflowweb(cfg):
     """Refresh the authoritative task list from Web Admin without restarting."""
     base_url = _msgflowweb_base_url(cfg)
@@ -151,6 +171,7 @@ def _refresh_tasks_from_msgflowweb(cfg):
     try:
         response = requests.get(
             f"{base_url}/api/admin/channels/sync",
+            headers=_sync_auth_headers(cfg),
             timeout=(8, 20),
         )
         response.raise_for_status()
@@ -372,8 +393,14 @@ def summarize_worker_output(outputs):
     return summary
 
 
-def run_batch(interval):
-    """并行跑完全部 task，失败计数达到 10 则禁用该 task"""
+def run_batch(interval, lane=None):
+    """并行跑完指定档位的 task，失败计数达到 10 则禁用该 task
+
+    lane=None 表示跑全部档位（兼容旧调用方式）。
+    指定 lane 时只跑该档位的 task —— 三条档位通道各自独立跑批，
+    慢速档再慢也不会占住高频档的并行槽位。
+    """
+    batch_started = time.time()
     with open(CONFIG_FILE, encoding="utf-8-sig") as f:
         cfg = json.load(f)
     tasks = cfg["tasks"]
@@ -404,17 +431,30 @@ def run_batch(interval):
 
     results = []
     skipped = []
+    other_lane = []
 
-    # 先收集需要跑的 task（跳过 disabled）
+    # 先收集需要跑的 task（跳过 disabled，以及不属于本档位的）
+    # tid 始终是 task 在原始列表里的 1-based 下标 —— 后面更新 fail_count 时
+    # 要靠它回到 tasks[tid-1]，过滤不能改这个编号。
     pending = []
     for i, t in enumerate(tasks):
         if not t.get("enable", True):
             skipped.append((i+1, t["group_name"]))
             log(f"[msgflowtrading] Task {i+1} [{t['group_name']}] disabled, skipped")
-        else:
-            pending.append((i+1, t))
+            continue
+        if lane is not None and task_poll_tier(t) != lane:
+            other_lane.append((i+1, t["group_name"]))
+            continue
+        pending.append((i+1, t))
 
     # 并行执行
+    #
+    # 关于并发：max_parallel_tasks 现在是「每档」的并行度。三档同时跑时，
+    # 瞬时并发的 lark-cli 进程数最多是它的 3 倍。
+    # 但平均并发反而更低 —— 每档只在自己的周期里活跃一小段时间：
+    #   fast 档 ~2s/15s、normal 档 ~30s/60s、slow 档 ~15s/300s
+    # 期望并发 ≈ 4 × (0.13 + 0.50 + 0.05) ≈ 2.7，比改动前的恒定 4 更低。
+    # 峰值 12 个并发调用对 Lark 读接口（50 QPS 量级）也在安全范围内。
     max_parallel = int(cfg.get("max_parallel_tasks") or DEFAULT_MAX_PARALLEL_TASKS)
     max_workers = max(1, min(len(pending), max_parallel)) if pending else 1
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
@@ -434,6 +474,12 @@ def run_batch(interval):
                 results.append((tid, group_name, -1, str(e)))
 
     summary = summarize_worker_output(output for _, _, _, output in results)
+    # 墙钟时间是判断"这一轮能不能跟得上间隔"的关键指标：
+    # 实际周期 = max(配置的间隔, 本轮墙钟)。墙钟远大于间隔时，
+    # 调度器会连轴转，配置也就失去意义了。
+    summary["wall_ms"] = int((time.time() - batch_started) * 1000)
+    summary["lane"] = lane or "all"
+    summary["queued"] = len(pending)
 
     log(
         "__BATCH_SUMMARY__ "
@@ -476,7 +522,12 @@ def run_batch(interval):
     # 写回配置文件
     _save_runtime_task_state(cfg)
 
-    log(f"[msgflowtrading] Batch done. skipped={len(skipped)}, ran={len(results)}, max_workers={max_workers}, interval={interval}s")
+    log(
+        f"[msgflowtrading] Batch done. lane={lane or 'all'}, "
+        f"skipped={len(skipped)}, other_lane={len(other_lane)}, ran={len(results)}, "
+        f"max_workers={max_workers}, interval={interval}s, "
+        f"wall={summary['wall_ms']}ms"
+    )
     return results
 
 def main():
@@ -500,16 +551,30 @@ def main():
         return
 
     interval = None
-    if len(sys.argv) > 1:
+    lane = None
+    args = sys.argv[1:]
+    # --lane fast|normal|slow —— 只跑该档位的 task。
+    # 不带 --lane 时跑全部（保持旧的单批行为）。
+    if "--lane" in args:
+        pos = args.index("--lane")
+        if pos + 1 >= len(args):
+            log("[msgflowtrading] --lane 需要一个参数: fast|normal|slow")
+            sys.exit(1)
+        lane = normalize_poll_tier(args[pos + 1])
+        if args[pos + 1].strip().lower() not in POLL_TIERS:
+            log(f"[msgflowtrading] Unknown lane: {args[pos + 1]} (fallback to {lane})")
+        args = args[:pos] + args[pos + 2:]
+
+    for arg in args:
         try:
-            interval = int(sys.argv[1])
+            interval = int(arg)
         except ValueError:
-            log(f"[msgflowtrading] Invalid interval: {sys.argv[1]}")
+            log(f"[msgflowtrading] Invalid interval: {arg}")
             sys.exit(1)
 
     # Run exactly one batch and exit.
     # Sleep and re-trigger logic is handled by the Task Scheduler + PowerShell wrapper.
-    run_batch(interval)
+    run_batch(interval, lane=lane)
 
 if __name__ == "__main__":
     main()

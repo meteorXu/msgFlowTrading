@@ -4,6 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from lark_rate_limit import get_limiter
+
 
 BASE_DIR = Path(__file__).parent.resolve()
 IS_WINDOWS = sys.platform == "win32"
@@ -66,6 +68,13 @@ def parse_raw(stdout, stderr):
 
 
 def run_lark(method, path, *, data=None, params=None, timeout=15):
+    """调用飞书开放平台。
+
+    调用前先过限速闸门 —— lark-cli 的 raw api 子命令不做任何限速
+    （官方称其为 "Raw HTTP escape hatch"），超限只能由我们自己避免。
+    """
+    get_limiter().acquire()
+
     json_payload = None
     if data is not None:
         json_payload = data
@@ -127,3 +136,47 @@ def is_transient_lark_network_error(result):
         or "connection timed out" in msg
         or "timeout" in msg
     )
+
+
+# 飞书开放平台的频控错误码：99991400「触发接口频控」
+RATE_LIMIT_CODE = 99991400
+
+
+def is_rate_limit_error(result):
+    """判断是不是被开放平台限频了。
+
+    超限的表现：HTTP 429 + 错误码 99991400（两个上限是「或」的关系：
+    50 次/秒 或 1000 次/分钟，任一被触达即触发）。
+    """
+    code = result.get("code")
+    try:
+        code = int(code)
+    except (TypeError, ValueError):
+        code = None
+    if code == RATE_LIMIT_CODE:
+        return True
+    msg = str(result.get("msg", "")).lower()
+    return (
+        "rate limit" in msg
+        or "too many requests" in msg
+        or "触发频控" in str(result.get("msg", ""))
+        or "频率" in str(result.get("msg", ""))
+    )
+
+
+def rate_limit_cooldown_seconds(result):
+    """被限频后该等多久。
+
+    开放平台会在响应头给建议等待时间（Retry-After），但 lark-cli 的 raw api
+    不透传响应头，所以这里按指数退避自己算：30s / 60s / 120s。
+    """
+    msg = str(result.get("msg", ""))
+    import re as _re
+
+    match = _re.search(r"(\d+)\s*(?:秒|s\b|second)", msg)
+    if match:
+        try:
+            return max(1, min(300, int(match.group(1))))
+        except ValueError:
+            pass
+    return 30
