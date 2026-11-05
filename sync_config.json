@@ -68,7 +68,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "机构小密圈",
@@ -84,7 +85,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "格兰投研",
@@ -100,7 +102,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "全能的野人",
@@ -116,7 +119,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "花月痕",
@@ -131,7 +135,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "小猎豹",
@@ -147,7 +152,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "私募机构圈",
@@ -163,7 +169,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "潘凤",
@@ -179,7 +186,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "猫十三",
@@ -194,7 +202,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "大V合集",
@@ -210,7 +219,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "杰哥进阶",
@@ -225,7 +235,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "复盘哥",
@@ -240,7 +251,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "黑火信息差",
@@ -255,7 +267,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "大师兄",
@@ -271,7 +284,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "震哥",
@@ -286,7 +300,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "大成路",
@@ -302,7 +317,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "坦途宏观",
@@ -318,7 +334,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "橙子橙",
@@ -334,7 +351,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "洪灏",
@@ -350,7 +368,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "神仙作手888",
@@ -366,7 +385,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "傅里叶的猫",
@@ -382,7 +402,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "苏三",
@@ -398,7 +419,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "投星资产",
@@ -414,7 +436,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "金融小妖女",
@@ -430,7 +453,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "李梦尘",
@@ -446,7 +470,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "老多",
@@ -462,7 +487,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "星星奶爸",
@@ -478,7 +504,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "姆爷的守护",
@@ -494,7 +521,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "壹霆",
@@ -510,7 +538,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "水木调研",
@@ -526,7 +555,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "春秋研究院",
@@ -542,7 +572,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "舒九的小酒馆",
@@ -558,7 +589,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "格知研究",
@@ -574,7 +606,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "调研组-bro哥",
@@ -590,7 +623,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "科学玩吧",
@@ -606,7 +640,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "丸子",
@@ -622,7 +657,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "李一恩",
@@ -638,7 +674,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "鑫多多",
@@ -654,7 +691,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "冷眼局中人",
@@ -670,7 +708,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "三线文案大锅饭",
@@ -686,7 +725,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "2030FY",
@@ -702,7 +742,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "主升战神",
@@ -718,7 +759,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "时冲",
@@ -734,7 +776,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "悟道寻龙",
@@ -750,7 +793,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "星星寻龙",
@@ -766,7 +810,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "若冰",
@@ -782,7 +827,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "夏天晴",
@@ -798,7 +844,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "即时消息合集",
@@ -814,7 +861,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "幻神",
@@ -830,7 +878,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "缠中学禅",
@@ -846,7 +895,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "股海听桥",
@@ -862,7 +912,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "求道作手哥",
@@ -878,7 +929,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "义水北路",
@@ -894,7 +946,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "唐史主任",
@@ -910,7 +963,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "年大",
@@ -926,7 +980,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "新生代柚子",
@@ -942,7 +997,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "妖股刺客",
@@ -958,7 +1014,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "财联社脱水研报",
@@ -974,7 +1031,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "新生代龙空龙",
@@ -990,7 +1048,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "至尊宝集训营",
@@ -1006,7 +1065,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "77的实盘",
@@ -1022,7 +1082,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "短线荣耀",
@@ -1038,7 +1099,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "核心逻辑社",
@@ -1054,7 +1116,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "梅森",
@@ -1070,7 +1133,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "洛飞",
@@ -1086,7 +1150,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "平凡之路",
@@ -1102,7 +1167,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "龙中追龙",
@@ -1118,7 +1184,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "先知",
@@ -1134,7 +1201,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "借势而为",
@@ -1150,7 +1218,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "浮光",
@@ -1166,7 +1235,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "橙子不糊涂",
@@ -1182,7 +1252,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "银河投递员",
@@ -1198,7 +1269,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "极致D线",
@@ -1214,7 +1286,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "林尚沃",
@@ -1230,7 +1303,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "潇湘段公子",
@@ -1246,7 +1320,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "情绪流C神",
@@ -1262,7 +1337,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "盘面说",
@@ -1278,7 +1354,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "板块风云",
@@ -1294,7 +1371,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "林荫大道",
@@ -1310,7 +1388,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "书房的猫先生",
@@ -1326,7 +1405,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "BS小圈",
@@ -1342,7 +1422,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "长安大诗人",
@@ -1358,7 +1439,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "主升龙头真经",
@@ -1374,7 +1456,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "小杰夜报",
@@ -1390,7 +1473,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "清北",
@@ -1406,7 +1490,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "茶哥",
@@ -1422,7 +1507,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "思想钢印",
@@ -1438,7 +1524,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "混沌与概率",
@@ -1454,7 +1541,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "小林",
@@ -1470,7 +1558,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "帝凌风",
@@ -1486,7 +1575,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "混江龙",
@@ -1502,7 +1592,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "好运哥",
@@ -1518,7 +1609,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "趋势天际线",
@@ -1534,7 +1626,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "来去由心",
@@ -1550,7 +1643,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "老樊研究院",
@@ -1566,7 +1660,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "51zangyn",
@@ -1582,7 +1677,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "九财花-实战",
@@ -1598,7 +1694,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     },
     {
       "group_name": "扶摇直上九千点",
@@ -1614,7 +1711,8 @@
       "interval_windows": [],
       "enable": true,
       "fail_count": 0,
-      "ocr_enabled": true
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     }
   ]
 }
