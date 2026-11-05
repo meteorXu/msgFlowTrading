@@ -449,13 +449,21 @@ def run_batch(interval, lane=None):
 
     # 并行执行
     #
-    # 关于并发：max_parallel_tasks 现在是「每档」的并行度。三档同时跑时，
-    # 瞬时并发的 lark-cli 进程数最多是它的 3 倍。
-    # 但平均并发反而更低 —— 每档只在自己的周期里活跃一小段时间：
-    #   fast 档 ~2s/15s、normal 档 ~30s/60s、slow 档 ~15s/300s
-    # 期望并发 ≈ 4 × (0.13 + 0.50 + 0.05) ≈ 2.7，比改动前的恒定 4 更低。
-    # 峰值 12 个并发调用对 Lark 读接口（50 QPS 量级）也在安全范围内。
-    max_parallel = int(cfg.get("max_parallel_tasks") or DEFAULT_MAX_PARALLEL_TASKS)
+    # 关于并发：max_parallel_tasks 默认是「每档」的并行度，但每档可以单独配
+    # max_parallel_tasks_<档位>。
+    #
+    # 快讯档要的就是低延迟，它的频道少、批次短，值得给更高的并行度：
+    # 15 个频道、4 路并行 = 4 个波次 ≈ 4.2 秒一轮，间隔设 3 秒也追不上；
+    # 8 路并行 = 2 个波次 ≈ 2.2 秒，才真的进得了 3 秒。
+    #
+    # 真正的调用速率由 lark_rate_limit 的跨进程令牌桶兜着（默认 15 次/秒，
+    # 远低于官方 1000 次/分钟），所以这里的并行度只影响延迟，不影响是否超限。
+    lane_parallel_key = f"max_parallel_tasks_{lane}" if lane else "max_parallel_tasks"
+    max_parallel = int(
+        cfg.get(lane_parallel_key)
+        or cfg.get("max_parallel_tasks")
+        or DEFAULT_MAX_PARALLEL_TASKS
+    )
     max_workers = max(1, min(len(pending), max_parallel)) if pending else 1
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {
