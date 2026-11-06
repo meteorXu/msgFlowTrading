@@ -25,35 +25,36 @@ jobs:
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
-          SSH_PASSWORD: ${{ secrets.SSH_PASSWORD }}
+          SSHPASS: ${{ secrets.SSH_PASSWORD }}
         run: |
-          sshpass -p "$SSH_PASSWORD" ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=deploy/known_hosts "$SSH_USER@$SSH_HOST" "rm -rf /app/.deploy-staging/${GITHUB_SHA} && mkdir -p /app/.deploy-staging/${GITHUB_SHA}"
-          sshpass -p "$SSH_PASSWORD" rsync -az --delete --exclude='.git' --exclude='tmp_state' --exclude='logs' --exclude='.env' -e "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=deploy/known_hosts" ./ "$SSH_USER@$SSH_HOST:/app/.deploy-staging/${GITHUB_SHA}/"
+          sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=deploy/known_hosts "$SSH_USER@$SSH_HOST" "rm -rf /app/.deploy-staging/${GITHUB_SHA} && mkdir -p /app/.deploy-staging/${GITHUB_SHA}"
+          sshpass -e rsync -az --delete --exclude='.git' --exclude='tmp_state' --exclude='logs' --exclude='.env' -e "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=deploy/known_hosts" ./ "$SSH_USER@$SSH_HOST:/app/.deploy-staging/${GITHUB_SHA}/"
+      # 不用 appleboy/ssh-action：它的 fingerprint 参数只吃一把密钥的指纹，
+      # 而客户端协商到哪一把取决于各自的算法偏好 —— 服务器同时提供
+      # ed25519/ecdsa/rsa 时，它拿到的那把和我们固定的那把不是同一把，
+      # 结果就是 "host key fingerprint mismatch"。
+      # 改用 OpenSSH + known_hosts：按主机名固定密钥，协商到哪一把都必须在
+      # 文件里有对应条目，否则拒绝连接。
       - name: Deploy latest master on server
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          password: ${{ secrets.SSH_PASSWORD }}
-          # 固定生产主机的密钥指纹。StrictHostKeyChecking=no 会让 SSH 通道
-          # 被中间人劫持时，部署凭据和源码树一起交出去 —— 这里必须校验。
-          fingerprint: SHA256:K/GEnUNaUzngLl30rgYycD7Dw8fnl4qT9egphFdfzCE
-          command_timeout: 15m
-          script: |
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          # 密码走环境变量，不进 argv（sshpass -e 从 SSHPASS 读）
+          SSHPASS: ${{ secrets.SSH_PASSWORD }}
+        run: |
+          cat > "$RUNNER_TEMP/deploy-trading.sh" <<'DEPLOY_SCRIPT'
             set -e
             test -x /app/.deploy-staging/${{ github.sha }}/deploy/trading-deploy.sh
             SOURCE_DIR=/app/.deploy-staging/${{ github.sha }} DEPLOY_COMMIT=${{ github.sha }} /app/.deploy-staging/${{ github.sha }}/deploy/trading-deploy.sh
+          DEPLOY_SCRIPT
+          sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=deploy/known_hosts "$SSH_USER@$SSH_HOST" 'bash -s' < "$RUNNER_TEMP/deploy-trading.sh"
       - name: Verify runtime
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          password: ${{ secrets.SSH_PASSWORD }}
-          # 固定生产主机的密钥指纹。StrictHostKeyChecking=no 会让 SSH 通道
-          # 被中间人劫持时，部署凭据和源码树一起交出去 —— 这里必须校验。
-          fingerprint: SHA256:K/GEnUNaUzngLl30rgYycD7Dw8fnl4qT9egphFdfzCE
-          command_timeout: 2m
-          script: |
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSHPASS: ${{ secrets.SSH_PASSWORD }}
+        run: |
+          cat > "$RUNNER_TEMP/verify-trading.sh" <<'VERIFY_SCRIPT'
             set -e
             systemctl is-active --quiet msgflow-dynamic-worker.service
             systemctl is-active --quiet msgflow-webhook.service
@@ -64,4 +65,6 @@ jobs:
             worker_pid="$(systemctl show msgflow-dynamic-worker.service -p MainPID --value)"
             test -n "$worker_pid" && test -d "/proc/$worker_pid"
             test "$(readlink -f "/proc/$worker_pid/cwd")" = "/app/msgflowtrading"
-            journalctl -u msgflow-dynamic-worker --since "2 minutes ago" --no-pager | grep -E "Starting dynamic interval worker|Working dir: /app/msgflowtrading" | tail -2
+            journalctl -u msgflow-dynamic-worker --since "2 minutes ago" --no-pager | grep -E "Starting tiered dynamic interval worker|Working dir: /app/msgflowtrading" | tail -2
+          VERIFY_SCRIPT
+          sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=deploy/known_hosts "$SSH_USER@$SSH_HOST" 'bash -s' < "$RUNNER_TEMP/verify-trading.sh"
