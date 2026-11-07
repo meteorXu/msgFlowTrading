@@ -1074,6 +1074,19 @@ def _is_siliconflow_provider_slot(provider):
     return _find_siliconflow_account(provider) is not None
 
 
+def _utf8_text(response):
+    """按 UTF-8 解码响应体。
+
+    requests 对没有 charset 的 text/* 响应默认用 ISO-8859-1（RFC 2616），
+    于是 UTF-8 的中文会被解成乱码。CDN 上的 .jsonl 结果文件正是这种响应 ——
+    结果是 OCR 出来的中文全变成"ìÊñπü¥"这类字符，而且再解码一次就变成
+    U+FFFD，原始字节彻底丢失（2026-11-07 在「李梦尘」频道上发现）。
+    """
+    encoding = (response.encoding or "").lower()
+    if not encoding or encoding in ("iso-8859-1", "latin-1", "latin_1"):
+        response.encoding = "utf-8"
+    return response.text
+
 def _extract_aistudio_markdown_text(result_obj):
     def _flatten_html_table(markdown_text):
         value = str(markdown_text or "")
@@ -1167,17 +1180,17 @@ def _call_aistudio_ocr_bytes(raw_bytes, timeout_sec, pages=1):
         files = {"file": ("ocr.jpg", jpeg_bytes, "image/jpeg")}
         response = requests.post(AISTUDIO_OCR_JOB_URL, headers=headers, data=payload, files=files, timeout=timeout_sec)
         if response.status_code != 200:
-            raise RuntimeError(f"aistudio HTTP {response.status_code}: {response.text[:300]}")
+            raise RuntimeError(f"aistudio HTTP {response.status_code}: {_utf8_text(response)[:300]}")
         data = response.json().get("data") or {}
         job_id = data.get("jobId")
         if not job_id:
-            raise RuntimeError(f"aistudio missing jobId: {response.text[:300]}")
+            raise RuntimeError(f"aistudio missing jobId: {_utf8_text(response)[:300]}")
         deadline = _time.time() + timeout_sec
         jsonl_url = None
         while _time.time() < deadline:
             job_result = requests.get(f"{AISTUDIO_OCR_JOB_URL}/{job_id}", headers=headers, timeout=min(60, timeout_sec))
             if job_result.status_code != 200:
-                raise RuntimeError(f"aistudio poll HTTP {job_result.status_code}: {job_result.text[:300]}")
+                raise RuntimeError(f"aistudio poll HTTP {job_result.status_code}: {_utf8_text(job_result)[:300]}")
             job_data = job_result.json().get("data") or {}
             state = str(job_data.get("state") or "")
             if state == "done":
@@ -1190,8 +1203,8 @@ def _call_aistudio_ocr_bytes(raw_bytes, timeout_sec, pages=1):
             raise requests.exceptions.Timeout(f"aistudio timeout>{timeout_sec}s")
         result_resp = requests.get(jsonl_url, timeout=timeout_sec)
         if result_resp.status_code != 200:
-            raise RuntimeError(f"aistudio result HTTP {result_resp.status_code}: {result_resp.text[:300]}")
-        lines = [line.strip() for line in result_resp.text.splitlines() if line.strip()]
+            raise RuntimeError(f"aistudio result HTTP {result_resp.status_code}: {_utf8_text(result_resp)[:300]}")
+        lines = [line.strip() for line in _utf8_text(result_resp).splitlines() if line.strip()]
         text_parts = []
         for line in lines:
             try:
