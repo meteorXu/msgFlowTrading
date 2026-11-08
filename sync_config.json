@@ -403,7 +403,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "slow"
     },
     {
       "group_name": "苏三",
