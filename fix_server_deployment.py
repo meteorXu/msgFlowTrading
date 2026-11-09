@@ -3,12 +3,13 @@
 修复服务端 webhook 部署问题
 使用 paramiko 自动修复服务端配置
 """
+import os
 import paramiko
 import time
 
 SERVER_IP = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 
 def ssh_exec(ssh, command, description=""):
     """执行SSH命令"""

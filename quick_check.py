@@ -2,11 +2,12 @@
 """
 快速检查 trading 配置和运行状态
 """
+import os
 import paramiko
 
 SERVER_IP = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 
 def main():
     print("🔍 快速检查 Trading 状态...")
@@ -20,7 +21,7 @@ def main():
         print("\n" + "="*60)
         print("1. msgflow_dynamic_worker.py 内容：")
         print("="*60)
-        stdin, stdout, stderr = ssh.exec_command("head -30 /root/msgflowtrading/msgflow_dynamic_worker.py")
+        stdin, stdout, stderr = ssh.exec_command("head -30 /app/msgflowtrading/msgflow_dynamic_worker.py")
         print(stdout.read().decode('utf-8', errors='replace'))
 
         # 2. 查看最近的执行日志
@@ -41,7 +42,7 @@ def main():
         print("\n" + "="*60)
         print("4. 查找循环/定时逻辑：")
         print("="*60)
-        stdin, stdout, stderr = ssh.exec_command("grep -n 'while\\|sleep\\|schedule' /root/msgflowtrading/msgflow_dynamic_worker.py | head -10")
+        stdin, stdout, stderr = ssh.exec_command("grep -n 'while\\|sleep\\|schedule' /app/msgflowtrading/msgflow_dynamic_worker.py | head -10")
         print(stdout.read().decode('utf-8', errors='replace'))
 
         # 5. 查看服务如何调用

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Get actual DATABASE_URL from msgFlowWeb on server."""
+import os
 import paramiko
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 print("【获取正确的 DATABASE_URL】\n")
 
@@ -22,7 +23,7 @@ for line in env_content.split('\n'):
 
         # 3. Apply to msgflowtrading
         print("\n2. 配置到 msgflowtrading/.env...")
-        ssh.exec_command(f"echo '{db_url}' > /root/msgflowtrading/.env")[1].read()
+        ssh.exec_command(f"echo '{db_url}' > /app/msgflowtrading/.env")[1].read()
         print("   ✓ 已配置")
 
         # 4. Test connection

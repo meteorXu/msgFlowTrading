@@ -3,13 +3,14 @@
 导出本地 lark-cli token 并导入到服务器
 """
 
+import os
 import paramiko
 import subprocess
 import json
 
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 
 # 1. 从本地导出 token
 print("=== 导出本地 token ===")
@@ -52,7 +53,7 @@ print(stdout.read().decode('utf-8'))
 
 # 5. 测试运行
 print("\n=== 测试运行 msgflowtrading ===")
-stdin, stdout, stderr = ssh.exec_command('cd /opt/msgflow/msgflowtrading && timeout 10 python3 msgflowtrading.py || true')
+stdin, stdout, stderr = ssh.exec_command('cd /app/msgflowtrading && timeout 10 python3 msgflowtrading.py || true')
 output = stdout.read().decode('utf-8')
 print(output[-500:] if len(output) > 500 else output)
 

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """找到 .env 文件并修复服务配置."""
+import os
 import paramiko
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 # 1. 找到 .env 文件
 print("1. 查找 .env 文件...")
@@ -45,10 +46,10 @@ After=network.target
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/root/msgflowtrading
+WorkingDirectory=/app/msgflowtrading
 EnvironmentFile={env_file}
 Environment="MSGFLOW_API_BASE=https://msgflow.vip"
-ExecStart=/usr/bin/python3 /root/msgflowtrading/msgflow_dynamic_worker.py
+ExecStart=/usr/bin/python3 /app/msgflowtrading/msgflow_dynamic_worker.py
 Restart=always
 RestartSec=10
 

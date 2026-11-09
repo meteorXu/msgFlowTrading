@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """验证服务器上的三个关键功能."""
+import os
 import paramiko
 import time
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 print("=" * 60)
 print("【1. 验证服务器OCR是否成功】")
@@ -13,7 +14,7 @@ print("=" * 60)
 
 # 查看最近的OCR成功记录
 stdin, stdout, stderr = ssh.exec_command("""
-cd /root/msgflowtrading
+cd /app/msgflowtrading
 python3 << 'EOF'
 import os
 with open('/root/msgFlowWeb/.env') as f:
@@ -87,7 +88,7 @@ print("=" * 60)
 
 # 读取当前配置
 stdin, stdout, stderr = ssh.exec_command("""
-cd /root/msgflowtrading
+cd /app/msgflowtrading
 python3 << 'EOF'
 import os
 with open('/root/msgFlowWeb/.env') as f:

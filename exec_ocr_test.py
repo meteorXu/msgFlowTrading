@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
+import os
 import paramiko
 import time
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect('43.133.197.160', username='root', password='Xulx1108')
+ssh.connect('43.133.197.160', username='root', password=os.environ['MSG_SSH_PASSWORD'])
 
 print("=== 1. 验证配置 ===")
-stdin, stdout, stderr = ssh.exec_command("cd /root/msgflowtrading && ls -lh sync_config.json")
+stdin, stdout, stderr = ssh.exec_command("cd /app/msgflowtrading && ls -lh sync_config.json")
 print(stdout.read().decode().strip())
 
 print("\n=== 2. 查找壹霆消息 ===")
 script = """from sqlalchemy import create_engine, text
-DATABASE_URL = 'postgresql://msgflow:SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc@localhost:5432/msgflow'
+import os
+DATABASE_URL = os.environ['DATABASE_URL']
 engine = create_engine(DATABASE_URL)
 with engine.connect() as conn:
     r = conn.execute(text(\"\"\"SELECT m."messageId", m."createdAt" FROM messages m
@@ -34,7 +36,7 @@ with sftp.open('/tmp/t.py', 'w') as f:
     f.write(script)
 sftp.close()
 
-stdin, stdout, stderr = ssh.exec_command('cd /root/msgflowtrading && python3 /tmp/t.py')
+stdin, stdout, stderr = ssh.exec_command('cd /app/msgflowtrading && python3 /tmp/t.py')
 msg = stdout.read().decode().strip()
 print(f"消息: {msg[:60]}")
 

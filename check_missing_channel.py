@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
+import os
 import paramiko
 import json
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect('43.133.197.160', username='root', password='Xulx1108')
+ssh.connect('43.133.197.160', username='root', password=os.environ['MSG_SSH_PASSWORD'])
 
 script = """
+import os
 import sys
-sys.path.insert(0, '/root/msgflowtrading')
+sys.path.insert(0, '/app/msgflowtrading')
 from sqlalchemy import create_engine, text
 import json
 
-DATABASE_URL = 'postgresql://msgflow:SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc@localhost:5432/msgflow'
+DATABASE_URL = os.environ['DATABASE_URL']
 engine = create_engine(DATABASE_URL)
 
 with engine.connect() as conn:
@@ -38,7 +40,7 @@ with sftp.open('/tmp/get_channel.py', 'w') as f:
     f.write(script)
 sftp.close()
 
-stdin, stdout, stderr = ssh.exec_command('cd /root/msgflowtrading && python3 /tmp/get_channel.py')
+stdin, stdout, stderr = ssh.exec_command('cd /app/msgflowtrading && python3 /tmp/get_channel.py')
 channel_json = stdout.read().decode().strip()
 
 if channel_json and channel_json != '{}':
@@ -49,7 +51,7 @@ if channel_json and channel_json != '{}':
 
     # 下载 sync_config.json
     sftp = ssh.open_sftp()
-    with sftp.open('/root/msgflowtrading/sync_config.json', 'r') as f:
+    with sftp.open('/app/msgflowtrading/sync_config.json', 'r') as f:
         config = json.load(f)
 
     print(f"\n当前配置中有 {len(config['channels'])} 个频道")
@@ -70,7 +72,7 @@ if channel_json and channel_json != '{}':
         config['channels'].append(new_channel)
 
         # 上传更新后的配置
-        with sftp.open('/root/msgflowtrading/sync_config.json', 'w') as f:
+        with sftp.open('/app/msgflowtrading/sync_config.json', 'w') as f:
             json.dump(config, f, ensure_ascii=False, indent=2)
 
         print(f"✓ 已添加频道到配置文件，现在共 {len(config['channels'])} 个频道")

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
+import os
 import paramiko
 import time
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect('43.133.197.160', username='root', password='Xulx1108')
+ssh.connect('43.133.197.160', username='root', password=os.environ['MSG_SSH_PASSWORD'])
 
 print("=== 1. 恢复配置 ===")
-stdin, stdout, stderr = ssh.exec_command('cp /opt/msgflow/msgflowtrading/sync_config.json /root/msgflowtrading/sync_config.json')
+stdin, stdout, stderr = ssh.exec_command('cp /app/msgflowtrading/sync_config.json /app/msgflowtrading/sync_config.json')
 stdout.read()
 print("配置已恢复")
 
@@ -16,7 +17,7 @@ for fname in ['msgflow_dynamic_worker.py', 'ocr_image_pipeline.py']:
     with open(fname, 'r', encoding='utf-8') as f:
         content = f.read()
     sftp = ssh.open_sftp()
-    with sftp.open(f'/root/msgflowtrading/{fname}', 'w') as f:
+    with sftp.open(f'/app/msgflowtrading/{fname}', 'w') as f:
         f.write(content)
     sftp.close()
 print("文件已上传")
@@ -28,7 +29,7 @@ time.sleep(5)
 print("服务已重启")
 
 print("\n=== 4. 手动拉取消息 ===")
-stdin, stdout, stderr = ssh.exec_command('cd /root/msgflowtrading && timeout 120 python3 msgflowtrading.py 2>&1')
+stdin, stdout, stderr = ssh.exec_command('cd /app/msgflowtrading && timeout 120 python3 msgflowtrading.py 2>&1')
 output = stdout.read().decode()
 for line in output.split('\n'):
     if '__BATCH_SUMMARY__' in line:
@@ -37,9 +38,9 @@ for line in output.split('\n'):
 print("\n=== 5. 检查 cmv9mib4q00jt2dc2pnmpccow ===")
 script1 = """
 import sys
-sys.path.insert(0, '/root/msgflowtrading')
+sys.path.insert(0, '/app/msgflowtrading')
 import os
-os.environ['DATABASE_URL'] = 'postgresql://msgflow:SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc@localhost:5432/msgflow'
+os.environ['DATABASE_URL'] = os.environ['DATABASE_URL']
 from sqlalchemy import create_engine, text
 engine = create_engine(os.environ['DATABASE_URL'])
 with engine.connect() as conn:
@@ -52,15 +53,15 @@ with sftp.open('/tmp/check1.py', 'w') as f:
     f.write(script1)
 sftp.close()
 
-stdin, stdout, stderr = ssh.exec_command('cd /root/msgflowtrading && python3 /tmp/check1.py')
+stdin, stdout, stderr = ssh.exec_command('cd /app/msgflowtrading && python3 /tmp/check1.py')
 print(stdout.read().decode())
 
 print("\n=== 6. 壹霆 OCR 测试 ===")
 script2 = """
 import sys
-sys.path.insert(0, '/root/msgflowtrading')
+sys.path.insert(0, '/app/msgflowtrading')
 import os
-os.environ['DATABASE_URL'] = 'postgresql://msgflow:SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc@localhost:5432/msgflow'
+os.environ['DATABASE_URL'] = os.environ['DATABASE_URL']
 from sqlalchemy import create_engine, text
 engine = create_engine(os.environ['DATABASE_URL'])
 with engine.connect() as conn:
@@ -83,7 +84,7 @@ with sftp.open('/tmp/check2.py', 'w') as f:
     f.write(script2)
 sftp.close()
 
-stdin, stdout, stderr = ssh.exec_command('cd /root/msgflowtrading && python3 /tmp/check2.py')
+stdin, stdout, stderr = ssh.exec_command('cd /app/msgflowtrading && python3 /tmp/check2.py')
 result = stdout.read().decode()
 print(result)
 
@@ -100,7 +101,7 @@ if 'Found:' in result:
         print("无 OCR 活动日志")
 
 print("\n=== 8. 清理临时文件 ===")
-stdin, stdout, stderr = ssh.exec_command('rm -f /tmp/check*.py /tmp/*.py /root/msgflowtrading/_notify_*.json')
+stdin, stdout, stderr = ssh.exec_command('rm -f /tmp/check*.py /tmp/*.py /app/msgflowtrading/_notify_*.json')
 stdout.read()
 print("已清理")
 

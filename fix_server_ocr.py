@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Fix server OCR issues - install Pillow, configure DATABASE_URL, restart worker."""
+import os
 import paramiko
 import time
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 print("【修复服务器 OCR】\n")
 
@@ -47,7 +48,7 @@ if not db_url_line:
 
 # 5. Create .env in msgflowtrading
 print("\n5. 在 msgflowtrading 创建 .env:")
-ssh.exec_command(f"echo '{db_url_line}' > /root/msgflowtrading/.env")[1].read()
+ssh.exec_command(f"echo '{db_url_line}' > /app/msgflowtrading/.env")[1].read()
 print("✓ .env 已创建")
 
 # 6. Update systemd service
@@ -59,10 +60,10 @@ After=network.target
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/root/msgflowtrading
-EnvironmentFile=/root/msgflowtrading/.env
+WorkingDirectory=/app/msgflowtrading
+EnvironmentFile=/app/msgflowtrading/.env
 Environment="MSGFLOW_API_BASE=https://msgflow.vip"
-ExecStart=/usr/bin/python3 /root/msgflowtrading/msgflow_dynamic_worker.py
+ExecStart=/usr/bin/python3 /app/msgflowtrading/msgflow_dynamic_worker.py
 Restart=always
 RestartSec=10
 

@@ -2,12 +2,13 @@
 """
 完善服务端部署修复 - 解决 git 仓库问题
 """
+import os
 import paramiko
 import time
 
 SERVER_IP = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 
 def ssh_exec(ssh, command, description=""):
     """执行SSH命令"""
@@ -46,19 +47,19 @@ def main():
         print("="*80)
 
         ssh_exec(ssh,
-                 "ls -la /root/msgflowtrading/.git 2>&1",
-                 "检查 /root/msgflowtrading 是否有 .git")
+                 "ls -la /app/msgflowtrading/.git 2>&1",
+                 "检查 /app/msgflowtrading 是否有 .git")
 
         ssh_exec(ssh,
-                 "ls -la /opt/msgflow/msgflowtrading/.git | head -5",
-                 "检查 /opt/msgflow/msgflowtrading 是否有 .git")
+                 "ls -la /app/msgflowtrading/.git | head -5",
+                 "检查 /app/msgflowtrading 是否有 .git")
 
-        # 2. 确定策略：使用 /opt/msgflow/msgflowtrading 作为主目录
+        # 2. 确定策略：使用 /app/msgflowtrading 作为主目录
         print("\n" + "="*80)
-        print("📋 步骤2：统一使用 /opt/msgflow/msgflowtrading")
+        print("📋 步骤2：统一使用 /app/msgflowtrading")
         print("="*80)
 
-        print("\n策略：将 /opt/msgflow/msgflowtrading 作为主目录（有 git 仓库）")
+        print("\n策略：将 /app/msgflowtrading 作为主目录（有 git 仓库）")
 
         # 3. 更新 systemd service 指向正确目录
         print("\n" + "="*80)
@@ -78,9 +79,9 @@ After=network.target
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/opt/msgflow/msgflowtrading
+WorkingDirectory=/app/msgflowtrading
 Environment="PYTHONIOENCODING=utf-8"
-ExecStart=/usr/bin/python3 /opt/msgflow/msgflowtrading/msgflow_dynamic_worker.py
+ExecStart=/usr/bin/python3 /app/msgflowtrading/msgflow_dynamic_worker.py
 Restart=always
 RestartSec=10
 StandardOutput=journal
@@ -94,7 +95,7 @@ WantedBy=multi-user.target
 {new_service}
 SERVICE_EOF"""
 
-        ssh_exec(ssh, cmd, "更新 service 文件指向 /opt/msgflow/msgflowtrading")
+        ssh_exec(ssh, cmd, "更新 service 文件指向 /app/msgflowtrading")
 
         # 4. 重新加载 systemd
         ssh_exec(ssh,
@@ -128,7 +129,7 @@ SERVICE_EOF"""
 
         print("\n需要手动更新 cron 任务：")
         print("执行: crontab -e")
-        print("修改为: 17 * * * * cd /opt/msgflow/msgflowtrading && /usr/bin/python3 sync_channels_from_web.py >> /var/log/msgflow-sync.log 2>&1")
+        print("修改为: 17 * * * * cd /app/msgflowtrading && /usr/bin/python3 sync_channels_from_web.py >> /var/log/msgflow-sync.log 2>&1")
 
         # 8. 测试部署
         print("\n" + "="*80)
@@ -151,26 +152,26 @@ SERVICE_EOF"""
         print(f"""
 📝 修复总结：
 
-1. ✅ 统一代码目录为: /opt/msgflow/msgflowtrading (有 git 仓库)
+1. ✅ 统一代码目录为: /app/msgflowtrading (有 git 仓库)
 
 2. ✅ 更新了 systemd service:
-   - WorkingDirectory: /opt/msgflow/msgflowtrading
-   - ExecStart: /usr/bin/python3 /opt/msgflow/msgflowtrading/msgflow_dynamic_worker.py
+   - WorkingDirectory: /app/msgflowtrading
+   - ExecStart: /usr/bin/python3 /app/msgflowtrading/msgflow_dynamic_worker.py
 
 3. ✅ Webhook 配置:
-   - SERVER_PATH: /root/msgflowtrading → /opt/msgflow/msgflowtrading
+   - SERVER_PATH: /app/msgflowtrading → /app/msgflowtrading
    - SERVICE_NAME: msgflow-dynamic-worker ✅
 
 4. ⚠️ 需要手动更新 cron 任务:
    ssh root@43.133.197.160
    crontab -e
-   # 修改路径为: /opt/msgflow/msgflowtrading
+   # 修改路径为: /app/msgflowtrading
 
 5. 🎯 现在的部署流程:
    - Git Push → GitHub Webhook
-   - Webhook 拉取 /opt/msgflow/msgflowtrading 代码
+   - Webhook 拉取 /app/msgflowtrading 代码
    - 重启 msgflow-dynamic-worker 服务
-   - 服务从 /opt/msgflow/msgflowtrading 加载新代码
+   - 服务从 /app/msgflowtrading 加载新代码
 
 6. 📊 验证命令:
    systemctl status msgflow-dynamic-worker

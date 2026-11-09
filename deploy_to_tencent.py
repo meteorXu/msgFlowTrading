@@ -13,8 +13,8 @@ import json
 # 服务器配置
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
-SERVER_PATH = "/opt/msgflow/msgflowtrading"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
+SERVER_PATH = "/app/msgflowtrading"
 
 # 本地路径
 LOCAL_PATH = Path(__file__).parent

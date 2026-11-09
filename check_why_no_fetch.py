@@ -2,11 +2,12 @@
 """
 深入检查为什么没有拉取到消息
 """
+import os
 import paramiko
 
 SERVER_IP = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 
 def main():
     print("="*80)
@@ -22,7 +23,7 @@ def main():
         print("\n1️⃣ 查看任务1（花月痕）的详细日志：")
         print("="*60)
         stdin, stdout, stderr = ssh.exec_command(
-            "find /root/msgflowtrading/logs -name 'task_1_*.log' -mmin -5 -exec tail -100 {} \\; | tail -100"
+            "find /app/msgflowtrading/logs -name 'task_1_*.log' -mmin -5 -exec tail -100 {} \\; | tail -100"
         )
         print(stdout.read().decode('utf-8', errors='replace'))
 
@@ -30,7 +31,7 @@ def main():
         print("\n2️⃣ 检查 sync_config.json 中的 init_time：")
         print("="*60)
         stdin, stdout, stderr = ssh.exec_command(
-            "grep -A 5 '花月痕' /root/msgflowtrading/sync_config.json | head -10"
+            "grep -A 5 '花月痕' /app/msgflowtrading/sync_config.json | head -10"
         )
         print(stdout.read().decode('utf-8', errors='replace'))
 
@@ -38,12 +39,12 @@ def main():
         print("\n3️⃣ 检查 cursor 状态：")
         print("="*60)
         stdin, stdout, stderr = ssh.exec_command(
-            "ls -lh /root/msgflowtrading/tmp_state/*.cursor.json | head -10"
+            "ls -lh /app/msgflowtrading/tmp_state/*.cursor.json | head -10"
         )
         print(stdout.read().decode('utf-8', errors='replace'))
 
         stdin, stdout, stderr = ssh.exec_command(
-            "cat /root/msgflowtrading/tmp_state/task_1.cursor.json 2>&1 | head -20"
+            "cat /app/msgflowtrading/tmp_state/task_1.cursor.json 2>&1 | head -20"
         )
         print("Task 1 cursor 内容：")
         print(stdout.read().decode('utf-8', errors='replace'))
@@ -52,11 +53,11 @@ def main():
         print("\n4️⃣ 手动测试单个任务（显示详细输出）：")
         print("="*60)
         stdin, stdout, stderr = ssh.exec_command("""
-cd /root/msgflowtrading
+cd /app/msgflowtrading
 python3 << 'EOF'
 import json
 import sys
-sys.path.insert(0, '/root/msgflowtrading')
+sys.path.insert(0, '/app/msgflowtrading')
 
 # 读取配置
 with open('sync_config.json', 'r', encoding='utf-8') as f:
@@ -71,7 +72,7 @@ print(f"Enabled: {task.get('enable', True)}")
 
 # 检查 cursor
 import os
-cursor_file = f"/root/msgflowtrading/tmp_state/task_1.cursor.json"
+cursor_file = f"/app/msgflowtrading/tmp_state/task_1.cursor.json"
 if os.path.exists(cursor_file):
     with open(cursor_file) as f:
         cursor = json.load(f)
@@ -86,7 +87,7 @@ EOF
         print("\n5️⃣ 检查 Lark 认证配置：")
         print("="*60)
         stdin, stdout, stderr = ssh.exec_command(
-            "grep -E 'FEISHU_APP_ID|FEISHU_APP_SECRET|LARK_APP_ID|LARK_APP_SECRET' /root/msgflowtrading/.env | head -5"
+            "grep -E 'FEISHU_APP_ID|FEISHU_APP_SECRET|LARK_APP_ID|LARK_APP_SECRET' /app/msgflowtrading/.env | head -5"
         )
         env_config = stdout.read().decode('utf-8', errors='replace')
         if env_config:

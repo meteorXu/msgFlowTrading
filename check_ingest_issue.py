@@ -2,11 +2,12 @@
 """
 检查消息 ingest 问题
 """
+import os
 import paramiko
 
 SERVER_IP = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 
 def main():
     print("="*80)
@@ -38,7 +39,7 @@ def main():
         print("\n3️⃣ 检查最近的任务日志：")
         print("="*60)
         stdin, stdout, stderr = ssh.exec_command(
-            "find /root/msgflowtrading/logs -name 'task_*.log' -mmin -10 -exec tail -50 {} \\; | grep -E 'FETCHED|PUSH|INGEST|msgflowweb' | head -30"
+            "find /app/msgflowtrading/logs -name 'task_*.log' -mmin -10 -exec tail -50 {} \\; | grep -E 'FETCHED|PUSH|INGEST|msgflowweb' | head -30"
         )
         logs = stdout.read().decode('utf-8', errors='replace')
         print(logs or "❌ 任务日志中未找到拉取/推送记录")
@@ -67,7 +68,7 @@ LIMIT 10;" 2>&1
         print("\n6️⃣ 手动测试运行 msgflowtrading.py：")
         print("="*60)
         stdin, stdout, stderr = ssh.exec_command(
-            "cd /root/msgflowtrading && timeout 30 python3 msgflowtrading.py 2>&1 | head -100"
+            "cd /app/msgflowtrading && timeout 30 python3 msgflowtrading.py 2>&1 | head -100"
         )
         output = stdout.read().decode('utf-8', errors='replace')
         print(output)
@@ -76,7 +77,7 @@ LIMIT 10;" 2>&1
         print("\n7️⃣ 检查 ingest 配置：")
         print("="*60)
         stdin, stdout, stderr = ssh.exec_command(
-            "grep -E 'msgflowweb_ingest_url|msgflowweb_ingest_token' /root/msgflowtrading/sync_config.json | head -5"
+            "grep -E 'msgflowweb_ingest_url|msgflowweb_ingest_token' /app/msgflowtrading/sync_config.json | head -5"
         )
         print(stdout.read().decode('utf-8', errors='replace'))
 

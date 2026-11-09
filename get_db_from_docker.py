@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Get DATABASE_URL from docker or running services."""
+import os
 import paramiko
 import time
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 print("【从运行环境获取 DATABASE_URL】\n")
 
@@ -27,8 +28,8 @@ if pg_pass:
     print(f"   {db_url[:80]}...")
 
     # Apply it
-    ssh.exec_command(f"echo '{db_url}' > /root/msgflowtrading/.env")[1].read()
-    print("\n3. 已配置到 /root/msgflowtrading/.env")
+    ssh.exec_command(f"echo '{db_url}' > /app/msgflowtrading/.env")[1].read()
+    print("\n3. 已配置到 /app/msgflowtrading/.env")
 
     # Test connection
     test = f"""python3 -c "import psycopg2; conn = psycopg2.connect('postgresql://msgflow:{password}@localhost:5432/msgflow'); print('✓ 连接成功'); conn.close()" """
@@ -46,6 +47,6 @@ if pg_pass:
     print(stdout.read().decode('utf-8'))
 
 # Cleanup
-ssh.exec_command("cd /root/msgflowtrading && rm -f get_db_from_docker.py quick_fix_db.py apply_correct_db_url.py")[1].read()
+ssh.exec_command("cd /app/msgflowtrading && rm -f get_db_from_docker.py quick_fix_db.py apply_correct_db_url.py")[1].read()
 ssh.close()
 print("\n✓ 完成")

@@ -8,7 +8,7 @@ import os
 
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 SERVER_PATH = "/app/msgflowtrading"
 
 def run_remote_command(ssh, command, ignore_error=False):

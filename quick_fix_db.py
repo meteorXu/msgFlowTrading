@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Get and apply DATABASE_URL from msgflowweb.env."""
+import os
 import paramiko
 import time
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 # Get DATABASE_URL
 stdin, stdout, stderr = ssh.exec_command("grep '^DATABASE_URL=' /opt/msgflow/msgflowweb.env")
@@ -15,7 +16,7 @@ if db_url:
     print(f"找到: {db_url[:80]}...")
 
     # Apply
-    ssh.exec_command(f"echo '{db_url}' > /root/msgflowtrading/.env")[1].read()
+    ssh.exec_command(f"echo '{db_url}' > /app/msgflowtrading/.env")[1].read()
     ssh.exec_command("systemctl restart msgflow-dynamic-worker")[1].read()
     print("\n✓ 已配置并重启")
 

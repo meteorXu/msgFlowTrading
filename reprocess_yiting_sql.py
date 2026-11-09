@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
+import os
 import paramiko
 import time
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect('43.133.197.160', username='root', password='Xulx1108')
+ssh.connect('43.133.197.160', username='root', password=os.environ['MSG_SSH_PASSWORD'])
 
 print("=== 查找壹霆 10/15 21:00-22:00 带图片消息 ===")
 stdin, stdout, stderr = ssh.exec_command('''
-export PGPASSWORD="SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc"
+export PGPASSWORD="${MSGDB_PASSWORD:-${POSTGRES_PASSWORD:-}}"
 psql -h localhost -U msgflow -d msgflow -t -c "
 SELECT m.id, m.\\\"messageId\\\", m.\\\"createdAt\\\"
 FROM messages m
@@ -39,7 +40,7 @@ print(f'\n目标消息 ID: {message_id}')
 
 print("\n=== 删除旧 OCR 记录并重新插入 ===")
 stdin, stdout, stderr = ssh.exec_command(f'''
-export PGPASSWORD="SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc"
+export PGPASSWORD="${MSGDB_PASSWORD:-${POSTGRES_PASSWORD:-}}"
 psql -h localhost -U msgflow -d msgflow -c "
 DELETE FROM ocr_queue WHERE \\\"messageId\\\" = '{message_id}';
 INSERT INTO ocr_queue (\\\"messageId\\\", status, \\\"createdAt\\\", \\\"updatedAt\\\")
@@ -57,7 +58,7 @@ print(stdout.read().decode())
 
 print("\n=== 检查 OCR 队列状态 ===")
 stdin, stdout, stderr = ssh.exec_command(f'''
-export PGPASSWORD="SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc"
+export PGPASSWORD="${MSGDB_PASSWORD:-${POSTGRES_PASSWORD:-}}"
 psql -h localhost -U msgflow -d msgflow -c "
 SELECT status, \\\"updatedAt\\\" FROM ocr_queue WHERE \\\"messageId\\\" = '{message_id}';
 "

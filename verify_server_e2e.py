@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """端到端验证服务器功能链路."""
+import os
 import paramiko
 import time
 
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())

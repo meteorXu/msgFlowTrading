@@ -2,11 +2,12 @@
 """
 检查 dynamic_worker 完整逻辑和 Web API 配置
 """
+import os
 import paramiko
 
 SERVER_IP = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 
 def main():
     print("="*80)
@@ -21,7 +22,7 @@ def main():
         # 1. 查看完整的 msgflow_dynamic_worker.py
         print("\n📄 msgflow_dynamic_worker.py 完整内容：")
         print("="*60)
-        stdin, stdout, stderr = ssh.exec_command("cat /root/msgflowtrading/msgflow_dynamic_worker.py")
+        stdin, stdout, stderr = ssh.exec_command("cat /app/msgflowtrading/msgflow_dynamic_worker.py")
         content = stdout.read().decode('utf-8', errors='replace')
         print(content)
 

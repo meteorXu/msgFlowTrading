@@ -2,14 +2,15 @@
 """
 修复服务器配置文件的 UTF-8 BOM 问题并完成所有设置
 """
+import os
 import paramiko
 import sys
 from pathlib import Path
 
 SERVER_HOST = "msgflow.vip"
 SERVER_USER = "root"
-SERVER_PASS = "Xulx1108"
-SERVER_TRADING_PATH = "/root/msgflowtrading"
+SERVER_PASS = os.environ['MSG_SSH_PASSWORD']
+SERVER_TRADING_PATH = "/app/msgflowtrading"
 
 def connect_ssh():
     client = paramiko.SSHClient()

@@ -3,12 +3,13 @@
 在服务器上设置 lark-cli 授权（调试版本）
 """
 
+import os
 import paramiko
 import time
 
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 
 def main():
     print("连接服务器...")

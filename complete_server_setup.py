@@ -6,13 +6,14 @@
 3. 测试同步
 4. 验证配置
 """
+import os
 import paramiko
 import sys
 from pathlib import Path
 
 SERVER_HOST = "msgflow.vip"
 SERVER_USER = "root"
-SERVER_PASS = "Xulx1108"
+SERVER_PASS = os.environ['MSG_SSH_PASSWORD']
 SERVER_TRADING_PATH = "/app/msgflowtrading"
 
 def connect_ssh():

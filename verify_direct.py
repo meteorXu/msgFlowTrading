@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """直接验证三项功能."""
+import os
 import paramiko
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 print("【1. OCR成功验证】")
 stdin, stdout, stderr = ssh.exec_command("""

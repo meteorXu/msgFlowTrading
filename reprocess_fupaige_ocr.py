@@ -57,7 +57,7 @@ def main():
     print('选项 2: 通过SSH在生产服务器上直接操作')
     print('=' * 80)
     print('\nSSH到服务器后执行:')
-    print('cd /opt/msgflow/msgflowtrading')
+    print('cd /app/msgflowtrading')
     print()
 
     for i, key in enumerate(IMAGE_KEYS, 1):

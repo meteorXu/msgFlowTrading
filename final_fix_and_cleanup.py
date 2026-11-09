@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Final fix: install Pillow, get DATABASE_URL from running service, cleanup."""
+import os
 import paramiko
 import time
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 print("【最终修复】\n")
 
@@ -32,8 +33,8 @@ if not db_url:
     print(f"   使用默认配置")
 
 # 3. Configure msgflowtrading .env
-ssh.exec_command(f"echo '{db_url}' > /root/msgflowtrading/.env")[1].read()
-print(f"\n3. 配置完成: /root/msgflowtrading/.env")
+ssh.exec_command(f"echo '{db_url}' > /app/msgflowtrading/.env")[1].read()
+print(f"\n3. 配置完成: /app/msgflowtrading/.env")
 
 # 4. Update systemd
 service_content = """[Unit]
@@ -43,10 +44,10 @@ After=network.target
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/root/msgflowtrading
-EnvironmentFile=/root/msgflowtrading/.env
+WorkingDirectory=/app/msgflowtrading
+EnvironmentFile=/app/msgflowtrading/.env
 Environment="MSGFLOW_API_BASE=https://msgflow.vip"
-ExecStart=/usr/bin/python3 /root/msgflowtrading/msgflow_dynamic_worker.py
+ExecStart=/usr/bin/python3 /app/msgflowtrading/msgflow_dynamic_worker.py
 Restart=always
 RestartSec=10
 
@@ -76,7 +77,7 @@ cleanup_list = [
     "complete_server_setup.py",
     "final_e2e_check.py",
 ]
-ssh.exec_command(f"cd /root/msgflowtrading && rm -f {' '.join(cleanup_list)}")[1].read()
+ssh.exec_command(f"cd /app/msgflowtrading && rm -f {' '.join(cleanup_list)}")[1].read()
 print(f"   ✓ 删除 {len(cleanup_list)} 个脚本")
 
 # 6. Verify

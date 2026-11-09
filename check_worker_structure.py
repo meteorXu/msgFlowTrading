@@ -2,12 +2,13 @@
 """
 检查 worker 结构和 OCR consumer 启动逻辑
 """
+import os
 import paramiko
 import sys
 
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASS = "Xulx1108"
+SERVER_PASS = os.environ['MSG_SSH_PASSWORD']
 
 def connect():
     client = paramiko.SSHClient()
@@ -26,21 +27,21 @@ def main():
 
     try:
         print("\n=== 1. 查看 msgflow_dynamic_worker.py 是否存在 ===")
-        output = exec_cmd(client, "ls -la /root/msgflowtrading/msgflow_dynamic_worker.py")
+        output = exec_cmd(client, "ls -la /app/msgflowtrading/msgflow_dynamic_worker.py")
         print(output)
 
         print("\n=== 2. 查看 msgflow_dynamic_worker.py 内容 ===")
-        output = exec_cmd(client, "cat /root/msgflowtrading/msgflow_dynamic_worker.py | head -50")
+        output = exec_cmd(client, "cat /app/msgflowtrading/msgflow_dynamic_worker.py | head -50")
         print(output)
 
         print("\n=== 3. 查看 msgflowtrading.py 中的 ensure_ocr_queue_consumers ===")
         output = exec_cmd(client,
-            "grep -A 30 'def ensure_ocr_queue_consumers' /root/msgflowtrading/msgflowtrading.py")
+            "grep -A 30 'def ensure_ocr_queue_consumers' /app/msgflowtrading/msgflowtrading.py")
         print(output)
 
         print("\n=== 4. 检查 msgflowtrading.py 何时调用 ensure_ocr_queue_consumers ===")
         output = exec_cmd(client,
-            "grep -n 'ensure_ocr_queue_consumers' /root/msgflowtrading/msgflowtrading.py")
+            "grep -n 'ensure_ocr_queue_consumers' /app/msgflowtrading/msgflowtrading.py")
         print(output)
 
         print("\n=== 解决方案 ===")

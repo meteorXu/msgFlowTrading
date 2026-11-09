@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Deploy dynamic worker to Tencent Cloud server."""
 
+import os
 import paramiko
 import sys
 from pathlib import Path
 
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 REMOTE_DIR = "/app/msgflowtrading"
 
 def deploy():

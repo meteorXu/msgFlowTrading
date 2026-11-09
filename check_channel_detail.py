@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
+import os
 import paramiko
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect('43.133.197.160', username='root', password='Xulx1108')
+ssh.connect('43.133.197.160', username='root', password=os.environ['MSG_SSH_PASSWORD'])
 
 script = """
+import os
 import sys
-sys.path.insert(0, '/root/msgflowtrading')
+sys.path.insert(0, '/app/msgflowtrading')
 from sqlalchemy import create_engine, text
 
-DATABASE_URL = 'postgresql://msgflow:SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc@localhost:5432/msgflow'
+DATABASE_URL = os.environ['DATABASE_URL']
 engine = create_engine(DATABASE_URL)
 
 with engine.connect() as conn:
@@ -54,11 +56,11 @@ with sftp.open('/tmp/check_channel.py', 'w') as f:
     f.write(script)
 sftp.close()
 
-stdin, stdout, stderr = ssh.exec_command('cd /root/msgflowtrading && python3 /tmp/check_channel.py')
+stdin, stdout, stderr = ssh.exec_command('cd /app/msgflowtrading && python3 /tmp/check_channel.py')
 print(stdout.read().decode())
 
 print("\n=== 检查配置文件中的频道 ===")
-stdin, stdout, stderr = ssh.exec_command("cd /root/msgflowtrading && grep -A2 'cmv9mib4q00jt2dc2pnmpccow' sync_config.json || echo '未找到频道配置'")
+stdin, stdout, stderr = ssh.exec_command("cd /app/msgflowtrading && grep -A2 'cmv9mib4q00jt2dc2pnmpccow' sync_config.json || echo '未找到频道配置'")
 print(stdout.read().decode())
 
 print("\n=== 最近拉取日志 ===")

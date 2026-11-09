@@ -3,6 +3,7 @@
 服务端部署诊断脚本 - 检查 msgflowtrading 服务端运行状态
 对比本地 Windows GUI 启动与服务端 Linux 启动流程差异
 """
+import os
 import paramiko
 import json
 from datetime import datetime
@@ -10,7 +11,7 @@ from datetime import datetime
 # 服务器配置
 SERVER_IP = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 SERVER_PATH = "/app/msgflowtrading"
 
 def ssh_exec(ssh, command, description=""):

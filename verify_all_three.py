@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """完整验证三个关键问题."""
+import os
 import paramiko
 import sys
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 print("="*70)
 print("问题1: 服务器运行trading后是否有OCR成功？")
@@ -14,7 +15,7 @@ print("="*70)
 # 用Python直接查询数据库
 check_ocr = """
 import sys
-sys.path.insert(0, '/root/msgflowtrading')
+sys.path.insert(0, '/app/msgflowtrading')
 from ingest_client import get_database_url
 
 import psycopg2
@@ -49,7 +50,7 @@ for row in cur.fetchall():
 conn.close()
 """
 
-stdin, stdout, stderr = ssh.exec_command(f"cd /root/msgflowtrading && python3 << 'EOF'\n{check_ocr}\nEOF")
+stdin, stdout, stderr = ssh.exec_command(f"cd /app/msgflowtrading && python3 << 'EOF'\n{check_ocr}\nEOF")
 print(stdout.read().decode('utf-8'))
 err = stderr.read().decode('utf-8')
 if err:
@@ -71,7 +72,7 @@ else:
     print("说明: 需要部署webhook服务才能实现push后自动重启")
 
 # 检查最近的代码更新和服务重启
-stdin, stdout, stderr = ssh.exec_command("cd /root/msgflowtrading && git log -1 --oneline")
+stdin, stdout, stderr = ssh.exec_command("cd /app/msgflowtrading && git log -1 --oneline")
 git_log = stdout.read().decode('utf-8').strip()
 print(f"\n服务器当前代码: {git_log}")
 
@@ -86,7 +87,7 @@ print("="*70)
 # 读取当前配置
 check_interval = """
 import sys
-sys.path.insert(0, '/root/msgflowtrading')
+sys.path.insert(0, '/app/msgflowtrading')
 from ingest_client import get_database_url
 
 import psycopg2
@@ -103,7 +104,7 @@ else:
 conn.close()
 """
 
-stdin, stdout, stderr = ssh.exec_command(f"cd /root/msgflowtrading && python3 << 'EOF'\n{check_interval}\nEOF")
+stdin, stdout, stderr = ssh.exec_command(f"cd /app/msgflowtrading && python3 << 'EOF'\n{check_interval}\nEOF")
 print(stdout.read().decode('utf-8'))
 
 # 查看worker日志中的间隔信息

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
+import os
 import paramiko
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 check_script = """
+import os
 python3 -c "
 import psycopg2
-conn = psycopg2.connect('postgresql://msgflow:SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc@localhost:5432/msgflow')
+conn = psycopg2.connect(os.environ['DATABASE_URL'])
 cur = conn.cursor()
 
 # Find 壹霆 channel

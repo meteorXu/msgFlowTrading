@@ -2,12 +2,13 @@
 """
 诊断并修复 OCR consumer 锁冲突问题
 """
+import os
 import paramiko
 import sys
 
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASS = "Xulx1108"
+SERVER_PASS = os.environ['MSG_SSH_PASSWORD']
 
 def connect():
     client = paramiko.SSHClient()
@@ -30,18 +31,18 @@ def main():
         print(output)
 
         print("\n=== 2. 检查 lease 文件 ===")
-        output = exec_cmd(client, "ls -lah /root/msgflowtrading/tmp_state/*.lease.json 2>/dev/null")
+        output = exec_cmd(client, "ls -lah /app/msgflowtrading/tmp_state/*.lease.json 2>/dev/null")
         print(output if output.strip() else "没有 lease 文件")
 
         print("\n=== 3. 查看 lease 文件内容 ===")
-        output = exec_cmd(client, "cat /root/msgflowtrading/tmp_state/ocr_queue_consumer*.lease.json 2>/dev/null")
+        output = exec_cmd(client, "cat /app/msgflowtrading/tmp_state/ocr_queue_consumer*.lease.json 2>/dev/null")
         if output.strip():
             print(output)
         else:
             print("lease 文件为空或不存在")
 
         print("\n=== 4. 检查 ocr_queue_consumer.py 的锁机制 ===")
-        output = exec_cmd(client, "grep -n 'another shard instance\\|lease\\|lock' /root/msgflowtrading/ocr_queue_consumer.py | head -30")
+        output = exec_cmd(client, "grep -n 'another shard instance\\|lease\\|lock' /app/msgflowtrading/ocr_queue_consumer.py | head -30")
         print(output)
 
         print("\n=== 诊断结论 ===")
@@ -80,8 +81,8 @@ def main():
 
         # 2. 清除 lease 文件
         print("\n[2/3] 清除 lease 文件...")
-        output = exec_cmd(client, "rm -f /root/msgflowtrading/tmp_state/*.lease.json")
-        output = exec_cmd(client, "ls /root/msgflowtrading/tmp_state/*.lease.json 2>&1")
+        output = exec_cmd(client, "rm -f /app/msgflowtrading/tmp_state/*.lease.json")
+        output = exec_cmd(client, "ls /app/msgflowtrading/tmp_state/*.lease.json 2>&1")
         if "No such file" in output:
             print("✓ lease 文件已清除")
         else:
@@ -112,13 +113,13 @@ def main():
         print("\n检查最新的 OCR 日志:")
         time.sleep(3)
         output = exec_cmd(client,
-            "tail -20 /root/msgflowtrading/logs/ocr_queue_consumer_$(date +%Y-%m-%d)_01of03.log 2>/dev/null")
+            "tail -20 /app/msgflowtrading/logs/ocr_queue_consumer_$(date +%Y-%m-%d)_01of03.log 2>/dev/null")
         print(output if output.strip() else "日志文件尚未生成")
 
         print("\n=== 修复完成 ===")
         print("\n后续验证:")
         print("1. 等待几分钟后检查是否有新的 OCR 处理")
-        print("2. 查看日志: tail -f /root/msgflowtrading/logs/ocr_queue_consumer_*_01of03.log")
+        print("2. 查看日志: tail -f /app/msgflowtrading/logs/ocr_queue_consumer_*_01of03.log")
         print("3. 检查 journalctl: journalctl -u msgflow-dynamic-worker -f")
 
     finally:

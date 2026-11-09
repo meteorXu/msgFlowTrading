@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Check worker status and logs immediately."""
+import os
 import paramiko
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 print("=== Worker 状态 ===")
 stdin, stdout, stderr = ssh.exec_command("systemctl status msgflow-dynamic-worker --no-pager -n 0")
@@ -15,7 +16,7 @@ stdin, stdout, stderr = ssh.exec_command("journalctl -u msgflow-dynamic-worker -
 print(stdout.read().decode('utf-8'))
 
 print("\n=== DATABASE_URL 配置 ===")
-stdin, stdout, stderr = ssh.exec_command("cat /root/msgflowtrading/.env")
+stdin, stdout, stderr = ssh.exec_command("cat /app/msgflowtrading/.env")
 print(stdout.read().decode('utf-8'))
 
 print("\n=== Worker 进程 ===")

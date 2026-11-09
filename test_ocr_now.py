@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
+import os
 import paramiko
 import time
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect('43.133.197.160', username='root', password='Xulx1108')
+ssh.connect('43.133.197.160', username='root', password=os.environ['MSG_SSH_PASSWORD'])
 
 script = """
 import sys
-sys.path.insert(0, '/root/msgflowtrading')
+sys.path.insert(0, '/app/msgflowtrading')
 from sqlalchemy import create_engine, text
 import os
 
-DATABASE_URL = 'postgresql://msgflow:SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc@localhost:5432/msgflow'
+DATABASE_URL = os.environ['DATABASE_URL']
 engine = create_engine(DATABASE_URL)
 
 with engine.connect() as conn:
@@ -54,7 +55,7 @@ with sftp.open('/tmp/reprocess.py', 'w') as f:
 sftp.close()
 
 print("=== 重新处理壹霆消息 ===")
-stdin, stdout, stderr = ssh.exec_command('cd /root/msgflowtrading && python3 /tmp/reprocess.py')
+stdin, stdout, stderr = ssh.exec_command('cd /app/msgflowtrading && python3 /tmp/reprocess.py')
 print(stdout.read().decode())
 
 print("\n等待15秒让OCR处理...")

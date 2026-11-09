@@ -2,12 +2,13 @@
 """
 精确检查 worker 运行状态和配置
 """
+import os
 import paramiko
 import json
 
 SERVER_IP = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 
 def main():
     print("="*80)
@@ -22,7 +23,7 @@ def main():
         # 1. 只看关键的执行逻辑部分
         print("\n1️⃣ Worker 主循环逻辑：")
         print("="*60)
-        stdin, stdout, stderr = ssh.exec_command("sed -n '100,150p' /root/msgflowtrading/msgflow_dynamic_worker.py")
+        stdin, stdout, stderr = ssh.exec_command("sed -n '100,150p' /app/msgflowtrading/msgflow_dynamic_worker.py")
         print(stdout.read().decode('utf-8', errors='replace'))
 
         # 2. 检查 Web API 配置

@@ -5,13 +5,14 @@
 2. 为什么没有 ingest 新消息
 3. CI/CD git push → 自动部署是否正常
 """
+import os
 import paramiko
 import sys
 import time
 
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASS = "Xulx1108"
+SERVER_PASS = os.environ['MSG_SSH_PASSWORD']
 
 def connect():
     client = paramiko.SSHClient()

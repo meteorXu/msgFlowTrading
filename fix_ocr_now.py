@@ -2,13 +2,14 @@
 """
 立即修复 OCR consumer 锁冲突 - 无需交互
 """
+import os
 import paramiko
 import sys
 import time
 
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASS = "Xulx1108"
+SERVER_PASS = os.environ['MSG_SSH_PASSWORD']
 
 def connect():
     client = paramiko.SSHClient()
@@ -32,7 +33,7 @@ def main():
         print(f"当前运行: {output.strip()} 个进程")
 
         print("检查 lease 文件...")
-        output = exec_cmd(client, "ls /root/msgflowtrading/tmp_state/*.lease.json 2>/dev/null | wc -l")
+        output = exec_cmd(client, "ls /app/msgflowtrading/tmp_state/*.lease.json 2>/dev/null | wc -l")
         print(f"Lease 文件: {output.strip()} 个")
 
         print("\n=== 执行修复 ===")
@@ -52,8 +53,8 @@ def main():
 
         # 2. 清除 lease 文件
         print("\n[2/3] 清除 lease 文件...")
-        exec_cmd(client, "rm -f /root/msgflowtrading/tmp_state/*.lease.json")
-        output = exec_cmd(client, "ls /root/msgflowtrading/tmp_state/*.lease.json 2>&1")
+        exec_cmd(client, "rm -f /app/msgflowtrading/tmp_state/*.lease.json")
+        output = exec_cmd(client, "ls /app/msgflowtrading/tmp_state/*.lease.json 2>&1")
         if "No such file" in output:
             print("✓ Lease 文件已清除")
         else:
@@ -88,7 +89,7 @@ def main():
         time.sleep(5)
 
         output = exec_cmd(client,
-            "tail -30 /root/msgflowtrading/logs/ocr_queue_consumer_$(date +%Y-%m-%d)_01of03.log 2>/dev/null | tail -10")
+            "tail -30 /app/msgflowtrading/logs/ocr_queue_consumer_$(date +%Y-%m-%d)_01of03.log 2>/dev/null | tail -10")
         if output.strip():
             print("\n最新日志:")
             print(output)
@@ -106,7 +107,7 @@ def main():
 
         print("\n=== 修复完成 ===")
         print("\n后续监控:")
-        print("1. 查看实时日志: tail -f /root/msgflowtrading/logs/ocr_queue_consumer_*_01of03.log")
+        print("1. 查看实时日志: tail -f /app/msgflowtrading/logs/ocr_queue_consumer_*_01of03.log")
         print("2. 检查服务状态: systemctl status msgflow-dynamic-worker")
         print("3. 等待几分钟后检查是否有 OCR 处理活动")
 

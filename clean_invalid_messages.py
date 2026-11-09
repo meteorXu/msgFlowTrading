@@ -115,7 +115,7 @@ def trigger_reingest(channel_id, chat_id, init_time):
     if not chat_id:
         return False
 
-    cmd = f'cd /root/msgflowtrading && python3 msgflow_worker.py "{channel_id}" "{chat_id}" "{init_time}" 2>&1'
+    cmd = f'cd /app/msgflowtrading && python3 msgflow_worker.py "{channel_id}" "{chat_id}" "{init_time}" 2>&1'
 
     result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=300)
 

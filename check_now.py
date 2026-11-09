@@ -1,15 +1,16 @@
+import os
 import paramiko
 
 client = paramiko.SSHClient()
 client.set_missing_host_key_checking_policy = paramiko.AutoAddPolicy()
-client.connect('msgflow.vip', username='root', password='Xulx1108', timeout=15)
+client.connect('msgflow.vip', username='root', password=os.environ['MSG_SSH_PASSWORD'], timeout=15)
 
 # Check OCR processes
 stdin, stdout, stderr = client.exec_command('ps aux | grep "[p]ython.*ocr_queue_consumer" | wc -l')
 print(f'OCR 进程数: {stdout.read().decode().strip()}')
 
 # Check latest logs
-stdin, stdout, stderr = client.exec_command('tail -20 /root/msgflowtrading/logs/ocr_queue_consumer_2026-10-16_01of03.log 2>/dev/null')
+stdin, stdout, stderr = client.exec_command('tail -20 /app/msgflowtrading/logs/ocr_queue_consumer_2026-10-16_01of03.log 2>/dev/null')
 logs = stdout.read().decode().strip()
 has_powershell_error = 'powershell' in logs.lower()
 has_activity = 'draining' in logs or 'download' in logs
@@ -26,7 +27,7 @@ if logs:
             print(f'{marker} {line[:100]}')
 
 # Check batch summary
-stdin, stdout, stderr = client.exec_command('tail -50 /root/msgflowtrading/logs/msgflowtrading.log 2>/dev/null | grep "BATCH_SUMMARY" | tail -1')
+stdin, stdout, stderr = client.exec_command('tail -50 /app/msgflowtrading/logs/msgflowtrading.log 2>/dev/null | grep "BATCH_SUMMARY" | tail -1')
 batch = stdout.read().decode().strip()
 if batch:
     print(f'\n最新批次: {batch}')

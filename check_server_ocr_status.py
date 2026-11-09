@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """检查服务器上的 OCR 状态和数据库"""
+import os
 import paramiko
 
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -14,7 +15,7 @@ ssh.connect(SERVER_HOST, username=SERVER_USER, password=SERVER_PASSWORD)
 script_content = """#!/usr/bin/env python3
 import sys
 import os
-os.environ['DATABASE_URL'] = 'postgresql://msgflow:SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc@localhost:5432/msgflow'
+os.environ['DATABASE_URL'] = os.environ['DATABASE_URL']
 sys.path.insert(0, '/app/msgflowtrading')
 
 # 直接使用 psycopg2

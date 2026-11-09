@@ -2,12 +2,13 @@
 """
 验证自动部署结果
 """
+import os
 import paramiko
 import time
 
 SERVER_IP = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 
 def ssh_exec(ssh, command, description=""):
     """执行SSH命令"""
@@ -58,16 +59,16 @@ def main():
         print("="*80)
 
         ssh_exec(ssh,
-                 "ls -la /root/msgflowtrading/AUTO_DEPLOY_TEST.md 2>&1",
+                 "ls -la /app/msgflowtrading/AUTO_DEPLOY_TEST.md 2>&1",
                  "检查测试文件是否同步到运行目录")
 
         ssh_exec(ssh,
-                 "head -20 /root/msgflowtrading/AUTO_DEPLOY_TEST.md 2>&1 || echo 'File not found'",
+                 "head -20 /app/msgflowtrading/AUTO_DEPLOY_TEST.md 2>&1 || echo 'File not found'",
                  "查看测试文件内容")
 
         # 3. 检查 msgflowtrading.py 是否有平台标识
         ssh_exec(ssh,
-                 "grep -n '_PLATFORM\|_HOSTNAME\|_LOG_PREFIX\|def log' /root/msgflowtrading/msgflowtrading.py | head -20",
+                 "grep -n '_PLATFORM\|_HOSTNAME\|_LOG_PREFIX\|def log' /app/msgflowtrading/msgflowtrading.py | head -20",
                  "验证平台日志标识代码")
 
         # 4. 检查服务状态
@@ -98,11 +99,11 @@ def main():
         print("="*80)
 
         ssh_exec(ssh,
-                 "cd /opt/msgflow/msgflowtrading && git log -1 --oneline",
+                 "cd /app/msgflowtrading && git log -1 --oneline",
                  "查看 git 最新提交")
 
         ssh_exec(ssh,
-                 "cd /root/msgflowtrading && git log -1 --oneline 2>&1 || echo 'Not a git repo (expected - this is the run directory)'",
+                 "cd /app/msgflowtrading && git log -1 --oneline 2>&1 || echo 'Not a git repo (expected - this is the run directory)'",
                  "查看运行目录 git 状态")
 
         # 生成测试报告
@@ -114,10 +115,10 @@ def main():
         _, webhook_log, _ = ssh.exec_command("tail -100 /var/log/msgflow_webhook.log | grep -c 'GitHub webhook' || echo 0")
         webhook_count = webhook_log.read().decode().strip()
 
-        _, test_file, _ = ssh.exec_command("test -f /root/msgflowtrading/AUTO_DEPLOY_TEST.md && echo 'EXISTS' || echo 'NOT FOUND'")
+        _, test_file, _ = ssh.exec_command("test -f /app/msgflowtrading/AUTO_DEPLOY_TEST.md && echo 'EXISTS' || echo 'NOT FOUND'")
         test_file_status = test_file.read().decode().strip()
 
-        _, platform_code, _ = ssh.exec_command("grep -c '_LOG_PREFIX' /root/msgflowtrading/msgflowtrading.py || echo 0")
+        _, platform_code, _ = ssh.exec_command("grep -c '_LOG_PREFIX' /app/msgflowtrading/msgflowtrading.py || echo 0")
         platform_code_count = platform_code.read().decode().strip()
 
         _, service_status, _ = ssh.exec_command("systemctl is-active msgflow-dynamic-worker")

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Check OCR consumer startup and database connection."""
+import os
 import paramiko
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 print("【OCR Consumer 诊断】\n")
 
@@ -16,7 +17,7 @@ print(stdout.read().decode('utf-8'))
 # 2. Test database connection with correct URL
 print("\n2. 测试数据库连接:")
 test_script = """
-cd /root/msgflowtrading
+cd /app/msgflowtrading
 python3 << 'PYEOF'
 import os
 with open('.env') as f:
@@ -41,7 +42,7 @@ print(stdout.read().decode('utf-8'))
 
 # 3. Check if DATABASE_URL is valid
 print("\n3. 检查 DATABASE_URL 格式:")
-stdin, stdout, stderr = ssh.exec_command("cat /root/msgflowtrading/.env")
+stdin, stdout, stderr = ssh.exec_command("cat /app/msgflowtrading/.env")
 print(stdout.read().decode('utf-8'))
 
 # 4. Look for actual database on server

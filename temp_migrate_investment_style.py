@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+import os
 import paramiko
 import sys
 
@@ -8,7 +9,7 @@ client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
 
 try:
     print('连接生产服务器...')
-    client.connect('43.133.197.160', username='root', password='Xulx1108', timeout=15)
+    client.connect('43.133.197.160', username='root', password=os.environ['MSG_SSH_PASSWORD'], timeout=15)
 
     # SQL 更新命令
     updates = [

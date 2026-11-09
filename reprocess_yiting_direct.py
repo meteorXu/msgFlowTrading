@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
+import os
 import paramiko
 import time
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect('43.133.197.160', username='root', password='Xulx1108')
+ssh.connect('43.133.197.160', username='root', password=os.environ['MSG_SSH_PASSWORD'])
 
 # 上传并执行 Python 脚本
 script = """
 import sys
 import os
-sys.path.insert(0, '/root/msgflowtrading')
-os.environ['DATABASE_URL'] = 'postgresql://msgflow:SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc@localhost:5432/msgflow'
+sys.path.insert(0, '/app/msgflowtrading')
+os.environ['DATABASE_URL'] = os.environ['DATABASE_URL']
 
 from msgflowtrading import get_db
 import json
@@ -74,7 +75,7 @@ with sftp.open('/tmp/reprocess.py', 'w') as f:
 sftp.close()
 
 print("=== 查找并重新处理壹霆消息 ===")
-stdin, stdout, stderr = ssh.exec_command('cd /root/msgflowtrading && python3 /tmp/reprocess.py')
+stdin, stdout, stderr = ssh.exec_command('cd /app/msgflowtrading && python3 /tmp/reprocess.py')
 print(stdout.read().decode())
 err = stderr.read().decode()
 if err:

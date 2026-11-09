@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Check server status: interval configuration and OCR logs."""
+import os
 import paramiko
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 print("【服务器状态检查】\n")
 

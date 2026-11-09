@@ -5,6 +5,7 @@
 2. 诊断 OCR 失败原因
 3. 验证 ingest 去重机制
 """
+import os
 import paramiko
 import sys
 import time
@@ -12,7 +13,7 @@ from pathlib import Path
 
 SERVER_HOST = "msgflow.vip"
 SERVER_USER = "root"
-SERVER_PASS = "Xulx1108"
+SERVER_PASS = os.environ['MSG_SSH_PASSWORD']
 SERVER_TRADING_PATH = "/app/msgflowtrading"
 
 def connect_ssh():

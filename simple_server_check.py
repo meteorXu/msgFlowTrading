@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """简单直接的服务器功能验证."""
+import os
 import paramiko
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 print("【服务器功能验证】\n")
 
@@ -15,7 +16,7 @@ print(stdout.read().decode('utf-8'))
 
 # 2. 最近成功的消息拉取
 print("\n2. 最近拉取日志:")
-stdin, stdout, stderr = ssh.exec_command("ls -lht /root/msgflowtrading/*.cursor 2>/dev/null | head -3")
+stdin, stdout, stderr = ssh.exec_command("ls -lht /app/msgflowtrading/*.cursor 2>/dev/null | head -3")
 print(stdout.read().decode('utf-8'))
 
 # 3. 直接连数据库查看最新数据

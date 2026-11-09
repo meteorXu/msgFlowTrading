@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """最终端到端验证 - 通过Python直接查询数据库."""
+import os
 import paramiko
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 print("【msgflowtrading 完整链路验证】\n")
 
@@ -67,7 +68,7 @@ except Exception as e:
     sys.exit(1)
 """
 
-stdin, stdout, stderr = ssh.exec_command(f"cd /root/msgflowtrading && python3 << 'EOF'\n{check_script}\nEOF")
+stdin, stdout, stderr = ssh.exec_command(f"cd /app/msgflowtrading && python3 << 'EOF'\n{check_script}\nEOF")
 print(stdout.read().decode('utf-8'))
 error = stderr.read().decode('utf-8')
 if error:

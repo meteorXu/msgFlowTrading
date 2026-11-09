@@ -2,12 +2,13 @@
 """
 最终验证：检查平台日志标识
 """
+import os
 import paramiko
 import time
 
 SERVER_IP = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 
 def main():
     print("="*80)
@@ -49,7 +50,7 @@ def main():
 
         # 检查日志文件
         stdin, stdout, stderr = ssh.exec_command(
-            "find /root/msgflowtrading/logs -name '*.log' -mmin -2 -exec tail -50 {} \\; | grep -E '\\[Linux@|\\[Windows@' | head -20"
+            "find /app/msgflowtrading/logs -name '*.log' -mmin -2 -exec tail -50 {} \\; | grep -E '\\[Linux@|\\[Windows@' | head -20"
         )
         out = stdout.read().decode('utf-8', errors='replace').strip()
 
@@ -59,7 +60,7 @@ def main():
         else:
             print("⚠️ 在日志文件中未找到平台标识")
             stdin, stdout, stderr = ssh.exec_command(
-                "find /root/msgflowtrading/logs -name '*.log' -mmin -2 -exec tail -20 {} \\; | head -40"
+                "find /app/msgflowtrading/logs -name '*.log' -mmin -2 -exec tail -20 {} \\; | head -40"
             )
             print("最近的日志内容：")
             print(stdout.read().decode('utf-8', errors='replace'))

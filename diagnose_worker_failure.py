@@ -2,11 +2,12 @@
 """
 诊断并修复 msgflow-dynamic-worker 启动失败问题
 """
+import os
 import paramiko
 
 SERVER_IP = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 
 def ssh_exec(ssh, command, description=""):
     """执行SSH命令"""
@@ -53,20 +54,20 @@ def main():
         print("="*80)
 
         ssh_exec(ssh,
-                 "ls -la /opt/msgflow/msgflowtrading/msgflow_dynamic_worker.py",
+                 "ls -la /app/msgflowtrading/msgflow_dynamic_worker.py",
                  "检查 worker 文件是否存在")
 
         ssh_exec(ssh,
-                 "ls -la /opt/msgflow/msgflowtrading/.env 2>&1",
+                 "ls -la /app/msgflowtrading/.env 2>&1",
                  "检查 .env 文件")
 
         ssh_exec(ssh,
-                 "cat /root/msgflowtrading/.env 2>&1",
+                 "cat /app/msgflowtrading/.env 2>&1",
                  "查看旧的 .env 文件内容")
 
         # 3. 手动测试运行
         ssh_exec(ssh,
-                 "cd /opt/msgflow/msgflowtrading && /usr/bin/python3 msgflow_dynamic_worker.py 2>&1 | head -20",
+                 "cd /app/msgflowtrading && /usr/bin/python3 msgflow_dynamic_worker.py 2>&1 | head -20",
                  "手动测试运行（前20行输出）")
 
         # 4. 修复方案：复制 .env 和更新 service
@@ -76,7 +77,7 @@ def main():
 
         # 复制 .env 文件
         ssh_exec(ssh,
-                 "cp /root/msgflowtrading/.env /opt/msgflow/msgflowtrading/.env 2>&1 || echo '.env copy skipped'",
+                 "cp /app/msgflowtrading/.env /app/msgflowtrading/.env 2>&1 || echo '.env copy skipped'",
                  "复制 .env 文件")
 
         # 更新 service 配置，包含 EnvironmentFile
@@ -87,10 +88,10 @@ After=network.target
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/opt/msgflow/msgflowtrading
-EnvironmentFile=-/opt/msgflow/msgflowtrading/.env
+WorkingDirectory=/app/msgflowtrading
+EnvironmentFile=-/app/msgflowtrading/.env
 Environment="PYTHONIOENCODING=utf-8"
-ExecStart=/usr/bin/python3 /opt/msgflow/msgflowtrading/msgflow_dynamic_worker.py
+ExecStart=/usr/bin/python3 /app/msgflowtrading/msgflow_dynamic_worker.py
 Restart=always
 RestartSec=10
 StandardOutput=journal
@@ -136,7 +137,7 @@ SERVICE_EOF"""
         print("="*80)
 
         ssh_exec(ssh,
-                 "sed -i 's|SERVER_PATH = \"/root/msgflowtrading\"|SERVER_PATH = \"/opt/msgflow/msgflowtrading\"|g' /opt/msgflow/msgflowtrading/webhook_server.py",
+                 "sed -i 's|SERVER_PATH = \"/app/msgflowtrading\"|SERVER_PATH = \"/app/msgflowtrading\"|g' /app/msgflowtrading/webhook_server.py",
                  "更新 webhook SERVER_PATH")
 
         ssh_exec(ssh,

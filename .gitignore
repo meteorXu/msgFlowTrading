@@ -15,6 +15,7 @@ sync_config.json.lock
 Thumbs.db
 
 # Local overrides
+.env
 .env.local
 _params_msg.json
 head_version.txt

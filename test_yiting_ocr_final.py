@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
+import os
 import paramiko
 import time
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect('43.133.197.160', username='root', password='Xulx1108')
+ssh.connect('43.133.197.160', username='root', password=os.environ['MSG_SSH_PASSWORD'])
 
 script = """
+import os
 from sqlalchemy import create_engine, text
-DATABASE_URL = 'postgresql://msgflow:SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc@localhost:5432/msgflow'
+DATABASE_URL = os.environ['DATABASE_URL']
 engine = create_engine(DATABASE_URL)
 
 with engine.connect() as conn:
@@ -47,7 +49,7 @@ with sftp.open('/tmp/test_ocr.py', 'w') as f:
 sftp.close()
 
 print("=== 查找并加入 OCR 队列 ===")
-stdin, stdout, stderr = ssh.exec_command('cd /root/msgflowtrading && python3 /tmp/test_ocr.py')
+stdin, stdout, stderr = ssh.exec_command('cd /app/msgflowtrading && python3 /tmp/test_ocr.py')
 print(stdout.read().decode())
 
 print("\n等待 15 秒让 OCR 处理...")

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Find DATABASE_URL from msgFlowWeb service on server."""
+import os
 import paramiko
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 print("【查找 msgFlowWeb 的 DATABASE_URL】\n")
 
@@ -21,7 +22,7 @@ print(env_files if env_files else "未找到")
 
 # 3. Check webhook working directory
 print("\n3. webhook 工作目录:")
-stdin, stdout, stderr = ssh.exec_command("ls -la /opt/msgflow/msgflowtrading/")
+stdin, stdout, stderr = ssh.exec_command("ls -la /app/msgflowtrading/")
 print(stdout.read().decode('utf-8')[:500])
 
 # 4. Try to find DATABASE_URL in webhook directory

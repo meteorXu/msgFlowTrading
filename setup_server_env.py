@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """在服务器上创建 .env 并配置完整环境."""
+import os
 import paramiko
 import sys
 from pathlib import Path
@@ -32,7 +33,7 @@ print(f"找到 DATABASE_URL: {db_url[:60]}...")
 # 连接服务器
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect("43.133.197.160", username="root", password="Xulx1108")
+ssh.connect("43.133.197.160", username="root", password=os.environ['MSG_SSH_PASSWORD'])
 
 # 1. 在 msgflowtrading 目录创建 .env
 print("\n1. 创建服务器 .env 文件...")

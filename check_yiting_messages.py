@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
+import os
 import paramiko
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect('43.133.197.160', username='root', password='Xulx1108')
+ssh.connect('43.133.197.160', username='root', password=os.environ['MSG_SSH_PASSWORD'])
 
 script = """from sqlalchemy import create_engine, text
-DATABASE_URL = 'postgresql://msgflow:SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc@localhost:5432/msgflow'
+import os
+DATABASE_URL = os.environ['DATABASE_URL']
 engine = create_engine(DATABASE_URL)
 with engine.connect() as conn:
     r = conn.execute(text("SELECT id, name FROM channels WHERE name='壹霆'"))
@@ -38,7 +40,7 @@ with sftp.open('/tmp/check.py', 'w') as f:
     f.write(script)
 sftp.close()
 
-stdin, stdout, stderr = ssh.exec_command('cd /root/msgflowtrading && python3 /tmp/check.py')
+stdin, stdout, stderr = ssh.exec_command('cd /app/msgflowtrading && python3 /tmp/check.py')
 print(stdout.read().decode())
 err = stderr.read().decode()
 if err:

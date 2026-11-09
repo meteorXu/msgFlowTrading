@@ -3,12 +3,13 @@
 1. 检查服务端配置读取机制
 2. 实现 messageId 去重逻辑
 """
+import os
 import paramiko
 import sys
 
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASS = "Xulx1108"
+SERVER_PASS = os.environ['MSG_SSH_PASSWORD']
 
 def connect():
     client = paramiko.SSHClient()
@@ -30,7 +31,7 @@ def main():
 
         print("检查 msgflowtrading.py 是否从 Web API 读取配置...")
         output = exec_cmd(client,
-            "grep -n 'admin/settings\\|/api/.*settings\\|requests.get.*msgflow' /root/msgflowtrading/msgflowtrading.py | head -10")
+            "grep -n 'admin/settings\\|/api/.*settings\\|requests.get.*msgflow' /app/msgflowtrading/msgflowtrading.py | head -10")
         if output.strip():
             print("找到配置读取逻辑:")
             print(output)
@@ -39,7 +40,7 @@ def main():
 
         print("\n检查 msgflow_dynamic_worker.py...")
         output = exec_cmd(client,
-            "grep -n 'admin/settings\\|interval\\|fetch.*config' /root/msgflowtrading/msgflow_dynamic_worker.py 2>/dev/null | head -10")
+            "grep -n 'admin/settings\\|interval\\|fetch.*config' /app/msgflowtrading/msgflow_dynamic_worker.py 2>/dev/null | head -10")
         if output.strip():
             print("找到配置相关代码:")
             print(output)
@@ -145,7 +146,7 @@ def mark_as_ingested(channel_uuid, messages):
 
         print("上传去重模块到服务器...")
         sftp = client.open_sftp()
-        remote_file = sftp.file('/root/msgflowtrading/message_dedup.py', 'w')
+        remote_file = sftp.file('/app/msgflowtrading/message_dedup.py', 'w')
         remote_file.write(dedup_code)
         remote_file.close()
         sftp.close()
@@ -163,7 +164,7 @@ sed -i '/def ingest_to_msgflowweb/,/print(f"\\[INGEST\\] posting channel/{
     if not messages:\\
         print(f"[INGEST] all messages already ingested, skip")\\
         return True
-}' /root/msgflowtrading/ingest_client.py
+}' /app/msgflowtrading/ingest_client.py
 '''
 
         print("\n⚠️  去重逻辑需要手动集成到代码中")

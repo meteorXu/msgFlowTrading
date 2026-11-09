@@ -2,12 +2,13 @@
 """
 深入检查服务器端 OCR 日志，查找 10/16 07:09 的具体问题
 """
+import os
 import paramiko
 import sys
 
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASS = "Xulx1108"
+SERVER_PASS = os.environ['MSG_SSH_PASSWORD']
 
 def connect():
     client = paramiko.SSHClient()
@@ -31,7 +32,7 @@ def main():
 
         # 查看 10/16 的所有 OCR 日志
         output = exec_cmd(client,
-            "cat /root/msgflowtrading/logs/ocr_queue_consumer_2026-10-16_*.log 2>/dev/null")
+            "cat /app/msgflowtrading/logs/ocr_queue_consumer_2026-10-16_*.log 2>/dev/null")
         if output.strip():
             print(output)
         else:
@@ -53,7 +54,7 @@ def main():
 
         # 查看壹霆频道的 OCR 失败记录
         output = exec_cmd(client,
-            "cat /root/msgflowtrading/tmp_state/ocr_failed_outbox_cmqb1nnja000t9wilklpw15k4.json 2>/dev/null | "
+            "cat /app/msgflowtrading/tmp_state/ocr_failed_outbox_cmqb1nnja000t9wilklpw15k4.json 2>/dev/null | "
             "python3 -m json.tool | head -50")
         if output.strip():
             print("壹霆频道的 OCR 失败记录:")
@@ -79,7 +80,7 @@ def main():
         print("="*60)
 
         output = exec_cmd(client,
-            "tail -50 /root/msgflowtrading/logs/ocr_queue_consumer_2026-10-16_01of03.log 2>/dev/null")
+            "tail -50 /app/msgflowtrading/logs/ocr_queue_consumer_2026-10-16_01of03.log 2>/dev/null")
         if output.strip():
             print("最新的 OCR consumer 日志:")
             print(output[-1000:])  # 只显示最后1000字符

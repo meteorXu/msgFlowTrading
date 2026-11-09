@@ -10,7 +10,7 @@ from pathlib import Path
 
 LOCAL_CONFIG = Path(__file__).parent / "sync_config.json"
 SERVER_HOST = "root@msgflow.vip"
-SERVER_CONFIG = "/root/msgflowtrading/sync_config.json"
+SERVER_CONFIG = "/app/msgflowtrading/sync_config.json"
 
 def main():
     # 读取本地配置

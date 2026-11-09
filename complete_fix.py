@@ -5,12 +5,13 @@
 2. 添加 trading 端 messageId 去重
 3. 验证修复
 """
+import os
 import paramiko
 import sys
 
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASS = "Xulx1108"
+SERVER_PASS = os.environ['MSG_SSH_PASSWORD']
 
 def connect():
     client = paramiko.SSHClient()
@@ -34,17 +35,17 @@ def main():
         # msgflowtrading.py 不应该启动 OCR consumers
 
         print("备份 msgflowtrading.py...")
-        exec_cmd(client, "cp /root/msgflowtrading/msgflowtrading.py /root/msgflowtrading/msgflowtrading.py.backup")
+        exec_cmd(client, "cp /app/msgflowtrading/msgflowtrading.py /app/msgflowtrading/msgflowtrading.py.backup")
 
         print("修改 msgflowtrading.py - 注释掉 ensure_ocr_queue_consumers 调用...")
         patch = """
-sed -i '429s/^/        # /' /root/msgflowtrading/msgflowtrading.py
-sed -i '429a\\        # OCR consumers are managed by systemd service, not by msgflowtrading.py' /root/msgflowtrading/msgflowtrading.py
+sed -i '429s/^/        # /' /app/msgflowtrading/msgflowtrading.py
+sed -i '429a\\        # OCR consumers are managed by systemd service, not by msgflowtrading.py' /app/msgflowtrading/msgflowtrading.py
 """
         exec_cmd(client, patch)
 
         # 验证修改
-        output = exec_cmd(client, "sed -n '428,431p' /root/msgflowtrading/msgflowtrading.py")
+        output = exec_cmd(client, "sed -n '428,431p' /app/msgflowtrading/msgflowtrading.py")
         print("修改后的代码:")
         print(output)
 
@@ -52,7 +53,7 @@ sed -i '429a\\        # OCR consumers are managed by systemd service, not by msg
 
         print("检查当前的 state_store.py 是否有去重功能...")
         output = exec_cmd(client,
-            "grep -n 'message_id.*seen\\|processed.*message\\|duplicate' /root/msgflowtrading/state_store.py | head -10")
+            "grep -n 'message_id.*seen\\|processed.*message\\|duplicate' /app/msgflowtrading/state_store.py | head -10")
         if output.strip():
             print("发现现有去重逻辑:")
             print(output)
@@ -61,7 +62,7 @@ sed -i '429a\\        # OCR consumers are managed by systemd service, not by msg
 
         print("\n检查 msgflow_worker.py 的消息处理...")
         output = exec_cmd(client,
-            "grep -n 'def.*process.*message\\|message_id' /root/msgflowtrading/msgflow_worker.py | head -20")
+            "grep -n 'def.*process.*message\\|message_id' /app/msgflowtrading/msgflow_worker.py | head -20")
         print(output)
 
         print("\n=== 修复 3: 重启服务并验证 ===\n")
@@ -70,7 +71,7 @@ sed -i '429a\\        # OCR consumers are managed by systemd service, not by msg
         exec_cmd(client, "pkill -9 -f ocr_queue_consumer")
 
         print("2. 清除 lease 文件...")
-        exec_cmd(client, "rm -f /root/msgflowtrading/tmp_state/*.lease.json")
+        exec_cmd(client, "rm -f /app/msgflowtrading/tmp_state/*.lease.json")
 
         print("3. 重启 msgflow-dynamic-worker...")
         exec_cmd(client, "systemctl restart msgflow-dynamic-worker")
@@ -85,7 +86,7 @@ sed -i '429a\\        # OCR consumers are managed by systemd service, not by msg
 
         time.sleep(3)
         output = exec_cmd(client,
-            "tail -20 /root/msgflowtrading/logs/ocr_queue_consumer_$(date +%Y-%m-%d)_01of03.log 2>/dev/null | grep -v 'another shard' | tail -10")
+            "tail -20 /app/msgflowtrading/logs/ocr_queue_consumer_$(date +%Y-%m-%d)_01of03.log 2>/dev/null | grep -v 'another shard' | tail -10")
         if output.strip():
             print(f"\nOCR consumer 日志（已过滤 'another shard' 错误）:")
             print(output)

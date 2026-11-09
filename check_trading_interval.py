@@ -2,12 +2,13 @@
 """
 检查服务端 trading 运行状态和配置
 """
+import os
 import paramiko
 import time
 
 SERVER_IP = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 
 def ssh_exec(ssh, command, description=""):
     """执行SSH命令"""
@@ -45,7 +46,7 @@ def main():
         print("="*80)
 
         ssh_exec(ssh,
-                 "head -50 /root/msgflowtrading/msgflow_dynamic_worker.py",
+                 "head -50 /app/msgflowtrading/msgflow_dynamic_worker.py",
                  "查看 msgflow_dynamic_worker.py 内容")
 
         # 2. 检查进程实际在做什么
@@ -68,12 +69,12 @@ def main():
 
         # 4. 检查日志文件的更新时间
         ssh_exec(ssh,
-                 "ls -lth /root/msgflowtrading/logs/*.log 2>/dev/null | head -10",
+                 "ls -lth /app/msgflowtrading/logs/*.log 2>/dev/null | head -10",
                  "查看日志文件更新时间")
 
         # 5. 查看 msgflow_dynamic_worker.py 如何调用 msgflowtrading.py
         ssh_exec(ssh,
-                 "grep -n 'msgflowtrading.py\\|interval\\|sleep\\|30' /root/msgflowtrading/msgflow_dynamic_worker.py | head -20",
+                 "grep -n 'msgflowtrading.py\\|interval\\|sleep\\|30' /app/msgflowtrading/msgflow_dynamic_worker.py | head -20",
                  "查找调用和间隔配置")
 
         # 6. 检查环境变量和配置
@@ -82,7 +83,7 @@ def main():
                  "查看服务环境变量")
 
         ssh_exec(ssh,
-                 "cat /root/msgflowtrading/.env 2>&1",
+                 "cat /app/msgflowtrading/.env 2>&1",
                  "查看 .env 配置")
 
         # 7. 检查 Web 配置（如果可访问）
@@ -101,7 +102,7 @@ def main():
 
         # 9. 检查是否有定时触发机制
         ssh_exec(ssh,
-                 "grep -r 'while\\|schedule\\|Timer\\|loop' /root/msgflowtrading/msgflow_dynamic_worker.py | head -20",
+                 "grep -r 'while\\|schedule\\|Timer\\|loop' /app/msgflowtrading/msgflow_dynamic_worker.py | head -20",
                  "查找循环/定时机制")
 
         print("\n" + "="*80)

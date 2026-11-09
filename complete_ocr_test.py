@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
+import os
 import paramiko
 import time
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect('43.133.197.160', username='root', password='Xulx1108')
+ssh.connect('43.133.197.160', username='root', password=os.environ['MSG_SSH_PASSWORD'])
 
 # 1. 恢复配置
 print("=== 恢复配置 ===")
-stdin, stdout, stderr = ssh.exec_command('cp /opt/msgflow/msgflowtrading/sync_config.json /root/msgflowtrading/sync_config.json')
+stdin, stdout, stderr = ssh.exec_command('cp /app/msgflowtrading/sync_config.json /app/msgflowtrading/sync_config.json')
 stdout.read()
 
 # 2. 上传修复后的文件
@@ -18,9 +19,9 @@ with open('ocr_image_pipeline.py', 'r', encoding='utf-8') as f:
     ocr = f.read()
 
 sftp = ssh.open_sftp()
-with sftp.open('/root/msgflowtrading/msgflow_dynamic_worker.py', 'w') as f:
+with sftp.open('/app/msgflowtrading/msgflow_dynamic_worker.py', 'w') as f:
     f.write(worker)
-with sftp.open('/root/msgflowtrading/ocr_image_pipeline.py', 'w') as f:
+with sftp.open('/app/msgflowtrading/ocr_image_pipeline.py', 'w') as f:
     f.write(ocr)
 sftp.close()
 print("✓ 已上传文件")
@@ -33,8 +34,9 @@ print("✓ 已重启服务")
 
 # 4. 查找壹霆消息并加入 OCR 队列
 script = """
+import os
 from sqlalchemy import create_engine, text
-DATABASE_URL = 'postgresql://msgflow:SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc@localhost:5432/msgflow'
+DATABASE_URL = os.environ['DATABASE_URL']
 engine = create_engine(DATABASE_URL)
 with engine.connect() as conn:
     result = conn.execute(text('''
@@ -63,7 +65,7 @@ with sftp.open('/tmp/ocr.py', 'w') as f:
     f.write(script)
 sftp.close()
 
-stdin, stdout, stderr = ssh.exec_command('cd /root/msgflowtrading && python3 /tmp/ocr.py')
+stdin, stdout, stderr = ssh.exec_command('cd /app/msgflowtrading && python3 /tmp/ocr.py')
 print(stdout.read().decode())
 
 # 5. 等待 OCR 处理

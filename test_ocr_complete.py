@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
+import os
 import paramiko
 import time
 
 ssh = paramiko.SSHClient()
 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect('43.133.197.160', username='root', password='Xulx1108')
+ssh.connect('43.133.197.160', username='root', password=os.environ['MSG_SSH_PASSWORD'])
 
 # 验证配置已恢复
-stdin, stdout, stderr = ssh.exec_command("cd /root/msgflowtrading && python3 -c \"import json; c=json.load(open('sync_config.json')); print(len(c.get('channels',[])))\"")
+stdin, stdout, stderr = ssh.exec_command("cd /app/msgflowtrading && python3 -c \"import json; c=json.load(open('sync_config.json')); print(len(c.get('channels',[])))\"")
 channel_count = stdout.read().decode().strip()
 print(f"配置: {channel_count} 个频道")
 
 # 查找并加入 OCR 队列
 script = """
+import os
 from sqlalchemy import create_engine, text
-DATABASE_URL = 'postgresql://msgflow:SWTmtakIR2eA3-oHWc7WuDpuMpAiKSAGe21hi4xE-qc@localhost:5432/msgflow'
+DATABASE_URL = os.environ['DATABASE_URL']
 engine = create_engine(DATABASE_URL)
 with engine.connect() as conn:
     result = conn.execute(text('''
@@ -43,7 +45,7 @@ with sftp.open('/tmp/ocr_test.py', 'w') as f:
     f.write(script)
 sftp.close()
 
-stdin, stdout, stderr = ssh.exec_command('cd /root/msgflowtrading && python3 /tmp/ocr_test.py')
+stdin, stdout, stderr = ssh.exec_command('cd /app/msgflowtrading && python3 /tmp/ocr_test.py')
 result = stdout.read().decode().strip()
 print(f"消息: {result}")
 

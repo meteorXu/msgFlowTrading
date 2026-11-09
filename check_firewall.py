@@ -3,11 +3,12 @@
 检查并配置腾讯云服务器防火墙，开放 5000 端口
 """
 
+import os
 import paramiko
 
 SERVER_HOST = "43.133.197.160"
 SERVER_USER = "root"
-SERVER_PASSWORD = "Xulx1108"
+SERVER_PASSWORD = os.environ['MSG_SSH_PASSWORD']
 
 def run_remote_command(ssh, command):
     """在远程服务器执行命令"""
