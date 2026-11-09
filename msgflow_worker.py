@@ -1018,11 +1018,44 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
     return count
 
 
+def run_task(tid, task, cfg, filters=None, notify_user_id=None):
+    """跑一个 task，返回退出码。
+
+    单独抽出来，是为了让批处理能**在进程内**直接调用它 ——
+    以前每个频道都要 spawn 一个 python 解释器：98 个频道就是 98 次
+    解释器启动，每次约 0.22s CPU、150MB 内存。在 2 核的机器上，
+    这是采集侧最大的单项开销。
+
+    进程内调用时，输出由调用方按线程捕获：批处理汇要是解析 worker 的
+    输出标记算出来的，多个任务并行时输出会串。
+    """
+    flt = filters if filters is not None else cfg.get("global_filters", {})
+    notify_ids = notify_user_id
+    if notify_ids is None:
+        notify_ids = cfg.get("notify_user_id") or []
+        if isinstance(notify_ids, str):
+            notify_ids = [notify_ids]
+    try:
+        print(f"Task {tid} running...")
+        process_task(tid, task, flt, notify_ids=notify_ids, cfg=cfg)
+        return 0
+    except Exception as e:
+        import traceback
+        tb_str = ""
+        try:
+            tb_str = "\n".join(traceback.format_exception(type(e), e, e.__traceback__))
+        except Exception:
+            tb_str = str(e)
+        err_msg = f"[Task {tid} CRASH] {type(e).__name__}: {e}\n{tb_str[:500]}"
+        print(err_msg, file=sys.stderr)
+        send_notify(f"❌ Task {tid} Failed\n\n{err_msg[:500]}", notify_ids=notify_ids)
+        return 1
+
+
 def main():
     target = sys.argv[1] if len(sys.argv) > 1 else None
     with open(CONFIG_FILE, encoding="utf-8-sig") as f:
         cfg = json.load(f)
-    flt = cfg.get("global_filters", {})
     notify_user_id = cfg.get("notify_user_id") or []
     if isinstance(notify_user_id, str):
         notify_user_id = [notify_user_id]
@@ -1030,19 +1063,7 @@ def main():
         tid = i + 1
         if target and int(target) != tid:
             continue
-        try:
-            print(f"Task {tid} running...")
-            process_task(tid, t, flt, notify_ids=notify_user_id, cfg=cfg)
-        except Exception as e:
-            import traceback
-            tb_str = ""
-            try:
-                tb_str = "\n".join(traceback.format_exception(type(e), e, e.__traceback__))
-            except Exception:
-                tb_str = str(e)
-            err_msg = f"[Task {tid} CRASH] {type(e).__name__}: {e}\n{tb_str[:500]}"
-            print(err_msg, file=sys.stderr)
-            send_notify(f"❌ Task {tid} Failed\n\n{err_msg[:500]}", notify_ids=notify_user_id)
+        run_task(tid, t, cfg, notify_user_id=notify_user_id)
 
 
 if __name__ == "__main__":

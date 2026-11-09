@@ -89,7 +89,7 @@ class RunBatchLaneTests(unittest.TestCase):
 
             seen = {}
 
-            def fake_run_worker(tid, group_name, task):
+            def fake_run_worker(tid, group_name, task, cfg=None, filters=None, notify_user_id=None):
                 seen.setdefault("tids", []).append(tid)
                 seen.setdefault("names", []).append(group_name)
                 return tid, group_name, 0, "__FETCHED__ msg=m1"

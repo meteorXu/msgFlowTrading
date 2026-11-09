@@ -309,47 +309,89 @@ def ensure_ocr_queue_consumers(cfg):
     return started
 
 
-def run_worker(tid, group_name, task):
-    """单 worker：调用原生 msgflow_worker 模块处理，输出写入 per-task 独立日志"""
-    python_exe = sys.executable
+class _ThreadOutput:
+    """按线程捕获 stdout。
 
-    # Per-task log file: logs/task_{tid}_{date}.log
+    批处理汇要是解析 worker 的输出标记算出来的（__FETCHED__ / __PUSH_OK__ /
+    msgflowweb N new, M skip …）。改成进程内并行后，多个任务的输出会交错，
+    所以按线程分开收集。
+
+    没在捕获中的线程照常写到真正的 stdout。
+    """
+
+    def __init__(self, real):
+        self._real = real
+        self._local = threading.local()
+
+    def start(self):
+        self._local.buffer = []
+
+    def stop(self):
+        buffer = getattr(self._local, "buffer", None)
+        self._local.buffer = None
+        return "".join(buffer) if buffer is not None else ""
+
+    def write(self, data):
+        buffer = getattr(self._local, "buffer", None)
+        if buffer is None:
+            self._real.write(data)
+        else:
+            buffer.append(data)
+
+    def flush(self):
+        self._real.flush()
+
+    def isatty(self):
+        return False
+
+    def reconfigure(self, *args, **kwargs):
+        # 有些模块在 import 时会调 sys.stdout.reconfigure(...)，
+        # 代理必须把它转给真正的 stdout，否则 import 直接炸。
+        return self._real.reconfigure(*args, **kwargs)
+
+
+OUTPUT = _ThreadOutput(sys.stdout)
+sys.stdout = OUTPUT
+
+
+def run_worker(tid, group_name, task, cfg, filters, notify_user_id):
+    """单 worker：**进程内**调用 msgflow_worker 处理，输出写入 per-task 独立日志。
+
+    以前这里是 spawn 一个 python 解释器跑 msgflow_worker.py <tid>。
+    98 个频道就是 98 次解释器启动（每次约 0.22s CPU、150MB 内存）——
+    在 2 核 / 1.9GB 的机器上，这是采集侧最大的单项开销，也是负载长期
+    跑在 9 以上的原因。
+
+    现在直接调用同一个模块里的 run_task()，输出按线程捕获后仍然写进
+    per-task 日志（排障时还是按频道看）。
+    """
+    import msgflow_worker
+
     today = time.strftime("%Y-%m-%d")
     log_dir = BASE_DIR / "logs"
     log_dir.mkdir(exist_ok=True)
     log_file = log_dir / f"task_{tid}_{today}.log"
 
-    # Append header to task log (use 'a' to avoid truncating existing content)
     ymd_hms = time.strftime("%Y-%m-%d %H:%M:%S")
     with open(log_file, "a", encoding="utf-8") as f:
         f.write(f"=== Task {tid} [{group_name}] start {ymd_hms} ===\n")
-        f.flush()
-        output_start = f.tell()
 
-    # Redirect stdout/stderr to log file (append mode)
-    with open(log_file, "a", encoding="utf-8") as f:
-        proc = subprocess.Popen(
-            [python_exe, str(BASE_DIR / "msgflow_worker.py"), str(tid)],
-            stdout=f, stderr=subprocess.STDOUT,
-            cwd=str(BASE_DIR),
-            creationflags=subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0
+    OUTPUT.start()
+    try:
+        exit_code = msgflow_worker.run_task(
+            tid, task, cfg, filters=filters, notify_user_id=notify_user_id
         )
-        worker_timeout = int(task.get("worker_timeout_sec") or DEFAULT_WORKER_TIMEOUT_SEC)
-        try:
-            proc.wait(timeout=worker_timeout)
-            exit_code = proc.returncode
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            exit_code = -1
-            f.write(f"[{ymd_hms}] Worker killed after {worker_timeout}s timeout\n")
+    except Exception as exc:  # 兜底：单任务崩了不能带倒整批
+        import traceback
+        tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))[:500]
+        exit_code = 1
+        with open(log_file, "a", encoding="utf-8") as f:
+            f.write(f"[{ymd_hms}] Task crashed in-process: {type(exc).__name__}: {exc}\n{tb}\n")
+    finally:
+        output = OUTPUT.stop()
 
-    # Read only this invocation; old successes must not reset the watchdog.
-    with open(log_file, "rb") as f:
-        f.seek(output_start)
-        output = f.read().decode("utf-8", errors="replace")
-
-    # Append footer
     with open(log_file, "a", encoding="utf-8") as f:
+        f.write(output)
         f.write(f"=== Task {tid} [{group_name}] exit={exit_code} ===\n")
 
     return tid, group_name, exit_code, output
@@ -465,9 +507,15 @@ def run_batch(interval, lane=None):
         or DEFAULT_MAX_PARALLEL_TASKS
     )
     max_workers = max(1, min(len(pending), max_parallel)) if pending else 1
+    filters = cfg.get("global_filters", {})
+    notify_user_id = cfg.get("notify_user_id") or []
+    if isinstance(notify_user_id, str):
+        notify_user_id = [notify_user_id]
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {
-            executor.submit(run_worker, tid, t["group_name"], t): (tid, t)
+            executor.submit(
+                run_worker, tid, t["group_name"], t, cfg, filters, notify_user_id
+            ): (tid, t)
             for tid, t in pending
         }
         for future in concurrent.futures.as_completed(futures):
