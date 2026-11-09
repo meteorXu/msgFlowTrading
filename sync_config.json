@@ -627,23 +627,6 @@
       "poll_tier": "slow"
     },
     {
-      "group_name": "科学玩吧",
-      "channelUuid": "cmqk87ufw00b7cp2b6mt31224",
-      "init_time": "2026-10-17 00:00:00",
-      "chat_ids": [
-        {
-          "chat_id": "oc_efa5a6d809a92298c6e64984ed1bbf6d",
-          "chat_group_name": "科学玩吧"
-        }
-      ],
-      "webhooks": [],
-      "interval_windows": [],
-      "enable": true,
-      "fail_count": 0,
-      "ocr_enabled": true,
-      "poll_tier": "slow"
-    },
-    {
       "group_name": "李一恩",
       "channelUuid": "cmqk8d5zh00bdcp2bw65a42ka",
       "init_time": "2026-10-17 00:00:00",
