@@ -1562,23 +1562,6 @@
       "poll_tier": "fast"
     },
     {
-      "group_name": "好运哥",
-      "channelUuid": "cmvphjiez00a2mh2u757zivwx",
-      "init_time": "2026-10-12 00:00:00",
-      "chat_ids": [
-        {
-          "chat_id": "oc_e51515637882c314e5bb560b40757217",
-          "chat_group_name": "好运哥"
-        }
-      ],
-      "webhooks": [],
-      "interval_windows": [],
-      "enable": true,
-      "fail_count": 0,
-      "ocr_enabled": true,
-      "poll_tier": "normal"
-    },
-    {
       "group_name": "趋势天际线",
       "channelUuid": "cmvz4wcfu1v33t7uflarpuidj",
       "init_time": "2026-11-01T18:46",
