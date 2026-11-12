@@ -1646,7 +1646,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "slow"
+      "poll_tier": "fast"
     },
     {
       "group_name": "扶摇直上九千点",
