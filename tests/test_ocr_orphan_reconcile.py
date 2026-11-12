@@ -1,3 +1,4 @@
+import datetime
 import json
 import unittest
 from unittest.mock import mock_open, patch
@@ -26,6 +27,10 @@ class OcrOrphanReconcileTests(unittest.TestCase):
         self.assertEqual(get.call_args.kwargs["params"], {"limit": 20000})
 
     def test_maps_orphan_by_channel_id_before_channel_name(self):
+        # 样本日期必须是**最近**的：恢复窗口是 14 天（OCR_ORPHAN_RECOVER_DAYS），
+        # 写死的日期过了窗口就进 expired_keys，测试会莫名其妙地失败。
+        recent = (datetime.datetime.now(datetime.timezone.utc)
+                  - datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         response = type("Response", (), {
             "status_code": 200,
             "json": lambda self: {"orphans": [{
@@ -34,7 +39,7 @@ class OcrOrphanReconcileTests(unittest.TestCase):
                 "channelId": "channel-1",
                 "channelName": "old-name",
                 "content": "",
-                "createdAt": "2026-10-26T00:00:00Z",
+                "createdAt": recent,
             }]},
         })()
 
@@ -54,7 +59,7 @@ class OcrOrphanReconcileTests(unittest.TestCase):
             "messageId": "msg-1",
             "imageKey": "img-1",
             "content": "",
-            "createdAt": "2026-10-26T00:00:00Z",
+            "createdAt": recent,
             "attempts": 0,
         }])
 
