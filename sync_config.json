@@ -524,7 +524,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "normal"
+      "poll_tier": "fast"
     },
     {
       "group_name": "壹霆",
