@@ -923,7 +923,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     _write_cursor(cur, msg_id, ct)
                 continue
 
-            ingest_links, clean_link_count = collect_ingest_links(raw_links, clean)
+            ingest_links, clean_link_count = collect_ingest_links(raw_links, clean, final_text)
             if ingest_links:
                 print(
                     f"[{tid}] Chat {chat_id} ingest links msg={msg_id} "

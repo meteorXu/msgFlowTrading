@@ -150,14 +150,24 @@ def build_final_message_text(raw_text, image_keys, image_ocr_results):
     return "\n".join(parts).strip()
 
 
-def collect_ingest_links(raw_links, clean_text):
+def collect_ingest_links(raw_links, clean_text, raw_text=None):
+    """收集这条消息的链接。
+
+    链接清单不能只看清洗后的正文 —— 清洗规则(电话号码、关键词)有可能
+    把 URL 改过样,那就等于把链接弄丢了。所以原文也要扫一遍:
+    清洗后的用来兜底,原文里的用来保证链接原样入库。
+    """
     urls_in_clean = extract_urls(clean_text)
+    urls_in_raw = extract_urls(raw_text) if raw_text else []
     ingest_links = list(raw_links or [])
     ingest_link_seen = {entry.get("url") for entry in ingest_links}
+    # 原文里的链接先入 —— 它是未被清洗规则动过的那一份
+    for url in urls_in_raw:
+        append_link(url, ingest_links, ingest_link_seen, source="raw_text")
     for url in urls_in_clean:
         append_link(url, ingest_links, ingest_link_seen, source="clean_text")
 
-    return ingest_links, len(urls_in_clean)
+    return ingest_links, len(urls_in_raw) + len(urls_in_clean)
 
 
 def build_image_ingest_entries(image_keys, ocr_retry_enabled, image_ocr_results):

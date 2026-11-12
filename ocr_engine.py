@@ -1585,7 +1585,8 @@ OCR_PROMPT = (
     "3.不添加任何前缀说明；"
     "4.不翻译、不解释、不总结；"
     "5.忽略所有红色/黑色水印文字、二维码提示、引流微信号等明显非正文噪声；"
-    "6.若图片中无文字则输出空字符串。"
+    "6.链接、网址(http/https 开头)必须原样抄下来，一个字符都不能改、不能省略；"
+    "7.若图片中无文字则输出空字符串。"
 )
 
 
@@ -2409,7 +2410,8 @@ def _call_minimax_ocr(raw_bytes, message_id, task_tid, base_event, reason, stage
         "3.不添加任何前缀说明；"
         "4.不翻译、不解释、不总结；"
         "5.忽略所有红色/黑色水印文字、二维码提示、引流微信号等明显非正文噪声；"
-        "6.若图片中无文字则输出空字符串。"
+        "6.链接、网址(http/https 开头)必须原样抄下来，一个字符都不能改、不能省略；"
+        "7.若图片中无文字则输出空字符串。"
     )
     _ocr_event(base_event(stage=stage, provider="minimax", model=model,
                           status="start", fallback_reason=reason))

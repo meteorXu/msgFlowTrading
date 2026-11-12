@@ -1,4 +1,19 @@
+import unittest
+
 from content_filter import clean_text, contains_any_keyword, sanitize_html_text
+
+
+def load_tests(loader, tests, pattern):
+    """让 unittest 也能跑这个文件里的 pytest 风格用例。
+
+    CI 跑的是 ``python -m unittest discover``，它只认 TestCase ——
+    这个文件之前全是模块级函数，等于**一次都没被执行过**。
+    """
+    suite = unittest.TestSuite()
+    for name, obj in list(globals().items()):
+        if name.startswith("test_") and callable(obj):
+            suite.addTest(unittest.FunctionTestCase(obj))
+    return suite
 
 
 def test_clean_text_always_removes_subscription_and_card_title_noise():
@@ -46,7 +61,8 @@ def test_clean_text_preserves_short_text_around_plant_promo():
 
 
 def test_clean_text_removes_large_plant_promo_variants():
-    assert clean_text("26.07.01 \u52a0\u5927\u690d\u7269\u5fae\u4fe1 \u5927\u91d1\u878d") == "26.07.01  \u5927\u91d1\u878d"
+    # 清洗完之后连续空格会被压成一个(clean_text 里的空白归一化)，所以这里期望的是一个空格 —— 这条断言以前从来没被执行过，是旧的。
+    assert clean_text("26.07.01 加大植物微信 大金融") == "26.07.01 大金融"
     assert clean_text("26.07.01 \u690d\u7269\u5fae\u5fae\u673a\u5668\u4eba") == "26.07.01 \u673a\u5668\u4eba"
 
 
@@ -72,4 +88,41 @@ def test_sanitize_html_text_drops_non_content_nodes_and_keeps_anchor_url():
     assert sanitize_html_text(
         '<style>.authorname{font-size:12px}</style><p>正文&nbsp;&amp;&nbsp;说明</p>'
         '<a href="https://example.com/a">打开</a><img src="imgs/a.jpg">'
-    ) == "正文 & 说明\nhttps://example.com/a打开"
+    # 锚点会变成 " href "，所以 URL 后面带一个空格；
+    # &nbsp; 解出来是不可断行空格，不是普通空格 —— 这条断言也是旧的
+    # （这个文件以前是 pytest 风格，CI 用 unittest 跑，等于一次都没执行过）。
+    ) == "正文 & 说明\nhttps://example.com/a 打开"
+
+
+def test_clean_text_never_touches_a_url():
+    """清洗规则不许碰链接。
+
+    全局关键词里有 "/n"、电话号码正则是 1[3-9] 开头的 11 位 ——
+    两者都会命中 URL **内部**，把链接改掉样甚至拆散。
+    """
+    assert clean_text("看看 https://x.com/news 这个链接") == "看看 https://x.com/news 这个链接"
+    # 11 位数字在 URL 里面也不能被当电话打码
+    assert (
+        clean_text("https://a.com/13800138000/x")
+        == "https://a.com/13800138000/x"
+    )
+    # 查询串里的 & 和 ? 也得原样留着
+    assert clean_text("https://x.com/news?a=1&b=2 保留") == "https://x.com/news?a=1&b=2 保留"
+    # 链接里带推广关键词
+    assert clean_text("https://x.com/prp123 走") == "https://x.com/prp123 走"
+
+
+def test_clean_text_still_masks_standalone_phone_numbers():
+    assert clean_text("电话 13800138000") == "电话 ****_mask****"
+
+
+def test_collect_ingest_links_scans_the_raw_text_too():
+    """链接清单不能只看清洗后的正文 —— 清洗动过的链接等于丢了。"""
+    from worker_message_pipeline import collect_ingest_links
+
+    raw = "看 https://x.com/news 这个"
+    cleaned = "看 ****_mask**** 这个"  # 假设清洗把链接改坏了
+    links, count = collect_ingest_links([], cleaned, raw)
+    urls = [entry["url"] for entry in links]
+    assert "https://x.com/news" in urls
+    assert count >= 1

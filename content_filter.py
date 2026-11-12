@@ -162,6 +162,37 @@ def contains_any_keyword(content, kws):
     return False
 
 
+# 清洗规则里有电话号码(1[3-9] 开头 11 位)和一批关键词(比如 "/n"),
+# 它们会命中 URL **内部** —— "https://x.com/news" 里的 "/n" 就被吃掉了,
+# 链接直接变形,甚至整条链接被拆散。
+# 链接必须原样保留,所以清洗之前先把 URL 挪成一个占位符,清洗完再换回来。
+_URL_RE = re.compile(r"https?://[^\s<>\"'，。！？；、）】]+")
+_URL_PLACEHOLDER = "§url{}§"
+
+
+def _protect_urls(text):
+    """把 URL 换成占位符。返回 (占位后的文本, 原 URL 列表)。"""
+    if not text:
+        return text, []
+    urls = []
+
+    def _repl(match):
+        urls.append(match.group(0))
+        return _URL_PLACEHOLDER.format(len(urls) - 1)
+
+    return _URL_RE.sub(_repl, text), urls
+
+
+def _restore_urls(text, urls):
+    """把占位符换回原 URL。"""
+    if not urls:
+        return text
+    for index, url in enumerate(urls):
+        text = text.replace(_URL_PLACEHOLDER.format(index), url)
+    # 万一有占位符漏了(理论上不该发生),宁可少一个字也别把占位符存进库
+    return re.sub(_URL_PLACEHOLDER.format(r"\d+"), "", text)
+
+
 def clean_text(content, kws=None):
     """Apply text cleanup while preserving all valid URLs.
 
@@ -169,6 +200,8 @@ def clean_text(content, kws=None):
     那套过滤早已停用,现在连参数都不再保留 —— ingest 一律保留所有链接,
     唯一的判断是"这是不是一个 URL"(见 message_parser.extract_urls)。
     """
+    # 链接先挪出去 —— 后面这些规则一个都不许碰它
+    content, _urls = _protect_urls(content)
     content = sanitize_html_text(content)
     """过滤关键词、URL、OCR 失效提示和手机号,返回干净文本"""
     content = OCR_NOISE_RE.sub("", content)
@@ -199,6 +232,8 @@ def clean_text(content, kws=None):
     content = "\n".join(
         line for line in content.splitlines() if not NOISE_ONLY_LINE_RE.fullmatch(line)
     )
+    # 链接原样放回去
+    content = _restore_urls(content, _urls)
     return content.strip()
 
 
