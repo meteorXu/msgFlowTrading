@@ -246,7 +246,8 @@
       "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
-          "chat_id": "oc_e2c144b69e70af3bc062d3f7382c6346"
+          "chat_id": "oc_e2c144b69e70af3bc062d3f7382c6346",
+          "chat_group_name": "复盘哥"
         }
       ],
       "webhooks": [],
@@ -254,7 +255,7 @@
       "enable": true,
       "fail_count": 0,
       "ocr_enabled": true,
-      "poll_tier": "fast"
+      "poll_tier": "normal"
     },
     {
       "group_name": "黑火信息差",
