@@ -1733,6 +1733,23 @@
       "fail_count": 0,
       "ocr_enabled": true,
       "poll_tier": "normal"
+    },
+    {
+      "group_name": "擒龙小师姐",
+      "channelUuid": "cmwm8wkb000zy2p0z5tsh008i",
+      "init_time": "2026-11-16T22:57",
+      "chat_ids": [
+        {
+          "chat_id": "oc_242fea351664f2540765a4a9d011d35d",
+          "chat_group_name": "擒龙小师姐"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     }
   ]
 }
