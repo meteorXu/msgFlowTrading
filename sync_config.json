@@ -1665,6 +1665,23 @@
       "fail_count": 0,
       "ocr_enabled": true,
       "poll_tier": "normal"
+    },
+    {
+      "group_name": "宇菠萝",
+      "channelUuid": "cmwm8qolu00ws2p0zf8dj285y",
+      "init_time": "2026-11-16T22:53",
+      "chat_ids": [
+        {
+          "chat_id": "oc_06bdce84c8964cc040775a07b6d0fc9c",
+          "chat_group_name": "宇菠萝"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     }
   ]
 }
