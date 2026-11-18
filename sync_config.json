@@ -1682,6 +1682,23 @@
       "fail_count": 0,
       "ocr_enabled": true,
       "poll_tier": "normal"
+    },
+    {
+      "group_name": "财经安妮",
+      "channelUuid": "cmwm8sqo600xr2p0ztcxr8q1t",
+      "init_time": "2026-11-16T22:54",
+      "chat_ids": [
+        {
+          "chat_id": "oc_0ce62792b7319b277ee27ad3331af02d",
+          "chat_group_name": "财经安妮"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     }
   ]
 }
