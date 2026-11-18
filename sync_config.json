@@ -1750,6 +1750,23 @@
       "fail_count": 0,
       "ocr_enabled": true,
       "poll_tier": "normal"
+    },
+    {
+      "group_name": "沪上皇",
+      "channelUuid": "cmwm8xq44010y2p0zh3wgha1t",
+      "init_time": "2026-11-16T22:58",
+      "chat_ids": [
+        {
+          "chat_id": "oc_1354e02f4ddb8a8d488714059f97604f",
+          "chat_group_name": "沪上皇"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     }
   ]
 }
