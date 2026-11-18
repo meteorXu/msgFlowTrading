@@ -1716,6 +1716,23 @@
       "fail_count": 0,
       "ocr_enabled": true,
       "poll_tier": "normal"
+    },
+    {
+      "group_name": "无敌雷神",
+      "channelUuid": "cmwm8v8yg00z12p0z8xlmpu3s",
+      "init_time": "2026-11-16T22:56",
+      "chat_ids": [
+        {
+          "chat_id": "oc_f2e82080244b35085cb471286aa12ffa",
+          "chat_group_name": "无敌雷神"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     }
   ]
 }
