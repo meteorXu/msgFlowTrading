@@ -1699,6 +1699,23 @@
       "fail_count": 0,
       "ocr_enabled": true,
       "poll_tier": "normal"
+    },
+    {
+      "group_name": "六边形炒家",
+      "channelUuid": "cmwm8tx6500yf2p0z41rei5zk",
+      "init_time": "2026-11-16T22:55",
+      "chat_ids": [
+        {
+          "chat_id": "oc_3f1da2412a601f836d9d7eea907f3bd3",
+          "chat_group_name": "六边形炒家"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     }
   ]
 }
