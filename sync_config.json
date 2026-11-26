@@ -1767,6 +1767,23 @@
       "fail_count": 0,
       "ocr_enabled": true,
       "poll_tier": "normal"
+    },
+    {
+      "group_name": "神龙宫",
+      "channelUuid": "cmwxkuhji2168bmb9kqxslcn5",
+      "init_time": "2026-11-23T21:17",
+      "chat_ids": [
+        {
+          "chat_id": "oc_09497d8595a51cd7e38f90d09c34c440",
+          "chat_group_name": "神龙宫"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     }
   ]
 }
