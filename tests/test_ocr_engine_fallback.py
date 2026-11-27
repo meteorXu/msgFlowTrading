@@ -77,10 +77,64 @@ class OcrEngineFallbackTests(unittest.TestCase):
         with patch("ocr_engine._has_aistudio_token_source", return_value=True), patch(
             "ocr_engine._has_minimax_key_source", return_value=True
         ):
+            # MiniMax 直连排第一：4~7 秒/张，SiliconFlow 要 80 秒/张。
             self.assertEqual(
                 ocr_engine._primary_provider_slots(),
-                ["sf-1", "sf-2", "sf-3", "aistudio", "minimax"],
+                ["minimax", "sf-1", "sf-2", "sf-3", "aistudio"],
             )
+
+    @patch(
+        "ocr_engine._get_siliconflow_accounts",
+        return_value=[
+            {"id": "sf-1", "name": "sf-1", "api_key": "x"},
+            {"id": "sf-2", "name": "sf-2", "api_key": "y"},
+            {"id": "sf-3", "name": "sf-3", "api_key": "z"},
+        ],
+    )
+    def test_resolve_primary_provider_order_keeps_minimax_first(self, _mock_sf_accounts):
+        """MiniMax 必须是第一顺位 —— 轮转只摊开兜底的那几家。"""
+        with patch("ocr_engine._has_aistudio_token_source", return_value=True), patch(
+            "ocr_engine._has_minimax_key_source", return_value=True
+        ):
+            for idx in range(1, 10):
+                order = ocr_engine._resolve_primary_provider_order(
+                    f"hash-{idx}",
+                    message_id=f"msg-{idx}",
+                    ctx={"image_key": f"img-{idx}"},
+                )
+                self.assertEqual(order[0], "minimax")
+                self.assertEqual(set(order), {"minimax", "sf-1", "sf-2", "sf-3", "aistudio"})
+
+    def test_minimax_endpoint_rejects_local_proxy(self):
+        """本机代理随时会关 —— 端点指向它就换回直连。"""
+        self.assertEqual(
+            ocr_engine._resolve_minimax_endpoint("http://39.99.128.225:19652/v1/messages"),
+            "https://api.minimax.cn/anthropic/v1/messages",
+        )
+        self.assertEqual(
+            ocr_engine._resolve_minimax_endpoint("https://api.minimax.cn/anthropic/v1/messages"),
+            "https://api.minimax.cn/anthropic/v1/messages",
+        )
+
+    def test_minimax_breaker_drops_it_from_primary_slots_until_success(self):
+        """连续失败就把 MiniMax 摘出主路，成功一次再放回来。"""
+        ocr_engine._reset_minimax_breaker()
+        try:
+            for _ in range(3):
+                ocr_engine._register_minimax_error("timeout>90s")
+            self.assertGreater(ocr_engine._minimax_pause_remaining()[0], 0)
+            with patch("ocr_engine._has_aistudio_token_source", return_value=True), patch(
+                "ocr_engine._has_minimax_key_source", return_value=True
+            ):
+                self.assertNotIn("minimax", ocr_engine._primary_provider_slots())
+            ocr_engine._reset_minimax_breaker()
+            self.assertEqual(ocr_engine._minimax_pause_remaining()[0], 0)
+            with patch("ocr_engine._has_aistudio_token_source", return_value=True), patch(
+                "ocr_engine._has_minimax_key_source", return_value=True
+            ):
+                self.assertEqual(ocr_engine._primary_provider_slots()[0], "minimax")
+        finally:
+            ocr_engine._reset_minimax_breaker()
 
     @patch("ocr_engine._ocr_event")
     @patch("ocr_engine._has_minimax_key_source", return_value=False)

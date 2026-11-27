@@ -77,8 +77,20 @@ AISTUDIO_OCR_POLL_SEC = float(os.environ.get("AISTUDIO_OCR_POLL_SEC", "2"))
 DEFAULT_MINIMAX_OCR_MODEL = "MiniMax-M3"
 MINIMAX_OCR_API_KEY = os.environ.get("MINIMAX_OCR_API_KEY", "")
 MINIMAX_OCR_MODEL = os.environ.get("MINIMAX_OCR_MODEL", DEFAULT_MINIMAX_OCR_MODEL)
-MINIMAX_OCR_ENDPOINT = os.environ.get("MINIMAX_OCR_ENDPOINT", "http://39.99.128.225:19652/v1/messages")
+# 直连 MiniMax 官方的 Anthropic 兼容端点。
+#
+# 原来默认走自建代理（39.99.128.225）——那是本机上的代理，随时可能被关：
+# 代理一挂，OCR 整条管线就停摆，而且报错只表现为 timeout，看不出是代理没了。
+# 2026-11-27 实测（生产机）：同一把 key 直连 api.minimax.cn 2.4 秒返回 200，
+# 走代理则上游超时。生产 unit 早已指向直连，这里把代码默认也对齐 ——
+# 免得哪次「环境变量没带上」就悄悄退回代理。
+MINIMAX_OCR_DEFAULT_ENDPOINT = "https://api.minimax.cn/anthropic/v1/messages"
+MINIMAX_OCR_ENDPOINT = os.environ.get("MINIMAX_OCR_ENDPOINT", MINIMAX_OCR_DEFAULT_ENDPOINT)
 MINIMAX_OCR_TIMEOUT_SEC = int(os.environ.get("MINIMAX_OCR_TIMEOUT_SEC", "90"))
+
+# 本机代理地址 —— 不允许作为 OCR 端点（代理随时会关）。
+# 命中就换回直连默认端点，并记一条日志说明为什么换了。
+MINIMAX_OCR_BLOCKED_PROXY_HOSTS = ("39.99.128.225",)
 
 # 独立并发上限
 OCR_PADDLE_MAX_WORKERS = int(os.environ.get("OCR_PADDLE_MAX_WORKERS", "6"))
@@ -993,11 +1005,145 @@ def _has_minimax_key_source() -> bool:
         return False
 
 
+def _minimax_endpoint_host(url):
+    """从 URL 里取出主机名（认 http/https 两种写法）。"""
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    rest = raw.split("://", 1)[-1]
+    host = rest.split("/", 1)[0].split("?", 1)[0]
+    if "@" in host:
+        host = host.split("@", 1)[-1]
+    if host.startswith("["):          # [::1]:port
+        host = host[1:].split("]", 1)[0]
+    elif ":" in host:
+        host = host.split(":", 1)[0]
+    return host.strip().lower()
+
+
+def _resolve_minimax_endpoint(raw_url):
+    """把配错的端点掰回直连。
+
+    本机代理随时会被关掉 —— 挂着它等于把 OCR 的命脉交给一个随时会断的进程，
+    而且失败只表现为 timeout，根本看不出是代理没了。所以这里直接拒绝它。
+    """
+    url = str(raw_url or "").strip()
+    host = _minimax_endpoint_host(url)
+    if host and host in MINIMAX_OCR_BLOCKED_PROXY_HOSTS:
+        print(f"[OCR] MINIMAX_OCR_ENDPOINT={url} 是本机代理（随时会关），改用直连 "
+              f"{MINIMAX_OCR_DEFAULT_ENDPOINT}", file=sys.stderr, flush=True)
+        return MINIMAX_OCR_DEFAULT_ENDPOINT
+    return url or MINIMAX_OCR_DEFAULT_ENDPOINT
+
+
+# ── MiniMax 熔断 ────────────────────────────────────────────────────────────
+# MiniMax 现在是主路。它要是挂了，每张图都得先等它 90 秒超时才轮到兜底，
+# 队列反而更堵。连续失败几次就先把它从主路里摘掉一段时间，让 SiliconFlow
+# 顶上；它恢复了（成功一次）再自动放回来。
+OCR_MINIMAX_BREAKER_THRESHOLD = int(os.environ.get("OCR_MINIMAX_BREAKER_THRESHOLD", "3"))
+OCR_MINIMAX_BREAKER_WINDOW_SEC = int(os.environ.get("OCR_MINIMAX_BREAKER_WINDOW_SEC", "60"))
+OCR_MINIMAX_PAUSE_SEC = int(os.environ.get("OCR_MINIMAX_PAUSE_SEC", "120"))
+
+_minimax_pause_until = 0.0
+_minimax_pause_reason = None
+_minimax_breaker_count = 0
+_minimax_breaker_last_error_ts = 0.0
+
+
+def _minimax_breaker_state_file():
+    return STATE_DIR / "minimax_ocr_breaker_state.json"
+
+
+def _read_minimax_breaker_state():
+    try:
+        data = json.loads(_minimax_breaker_state_file().read_text(encoding="utf-8-sig"))
+        return (int(data.get("count") or 0),
+                float(data.get("lastErrorTs") or 0),
+                float(data.get("pauseUntilTs") or 0),
+                data.get("reason"))
+    except Exception:
+        return 0, 0.0, 0.0, None
+
+
+def _write_minimax_breaker_state(count, last_error_ts, pause_until, reason):
+    path = _minimax_breaker_state_file()
+    tmp = path.with_suffix(f".json.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps({
+            "count": int(count or 0),
+            "lastErrorTs": float(last_error_ts or 0),
+            "pauseUntilTs": float(pause_until or 0),
+            "pauseUntilIso": (datetime.datetime.fromtimestamp(pause_until).isoformat()
+                              if pause_until else None),
+            "reason": str(reason) if reason else None,
+        }, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        pass
+
+
+def _minimax_pause_remaining():
+    """还剩多少秒不让 MiniMax 当主路（0 表示没在熔断）。"""
+    global _minimax_pause_until, _minimax_pause_reason
+    with _provider_state_lock:
+        _count, _last_ts, file_until, file_reason = _read_minimax_breaker_state()
+        if file_until > _minimax_pause_until:
+            _minimax_pause_until = file_until
+            _minimax_pause_reason = file_reason
+        remaining = max(0, int(_minimax_pause_until - _time.time()))
+        return remaining, _minimax_pause_reason
+
+
+def _register_minimax_error(reason):
+    """记一次失败；连续失败到阈值就把 MiniMax 暂时踢出主路。"""
+    global _minimax_pause_until, _minimax_pause_reason
+    global _minimax_breaker_count, _minimax_breaker_last_error_ts
+    now = _time.time()
+    reason_text = str(reason)[:200]
+    with _provider_state_lock:
+        count, last_ts, file_until, _file_reason = _read_minimax_breaker_state()
+        if (now - last_ts) > OCR_MINIMAX_BREAKER_WINDOW_SEC:
+            count = 0
+        count += 1
+        pause_until = max(file_until, _minimax_pause_until)
+        if count >= max(1, OCR_MINIMAX_BREAKER_THRESHOLD):
+            pause_until = now + OCR_MINIMAX_PAUSE_SEC
+            count = 0
+            _minimax_pause_reason = reason_text
+        _minimax_breaker_count = count
+        _minimax_breaker_last_error_ts = now
+        _minimax_pause_until = pause_until
+        _write_minimax_breaker_state(count, now, pause_until, reason_text)
+        paused = pause_until > now
+    if paused:
+        print(f"[OCR] minimax 熔断 {OCR_MINIMAX_PAUSE_SEC}s（连续 {OCR_MINIMAX_BREAKER_THRESHOLD} 次失败）："
+              f"{reason_text}", file=sys.stderr, flush=True)
+    return paused
+
+
+def _reset_minimax_breaker():
+    """成功一次就认为它恢复了，清掉熔断状态。"""
+    global _minimax_pause_until, _minimax_pause_reason
+    global _minimax_breaker_count, _minimax_breaker_last_error_ts
+    with _provider_state_lock:
+        _minimax_breaker_count = 0
+        _minimax_breaker_last_error_ts = 0.0
+        _minimax_pause_until = 0.0
+        _minimax_pause_reason = None
+        _write_minimax_breaker_state(0, 0.0, 0.0, None)
+
+
 def _configured_primary_provider_order():
     raw = str(os.environ.get("OCR_PRIMARY_PROVIDER_ORDER") or "").strip()
     sf_accounts = _get_siliconflow_accounts()
     sf_slots = [str(acc.get("name") or acc.get("id")) for acc in sf_accounts if acc.get("api_key")]
-    default_order = list(sf_slots) + ["aistudio", "minimax"]
+    # MiniMax 直连排第一：
+    #   2026-11-27 生产实测同一批图 —— MiniMax 直连 4~7 秒一张，
+    #   SiliconFlow 的 PaddleOCR-VL 要 80 秒以上（整批 16 张跑 5 分钟）。
+    #   原来 minimax 排在最后 + 按 hash 轮转，只有 1/N 的图轮到它当主路，
+    #   于是绝大多数图都卡在 80 秒那条路上，队列一天堆 3800 多张。
+    # SiliconFlow / AIStudio 留作兜底：MiniMax 熔断或失败时接着上。
+    default_order = ["minimax"] + list(sf_slots) + ["aistudio"]
     if not raw:
         return default_order
 
@@ -1024,9 +1170,11 @@ def _configured_primary_provider_order():
 
 def _primary_provider_slots():
     sf_accounts = _get_siliconflow_accounts()
+    remaining, _reason = _minimax_pause_remaining()
     available = {
         "aistudio": _has_aistudio_token_source(),
-        "minimax": _has_minimax_key_source(),
+        # 熔断期间把 MiniMax 从主路里摘掉 —— 否则每张图都要先等它超时。
+        "minimax": _has_minimax_key_source() and remaining <= 0,
     }
     sf_slots = {str(acc.get("name") or acc.get("id")) for acc in sf_accounts if acc.get("api_key")}
     slots = []
@@ -1048,15 +1196,21 @@ def _provider_dispatch_offset(img_hash, message_id=None, ctx=None):
 
 
 def _resolve_primary_provider_order(img_hash, message_id=None, ctx=None):
+    """这一张图按什么顺序试各家。
+
+    MiniMax 固定排第一（直连、4~7 秒一张），其余各家之间仍然按 hash 轮转 ——
+    轮转是为了在兜底时把 SiliconFlow 的几个账号摊匀，不该把 MiniMax 也摊开：
+    一旦摊开，主路就又回到 80 秒那条道上了。
+    """
     slots = _primary_provider_slots()
     if not slots:
         return []
-    if len(slots) <= 1:
-        return list(slots)
-    offset = _provider_dispatch_offset(img_hash, message_id=message_id, ctx=ctx) % len(slots)
-    if offset == 0:
-        return list(slots)
-    return list(slots[offset:] + slots[:offset])
+    pinned = [slot for slot in slots if str(slot).lower() == "minimax"]
+    rest = [slot for slot in slots if str(slot).lower() != "minimax"]
+    if len(rest) <= 1:
+        return pinned + rest
+    offset = _provider_dispatch_offset(img_hash, message_id=message_id, ctx=ctx) % len(rest)
+    return pinned + list(rest[offset:] + rest[:offset])
 
 
 def _find_siliconflow_account(account_name_or_id):
@@ -2401,7 +2555,7 @@ def _call_minimax_ocr(raw_bytes, message_id, task_tid, base_event, reason, stage
     """调用 MiniMax-M3 OCR（OpenAI 兼容 /v1/chat/completions 接口）"""
     _load_runtime_tunables()
     api_key = MINIMAX_OCR_API_KEY or _get_minimax_api_token()
-    url = MINIMAX_OCR_ENDPOINT
+    url = _resolve_minimax_endpoint(MINIMAX_OCR_ENDPOINT)
     model = MINIMAX_OCR_MODEL
     prompt = (
         "严格执行以下要求："
@@ -2485,6 +2639,7 @@ def _call_minimax_ocr(raw_bytes, message_id, task_tid, base_event, reason, stage
         verdict = _classify_ocr_text(cleaned)
         if verdict == "good":
             _increment_llm_count()
+            _reset_minimax_breaker()
             _ocr_event(base_event(stage=stage, provider="minimax", model=model,
                                   latency_ms=latency_ms, status="success", verdict=verdict,
                                   finish_reason=finish_reason,
@@ -2505,6 +2660,7 @@ def _call_minimax_ocr(raw_bytes, message_id, task_tid, base_event, reason, stage
         return None
     except requests.exceptions.Timeout:
         latency_ms = int((_time.perf_counter() - t0) * 1000)
+        _register_minimax_error(f"timeout>{MINIMAX_OCR_TIMEOUT_SEC}s")
         _ocr_event(base_event(stage=stage, provider="minimax", model=model,
                               latency_ms=latency_ms, status="timeout",
                               fallback_reason=reason,
@@ -2513,6 +2669,7 @@ def _call_minimax_ocr(raw_bytes, message_id, task_tid, base_event, reason, stage
         return _OCR_RETRY_LATER
     except Exception as exc:
         latency_ms = int((_time.perf_counter() - t0) * 1000)
+        _register_minimax_error(f"{type(exc).__name__}: {exc}")
         _ocr_event(base_event(stage=stage, provider="minimax", model=model,
                               latency_ms=latency_ms, status="error",
                               fallback_reason=reason, error_code=str(exc)[:200]))
