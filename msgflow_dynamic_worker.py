@@ -43,6 +43,8 @@ from poll_tier import (
 )
 
 BASE_DIR = Path(__file__).parent.resolve()
+STATE_DIR = BASE_DIR / "tmp_state"
+STATE_DIR.mkdir(exist_ok=True)
 MSGFLOW_SCRIPT = BASE_DIR / "msgflowtrading.py"
 SYNC_CONFIG_FILE = BASE_DIR / "sync_config.json"
 API_BASE = os.environ.get("MSGFLOW_API_BASE", "https://msgflow.vip")
@@ -118,6 +120,65 @@ def get_scheduling_settings(current=None, etag=None):
     except Exception as e:
         print(f"[Worker] Failed to fetch settings: {e}", flush=True)
     return current or dict(DEFAULT_POLL_TIER_INTERVALS), etag
+
+
+def fetch_runtime_secrets():
+    """从 Web 拉后台配置的运行时密钥（MiniMax key / OCR 端点），落到本地文件。
+
+    管理后台 /admin/settings 里改完 key，采集端不用改服务器上的 systemd unit
+    就能跟着换 —— 这份文件由 OCR 侧直接读。
+    """
+    token = get_ingest_token()
+    if not token:
+        print("[Worker] Runtime secrets skipped: no ingest credential", flush=True)
+        return False
+
+    base_url = ""
+    try:
+        with open(SYNC_CONFIG_FILE, encoding="utf-8-sig") as stream:
+            cfg = json.load(stream)
+        ingest_url = str(cfg.get("msgflowweb_ingest_url") or "").strip()
+        if "/api/" in ingest_url:
+            base_url = ingest_url.split("/api/", 1)[0].rstrip("/")
+    except (OSError, ValueError, TypeError):
+        base_url = ""
+
+    if not base_url:
+        print("[Worker] Runtime secrets skipped: ingest base URL missing", flush=True)
+        return False
+
+    try:
+        response = requests.get(
+            f"{base_url}/api/internal/settings/runtime-secrets",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=15,
+        )
+        if response.status_code != 200:
+            print(f"[Worker] Runtime secrets fetch failed: HTTP {response.status_code}", flush=True)
+            return False
+        payload = response.json()
+    except Exception as e:
+        print(f"[Worker] Runtime secrets fetch failed: {e}", flush=True)
+        return False
+
+    api_key = str(payload.get("minimax_api_key") or "").strip()
+    endpoint = str(payload.get("minimax_ocr_endpoint") or "").strip()
+    if not api_key and not endpoint:
+        print("[Worker] Runtime secrets empty; keeping the previous file", flush=True)
+        return False
+
+    target = STATE_DIR / "runtime_secrets.json"
+    tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({
+        "minimax_api_key": api_key,
+        "minimax_ocr_endpoint": endpoint,
+        "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }, ensure_ascii=False), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(target)
+    print(f"[Worker] Runtime secrets updated (key={'yes' if api_key else 'env'}, "
+          f"endpoint={'set' if endpoint else 'env'})", flush=True)
+    return True
 
 
 def _msgflowweb_base_url(cfg):
@@ -369,16 +430,23 @@ def main():
     reconcile_start_delay = int(os.environ.get("OCR_ORPHAN_RECONCILE_START_DELAY_SEC", "120"))
     next_settings_refresh = time.time() + CONFIG_CHECK_INTERVAL
     next_reconcile = time.time() + reconcile_start_delay
+    # 运行时密钥一分钟拉一次 —— 管理员在后台换 key 后，采集端很快就能用上。
+    secrets_interval = int(os.environ.get("RUNTIME_SECRETS_INTERVAL_SEC", "60"))
+    next_secrets_fetch = time.time() + 20
 
     while True:
         now = time.time()
-        timeout = max(1.0, min(next_settings_refresh, next_reconcile) - now)
+        timeout = max(1.0, min(next_settings_refresh, next_reconcile, next_secrets_fetch) - now)
         reload_event.wait(timeout=timeout)
         triggered = reload_event.is_set()
         if triggered:
             reload_event.clear()
 
         now = time.time()
+        if now >= next_secrets_fetch:
+            next_secrets_fetch = time.time() + secrets_interval
+            fetch_runtime_secrets()
+
         if triggered or now >= next_settings_refresh:
             next_settings_refresh = time.time() + CONFIG_CHECK_INTERVAL
             new_intervals, settings_etag = get_scheduling_settings(intervals, settings_etag)

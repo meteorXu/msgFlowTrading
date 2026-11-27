@@ -116,6 +116,47 @@ class OcrEngineFallbackTests(unittest.TestCase):
             "https://api.minimax.cn/anthropic/v1/messages",
         )
 
+    def test_runtime_secrets_from_admin_override_env(self):
+        """后台下发的 key / 端点优先于环境变量 —— 管理后台改完立刻生效。"""
+        import json
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            secrets_file = Path(tmp) / "runtime_secrets.json"
+            secrets_file.write_text(json.dumps({
+                "minimax_api_key": "sk-from-admin",
+                "minimax_ocr_endpoint": "https://api.minimax.cn/anthropic/v1/messages",
+            }), encoding="utf-8")
+
+            with patch("ocr_engine.RUNTIME_SECRETS_FILE", secrets_file), patch.object(
+                ocr_engine, "_minimax_api_token", None
+            ):
+                self.assertEqual(ocr_engine._get_minimax_api_token(), "sk-from-admin")
+                self.assertEqual(
+                    ocr_engine._resolve_minimax_endpoint("http://39.99.128.225:19652/v1/messages"),
+                    "https://api.minimax.cn/anthropic/v1/messages",
+                )
+
+    def test_runtime_secrets_ignored_when_stale(self):
+        """拉取失败时文件会变旧 —— 旧配置不能一直用，但也不能当没有。"""
+        import json
+        import os
+        import tempfile
+        import time
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            secrets_file = Path(tmp) / "runtime_secrets.json"
+            secrets_file.write_text(json.dumps({"minimax_api_key": "sk-old"}), encoding="utf-8")
+            old = time.time() - 10_000
+            os.utime(secrets_file, (old, old))
+
+            with patch("ocr_engine.RUNTIME_SECRETS_FILE", secrets_file), patch.object(
+                ocr_engine, "_minimax_api_token", None
+            ), patch("ocr_engine._read_key_from_env", return_value=("MINIMAX_OCR_API_KEY", "sk-env")):
+                self.assertEqual(ocr_engine._get_minimax_api_token(), "sk-env")
+
     def test_minimax_breaker_drops_it_from_primary_slots_until_success(self):
         """连续失败就把 MiniMax 摘出主路，成功一次再放回来。"""
         ocr_engine._reset_minimax_breaker()

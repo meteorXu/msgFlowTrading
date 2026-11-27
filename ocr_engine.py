@@ -988,6 +988,11 @@ _minimax_api_token = None
 
 def _get_minimax_api_token():
     global _minimax_api_token
+    # 后台下发的 key 优先 —— 管理后台改完立刻生效，不用改服务器。
+    remote_key = _runtime_secret("minimax_api_key")
+    if remote_key:
+        _minimax_api_token = remote_key
+        return _minimax_api_token
     if _minimax_api_token is not None:
         return _minimax_api_token
     _load_env_files_once()
@@ -1028,12 +1033,44 @@ def _resolve_minimax_endpoint(raw_url):
     而且失败只表现为 timeout，根本看不出是代理没了。所以这里直接拒绝它。
     """
     url = str(raw_url or "").strip()
+    # 后台下发的端点优先（管理后台可以改），其次是环境变量，最后官方默认。
+    remote_endpoint = _runtime_secret("minimax_ocr_endpoint")
+    if remote_endpoint:
+        url = remote_endpoint
     host = _minimax_endpoint_host(url)
     if host and host in MINIMAX_OCR_BLOCKED_PROXY_HOSTS:
         print(f"[OCR] MINIMAX_OCR_ENDPOINT={url} 是本机代理（随时会关），改用直连 "
               f"{MINIMAX_OCR_DEFAULT_ENDPOINT}", file=sys.stderr, flush=True)
         return MINIMAX_OCR_DEFAULT_ENDPOINT
     return url or MINIMAX_OCR_DEFAULT_ENDPOINT
+
+
+# ── 后台下发的运行时密钥 ────────────────────────────────────────────────────
+# 管理后台 /admin/settings 里改的 MiniMax key 与 OCR 端点，由 worker 定期
+# 从 Web 拉下来写到这个文件，OCR 侧直接读 —— 这样换 key 不用再改服务器上的
+# systemd unit，Web 端和采集端也永远是同一把。
+RUNTIME_SECRETS_FILE = STATE_DIR / "runtime_secrets.json"
+# 文件超过这个时间就当没更新过（拉取失败时保留旧值，但不能一直用旧值）。
+RUNTIME_SECRETS_MAX_AGE_SEC = int(os.environ.get("RUNTIME_SECRETS_MAX_AGE_SEC", "900"))
+
+
+def _read_runtime_secrets():
+    """读后台下发的运行时密钥（没有或太旧就返回 None）。"""
+    try:
+        stat = RUNTIME_SECRETS_FILE.stat()
+        if (_time.time() - stat.st_mtime) > RUNTIME_SECRETS_MAX_AGE_SEC:
+            return None
+        data = json.loads(RUNTIME_SECRETS_FILE.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _runtime_secret(name):
+    secrets = _read_runtime_secrets()
+    if not secrets:
+        return ""
+    return str(secrets.get(name) or "").strip()
 
 
 # ── MiniMax 熔断 ────────────────────────────────────────────────────────────
