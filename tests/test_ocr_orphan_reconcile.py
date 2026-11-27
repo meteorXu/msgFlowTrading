@@ -51,6 +51,7 @@ class OcrOrphanReconcileTests(unittest.TestCase):
             patch("ocr_orphan_reconcile.requests.get", return_value=response),
             patch("msgflow_worker._enqueue_ocr_retry_entries") as enqueue,
             patch("state_store.load_ocr_retry_outbox", return_value=[]),
+            patch("state_store.load_ocr_failed_outbox", return_value=[]),
         ):
             reconcile_ocr_orphans("unused", lambda _config: "https://example.test")
 
@@ -62,6 +63,36 @@ class OcrOrphanReconcileTests(unittest.TestCase):
             "createdAt": recent,
             "attempts": 0,
         }])
+
+    def test_skips_images_already_exhausted_in_failed_outbox(self):
+        """已经进低频重试层的图不再拉回主队列 —— 否则同一张图会被无限重试。"""
+        recent = (datetime.datetime.now(datetime.timezone.utc)
+                  - datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        response = type("Response", (), {
+            "status_code": 200,
+            "json": lambda self: {"orphans": [{
+                "imageKey": "img-1",
+                "feishuMsgId": "msg-1",
+                "channelId": "channel-1",
+                "channelName": "chan",
+                "content": "",
+                "createdAt": recent,
+            }]},
+        })()
+
+        with (
+            patch("builtins.open", mock_open(read_data=json.dumps({
+                "msgflowweb_ingest_token": "test-token",
+                "tasks": [{"channelUuid": "channel-1", "group_name": "chan"}],
+            }))),
+            patch("ocr_orphan_reconcile.requests.get", return_value=response),
+            patch("msgflow_worker._enqueue_ocr_retry_entries") as enqueue,
+            patch("state_store.load_ocr_retry_outbox", return_value=[]),
+            patch("state_store.load_ocr_failed_outbox", return_value=[{"imageKey": "img-1"}]),
+        ):
+            reconcile_ocr_orphans("unused", lambda _config: "https://example.test")
+
+        enqueue.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -4,6 +4,9 @@ import time
 
 import requests
 
+from channel_config_sync import config_file_lock
+from state_store import ocr_retry_outbox_path
+
 
 OCR_ORPHAN_FETCH_LIMIT = 20000
 
@@ -11,7 +14,7 @@ OCR_ORPHAN_FETCH_LIMIT = 20000
 def reconcile_ocr_orphans(config_file, base_url_resolver):
     """日切对账:修复 DB=pending+空 但不在任何本地 outbox 的 OCR 孤儿图。"""
     from msgflow_worker import _enqueue_ocr_retry_entries
-    from state_store import load_ocr_retry_outbox
+    from state_store import load_ocr_failed_outbox, load_ocr_retry_outbox
 
     recover_days = int(os.environ.get("OCR_ORPHAN_RECOVER_DAYS") or 14)
     with open(config_file, encoding="utf-8-sig") as f:
@@ -73,8 +76,12 @@ def reconcile_ocr_orphans(config_file, base_url_resolver):
             no_uuid += 1
             continue
         if channel_uuid not in outbox_seen:
+            # 已经进了低频重试层(failed outbox)的图不再拉回主队列 ——
+            # 它们的 attempts 已经用完,拉回来只是让同一张图无限重试。
             outbox_seen[channel_uuid] = {
                 e.get("imageKey") for e in load_ocr_retry_outbox(channel_uuid) if isinstance(e, dict)
+            } | {
+                e.get("imageKey") for e in load_ocr_failed_outbox(channel_uuid) if isinstance(e, dict)
             }
         if image_key in outbox_seen[channel_uuid]:
             continue
@@ -90,7 +97,14 @@ def reconcile_ocr_orphans(config_file, base_url_resolver):
 
     enq_total = 0
     for channel_uuid, entries in by_uuid.items():
-        _enqueue_ocr_retry_entries(channel_uuid, entries)
+        # 消费者正在同时改这些 outbox 文件 —— 加锁，避免对账用旧快照把
+        # 刚处理掉的条目又写回去（那会让同一张图重复识别一遍，白花钱）。
+        try:
+            with config_file_lock(ocr_retry_outbox_path(channel_uuid)):
+                _enqueue_ocr_retry_entries(channel_uuid, entries)
+        except Exception as exc:
+            print(f"[reconcile] enqueue failed channel={channel_uuid}: {exc}")
+            continue
         enq_total += len(entries)
 
     failed_total = 0

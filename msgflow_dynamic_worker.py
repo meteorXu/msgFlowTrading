@@ -29,6 +29,7 @@ import threading
 import time
 import json
 from pathlib import Path
+from urllib.parse import urlparse
 
 import requests
 
@@ -117,6 +118,36 @@ def get_scheduling_settings(current=None, etag=None):
     except Exception as e:
         print(f"[Worker] Failed to fetch settings: {e}", flush=True)
     return current or dict(DEFAULT_POLL_TIER_INTERVALS), etag
+
+
+def _msgflowweb_base_url(cfg):
+    """从本地配置里的 ingest 地址推出 Web 站点根地址。"""
+    ingest_url = str(cfg.get("msgflowweb_ingest_url") or "").strip()
+    if "/api/" in ingest_url:
+        return ingest_url.split("/api/", 1)[0].rstrip("/")
+    parsed = urlparse(ingest_url)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+    return ""
+
+
+def reconcile_ocr_orphans():
+    """OCR 孤儿对账:把「DB 标着 pending、但本地队列里没有」的图补回队列。
+
+    OCR 的待办存在两本账上 —— Web 库里的 MessageImage.ocrStatus='pending'
+    和采集端本地的 ocr_retry_outbox_<channel>.json。消费者只认本地那本,
+    所以图一旦从本地队列里掉出去(Web 回写失败、进程被杀、僵尸丢弃),
+    就会永远停在 pending:图上的文字再也不会出来。
+
+    这个对账函数一直都有,但从来没有被调度过 —— 2026-11-27 审计:
+    库里积压 5.8 万条 pending,而本地队列几乎是空的。
+    """
+    from ocr_orphan_reconcile import reconcile_ocr_orphans as _reconcile
+
+    try:
+        _reconcile(SYNC_CONFIG_FILE, _msgflowweb_base_url)
+    except Exception as e:
+        print(f"[Worker] OCR orphan reconcile failed: {e}", flush=True)
 
 
 def sync_channels():
@@ -330,30 +361,52 @@ def main():
         except (ValueError, OSError):
             pass
 
-    while True:
-        reload_event.wait(timeout=CONFIG_CHECK_INTERVAL)
-        reload_event.clear()
-        new_intervals, settings_etag = get_scheduling_settings(intervals, settings_etag)
-        for tier in POLL_TIERS:
-            new_value = new_intervals.get(tier)
-            if new_value and new_value != states[tier]["interval"]:
-                print(f"[Worker] Interval changed [{tier}]: {states[tier]['interval']}s -> {new_value}s", flush=True)
-                states[tier]["interval"] = new_value
-        intervals = new_intervals
+    # OCR 孤儿对账的节奏。它跟调度配置无关 —— 配置一天读一次就够,
+    # 但孤儿图每时每刻都在产生(回写失败、进程被杀),所以单独按小时跑。
+    reconcile_interval = int(os.environ.get("OCR_ORPHAN_RECONCILE_INTERVAL_SEC", "3600"))
+    # 刚启动时先等一会儿:服务刚起来,本地队列和 Web 侧都还没稳,
+    # 立刻对账容易把正在处理中的图重复拉一遍。
+    reconcile_start_delay = int(os.environ.get("OCR_ORPHAN_RECONCILE_START_DELAY_SEC", "120"))
+    next_settings_refresh = time.time() + CONFIG_CHECK_INTERVAL
+    next_reconcile = time.time() + reconcile_start_delay
 
-        # 顺带把频道列表也拉一次。
-        #
-        # 档位（poll_tier）来自 Web Admin 的频道配置，写在 sync_config.json 里。
-        # 管理员改档位时 webhook 会推一次，但那是「尽力而为」—— 漏了一次，
-        # 或者像刚部署时那样服务器上的 task 还没有 poll_tier 字段，档位就会失效。
-        # 这里每天兜一次底。
-        #
-        # merge_admin_tasks 在收到不合法的任务列表时会抛错、且写入前校验，
-        # 所以拉取失败不会破坏本地配置。
-        try:
-            sync_channels()
-        except Exception as e:
-            print(f"[Worker] Daily channel refresh failed: {e}", flush=True)
+    while True:
+        now = time.time()
+        timeout = max(1.0, min(next_settings_refresh, next_reconcile) - now)
+        reload_event.wait(timeout=timeout)
+        triggered = reload_event.is_set()
+        if triggered:
+            reload_event.clear()
+
+        now = time.time()
+        if triggered or now >= next_settings_refresh:
+            next_settings_refresh = time.time() + CONFIG_CHECK_INTERVAL
+            new_intervals, settings_etag = get_scheduling_settings(intervals, settings_etag)
+            for tier in POLL_TIERS:
+                new_value = new_intervals.get(tier)
+                if new_value and new_value != states[tier]["interval"]:
+                    print(f"[Worker] Interval changed [{tier}]: {states[tier]['interval']}s -> {new_value}s", flush=True)
+                    states[tier]["interval"] = new_value
+            intervals = new_intervals
+
+            # 顺带把频道列表也拉一次。
+            #
+            # 档位（poll_tier）来自 Web Admin 的频道配置，写在 sync_config.json 里。
+            # 管理员改档位时 webhook 会推一次，但那是「尽力而为」—— 漏了一次，
+            # 或者像刚部署时那样服务器上的 task 还没有 poll_tier 字段，档位就会失效。
+            # 这里每天兜一次底。
+            #
+            # merge_admin_tasks 在收到不合法的任务列表时会抛错、且写入前校验，
+            # 所以拉取失败不会破坏本地配置。
+            try:
+                sync_channels()
+            except Exception as e:
+                print(f"[Worker] Daily channel refresh failed: {e}", flush=True)
+
+        if now >= next_reconcile:
+            next_reconcile = time.time() + reconcile_interval
+            print("[Worker] Reconciling orphaned OCR images...", flush=True)
+            reconcile_ocr_orphans()
 
 
 if __name__ == "__main__":
