@@ -70,6 +70,45 @@ If a deployment backup reports `cp: cannot stat ...tmp_state/...lease.json`, tre
 - Do not put secrets in repository files, commits, or diagnostic output.
 - Back up before database cleanup or bulk re-ingest. Start with a count and a sample query, then execute only an explicit predicate.
 
+## GitHub push proxy policy
+
+GitHub operations use a direct connection by default. Do not persist a proxy in the
+repository's `.git/config`, PowerShell profile, `.env`, Docker Compose, systemd units,
+or application code. This keeps GitHub access isolated from production runtime
+traffic and prevents a local-only proxy from breaking the server, OCR, LLM, or other
+outbound requests.
+
+The proxy below is an exception mechanism for an individual `git push` only. Use it
+after a direct push has actually failed with a GitHub connection error, and only for
+the command that needs it. It must not be used for `git clone`, `git fetch`,
+`git pull`, or any other GitHub operation. Replace the port if the local proxy listens
+elsewhere.
+
+PowerShell, one command only:
+
+```powershell
+$env:HTTP_PROXY='http://127.0.0.1:7890'; $env:HTTPS_PROXY='http://127.0.0.1:7890'; git push origin master; $code=$LASTEXITCODE; Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY -ErrorAction SilentlyContinue; exit $code
+```
+
+Bash, one command only:
+
+```bash
+HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 git push origin master
+```
+
+Do not use `git config --global http.proxy`, `git config --global https.proxy`, or a
+persistent `http_proxy` environment variable. Do not put these variables in a
+PowerShell profile, `.git/config`, `.env`, Dockerfile, Docker Compose, systemd unit,
+CI/CD script, or shell wrapper. After the push, close the command process or explicitly
+remove the variables, then confirm that all four proxy variables are absent. Verify
+the live remote SHA rather than trusting only the cached `origin/master` ref. If the
+direct path works, do not enable the proxy at all.
+
+The proxy is for code-push transport only. Never use it for browser automation,
+`curl`, package installation, Docker pulls, server SSH/SFTP, OCR, LLM requests, or any
+application runtime traffic. A deployment workflow must not inherit a developer's
+local proxy address; production uses its own separately managed network configuration.
+
 ## Deployment proof and stale-runtime diagnosis
 
 A successful local commit, `git push`, or green-looking service status is not sufficient proof that production runs that code. Record and compare these identifiers in order:
