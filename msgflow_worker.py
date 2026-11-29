@@ -58,6 +58,7 @@ from worker_message_pipeline import (
     contains_baidu_pan_content,
     contains_vip_publish_group_content,
     collect_ingest_links,
+    current_utc_iso,
     has_structured_message_payload,
     is_feishu_placeholder,
     message_matches_filter_content,
@@ -934,6 +935,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             # messages must reach OCR, but their fallback text must never enter the DB.
             channel_uuid = task.get("channelUuid")
             created_at_iso = message_created_at_iso(ct, card_time=card_time)
+            ingested_at_iso = current_utc_iso()
             failed_ocr_entries, skipped_self_sufficient = build_failed_ocr_retry_entries(
                 msg_id,
                 image_keys,
@@ -941,6 +943,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                 clean,
                 created_at_iso,
                 ocr_retry_enabled,
+                ingested_at=ingested_at_iso,
             )
             if skipped_self_sufficient:
                 print(f"[{tid}] Chat {chat_id} skipped {skipped_self_sufficient} image(s) (text self-sufficient): msg={_log_msg_id(msg_id)}")
@@ -955,6 +958,7 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     img_ocr_results,
                     ingest_links,
                     card_time=card_time,
+                    ingested_at=ingested_at_iso,
                 )
                 ingest_queue.append(ingest_payload)
                 update_message_state(

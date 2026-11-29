@@ -66,6 +66,7 @@ def build_failed_status_ingest_messages(entries):
                 content,
                 entry.get("createdAt") or "",
                 images=[],
+                ingested_at=entry.get("ingestedAt"),
             ),
         )
         payload["images"].append({

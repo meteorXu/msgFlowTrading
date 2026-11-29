@@ -51,7 +51,14 @@ def _normalize_link_entry(entry):
     }
 
 
-def build_ingest_message(feishu_msg_id, content, created_at, images=None, links=None):
+def build_ingest_message(
+    feishu_msg_id,
+    content,
+    created_at,
+    images=None,
+    links=None,
+    ingested_at=None,
+):
     """Build one message according to ingest contract v1.
 
     Web still accepts the legacy string-encoded images/links fields, but the
@@ -62,6 +69,9 @@ def build_ingest_message(feishu_msg_id, content, created_at, images=None, links=
         "content": str(content or ""),
         "createdAt": _clean_string(created_at),
     }
+    ingested_at = _clean_string(ingested_at)
+    if ingested_at:
+        message["ingestedAt"] = ingested_at
     if images is not None:
         image_entries = [_normalize_image_entry(item) for item in images]
         message["images"] = [item for item in image_entries if item]

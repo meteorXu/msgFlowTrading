@@ -196,6 +196,12 @@ def message_created_at_iso(create_time, now_seconds=None, card_time=None):
     return datetime.datetime.fromtimestamp(ts_sec, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def current_utc_iso(now_seconds=None):
+    """Return the crawler observation instant as UTC ISO-8601."""
+    ts_sec = float(now_seconds) if now_seconds is not None else time.time()
+    return datetime.datetime.fromtimestamp(ts_sec, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def build_message_ingest_payload(
     message_id,
     content,
@@ -206,11 +212,13 @@ def build_message_ingest_payload(
     ingest_links,
     now_seconds=None,
     card_time=None,
+    ingested_at=None,
 ):
     """Build the structured /api/ingest message payload for one Feishu message."""
     created_at_iso = message_created_at_iso(
         create_time, now_seconds=now_seconds, card_time=card_time
     )
+    ingested_at_iso = ingested_at or current_utc_iso(now_seconds=now_seconds)
     image_entries = build_image_ingest_entries(image_keys, ocr_retry_enabled, image_ocr_results)
     payload = build_ingest_message(
         message_id,
@@ -218,6 +226,7 @@ def build_message_ingest_payload(
         created_at_iso,
         images=image_entries,
         links=ingest_links if ingest_links else None,
+        ingested_at=ingested_at_iso,
     )
     return payload, created_at_iso, image_entries
 
@@ -230,6 +239,7 @@ def build_failed_ocr_retry_entries(
     created_at_iso,
     ocr_retry_enabled,
     is_text_self_sufficient=text_self_sufficient,
+    ingested_at=None,
 ):
     if not ocr_retry_enabled:
         return [], 0
@@ -243,13 +253,16 @@ def build_failed_ocr_retry_entries(
         if is_text_self_sufficient(content):
             skipped_self_sufficient += 1
             continue
-        failed_entries.append({
+        entry = {
             "feishuMsgId": message_id,
             "messageId": message_id,
             "imageKey": image_key,
             "content": content,
             "createdAt": created_at_iso,
             "attempts": 0,
-        })
+        }
+        if ingested_at:
+            entry["ingestedAt"] = ingested_at
+        failed_entries.append(entry)
 
     return failed_entries, skipped_self_sufficient

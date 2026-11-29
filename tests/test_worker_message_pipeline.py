@@ -314,6 +314,50 @@ class WorkerMessagePipelineTests(unittest.TestCase):
         self.assertEqual(entries, [])
         self.assertEqual(skipped, 1)
 
+    def test_build_message_ingest_payload_keeps_publication_and_ingest_times_distinct(self):
+        payload, created_at_iso, _image_entries = build_message_ingest_payload(
+            "msg-distinct-anchor",
+            "body",
+            "1719123456789",
+            [],
+            False,
+            {},
+            [],
+            ingested_at="2024-06-23T06:17:40Z",
+        )
+
+        self.assertEqual(created_at_iso, "2024-06-23T06:17:36Z")
+        self.assertEqual(payload["createdAt"], "2024-06-23T06:17:36Z")
+        self.assertEqual(payload["ingestedAt"], "2024-06-23T06:17:40Z")
+
+    def test_build_failed_ocr_retry_entries_preserves_original_ingest_time(self):
+        entries, skipped = build_failed_ocr_retry_entries(
+            "om-original-anchor",
+            ["img-anchor"],
+            {"img-anchor": None},
+            "",
+            "2026-10-22T05:00:00Z",
+            True,
+            ingested_at="2026-10-22T05:00:03Z",
+        )
+
+        self.assertEqual(skipped, 0)
+        self.assertEqual(entries[0]["createdAt"], "2026-10-22T05:00:00Z")
+        self.assertEqual(entries[0]["ingestedAt"], "2026-10-22T05:00:03Z")
+
+    def test_build_failed_ocr_retry_entries_does_not_fabricate_ingest_time(self):
+        entries, skipped = build_failed_ocr_retry_entries(
+            "om-no-anchor",
+            ["img-no-anchor"],
+            {"img-no-anchor": None},
+            "",
+            "2026-10-22T05:00:00Z",
+            True,
+        )
+
+        self.assertEqual(skipped, 0)
+        self.assertNotIn("ingestedAt", entries[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -79,6 +79,7 @@ def process_ocr_retry_results(batch, retry_results, filters, no_text_marker=None
                 entry.get("createdAt") or now_iso_factory(),
                 images=[],
                 links=original_links if original_links else None,
+                ingested_at=entry.get("ingestedAt"),
             ),
         )
         payload["images"].append(image_ingest_entry(image_key, cleaned))
