@@ -2,8 +2,6 @@
   "global_filters": {
     "keywords": [
       "防断更\\+微信：522513733一手订阅",
-      "一手订阅",
-      "消息内容",
       "522513733",
       "小植物",
       "1980845116",
@@ -34,13 +32,6 @@
       "C:\\Users\\Administrator\\Desktop\\syr.png",
       "订阅",
       "5858"
-    ],
-    "url_patterns": [
-      "pan.baidu.com",
-      "tieba.baidu.com",
-      "weibo.com",
-      "bilibili.com",
-      "douyin.com"
     ]
   },
   "notify_user_id": "oc_efbc1e8c0b56318b00cd75083f7eb0ac",

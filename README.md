@@ -50,9 +50,9 @@ msgFlowTrading 从指定的飞书群拉取消息，解析富文本（含图片 O
 - 精确匹配 + 正则表达式支持（以 `^` `(` `[` 或 `\d` `\w` `\s` `\b` 开头判定为正则）
 - 所有文本（包括 OCR 结果）在发送前经过关键词过滤
 
-#### 5.2 URL 过滤配置兼容
+#### 5.2 URL 保留（无域名黑名单）
 
-- 为兼容旧配置仍接受 `global_filters.url_patterns`，但当前摄取链路不会按域名过滤 URL
+- 当前配置不再使用 `global_filters.url_patterns`；旧配置中的该字段也不会按域名过滤 URL
 - 有效链接（包括 `pan.baidu.com` 和常见短链接）会保留在消息正文及结构化链接中
 
 #### 5.3 内容前缀过滤（`filter_content`）
@@ -146,8 +146,7 @@ msgflowtrading/
 {
   "notify_user_id": "oc_xxx",
   "global_filters": {
-    "keywords": [],
-    "url_patterns": []
+    "keywords": []
   },
   "tasks": [
     {
@@ -156,9 +155,7 @@ msgflowtrading/
       "init_time": "2026-05-30 00:00:00",
       "webhooks": ["https://..."],
       "filter_content": "前缀",
-      "skip_time_head": true,
-      "url_patterns": [],
-      "blacklist": []
+      "skip_time_head": true
     }
   ]
 }

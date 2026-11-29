@@ -112,8 +112,31 @@ def test_clean_text_never_touches_a_url():
     assert clean_text("https://x.com/prp123 走") == "https://x.com/prp123 走"
 
 
+def test_clean_text_preserves_legacy_blacklist_domains():
+    text = (
+        "\u770b\u4e0b\u9762\n"
+        "https://pan.baidu.com/s/abc?pwd=1234\n"
+        "https://weibo.com/1234567890/xyz\n"
+        "https://www.bilibili.com/video/BV1xx\n"
+        "https://v.douyin.com/abc/\n"
+        "https://tieba.baidu.com/p/123"
+    )
+    assert clean_text(text, kws={"url_patterns": [
+        "pan.baidu.com",
+        "tieba.baidu.com",
+        "weibo.com",
+        "bilibili.com",
+        "douyin.com",
+    ]}) == text
+
+
+def test_clean_text_removes_default_labels_without_hiding_links():
+    text = "\u4e00\u624b\u8ba2\u9605\n\u6d88\u606f\u5185\u5bb9\nhttps://pan.baidu.com/s/abc?pwd=1234"
+    assert clean_text(text) == "https://pan.baidu.com/s/abc?pwd=1234"
+
+
 def test_clean_text_still_masks_standalone_phone_numbers():
-    assert clean_text("电话 13800138000") == "电话 ****_mask****"
+    assert clean_text("\u7535\u8bdd 13800138000") == "\u7535\u8bdd ****_mask****"
 
 
 def test_collect_ingest_links_scans_the_raw_text_too():

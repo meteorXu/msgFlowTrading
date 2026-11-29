@@ -191,6 +191,13 @@ class ChannelConfigSyncTests(unittest.TestCase):
             write_config_atomic(path, expected)
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), expected)
 
+    def test_runtime_config_has_no_legacy_url_blacklist(self):
+        config_path = Path(__file__).resolve().parents[1] / "sync_config.json"
+        config = json.loads(config_path.read_text(encoding="utf-8-sig"))
+        filters = config.get("global_filters", {})
+        self.assertNotIn("url_patterns", filters)
+        self.assertTrue(filters.get("keywords"))
+
 
 if __name__ == "__main__":
     unittest.main()
