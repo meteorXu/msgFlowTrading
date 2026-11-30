@@ -1522,13 +1522,13 @@
       "poll_tier": "slow"
     },
     {
-      "group_name": "帝凌风",
+      "group_name": "帝凌枫",
       "channelUuid": "cmvpfxb7v001tmh2usfiruv69",
       "init_time": "2026-10-12 00:00:00",
       "chat_ids": [
         {
           "chat_id": "oc_2457180c4e0874fc61a42038ddc27de1",
-          "chat_group_name": "帝凌风"
+          "chat_group_name": "帝凌枫"
         }
       ],
       "webhooks": [],
