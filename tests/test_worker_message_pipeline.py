@@ -219,6 +219,25 @@ class WorkerMessagePipelineTests(unittest.TestCase):
         self.assertEqual(entries, [])
         self.assertEqual(skipped, 1)
 
+    def test_build_failed_ocr_retry_entries_keeps_images_of_multi_image_messages(self):
+        """多图消息里，正文带链接不代表图里的内容也在正文里 —— 图照常要认。
+
+        2026-11-30：一条消息带两张图（一张已删除的旧图 + 一张内容截图），
+        正文带链接 → 两张图都被跳过 → 内容截图永远没被识别，库里一直 pending。
+        """
+        entries, skipped = build_failed_ocr_retry_entries(
+            "msg-multi",
+            ["img-old", "img-shot"],
+            {"img-old": None, "img-shot": None},
+            "提取码 1234 https://example.com",
+            "2026-06-19T01:02:03Z",
+            True,
+            lambda _content: True,
+        )
+
+        self.assertEqual([entry["imageKey"] for entry in entries], ["img-old", "img-shot"])
+        self.assertEqual(skipped, 0)
+
     def test_build_failed_ocr_retry_entries_queues_placeholder_image_without_body_text(self):
         entries, skipped = build_failed_ocr_retry_entries(
             "om_placeholder",

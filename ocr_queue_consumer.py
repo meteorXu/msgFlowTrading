@@ -534,6 +534,22 @@ def _handle_failed_channel_batch(channel_uuid, queue, batch, retry_results, cfg,
 
     no_text_marker = getattr(_ocr_eng, "NO_TEXT", None)
     retry_later_marker = getattr(_ocr_eng, "_OCR_RETRY_LATER", None)
+    rejected_marker = getattr(_ocr_eng, "_OCR_PROVIDER_REJECTED", None)
+
+    # 供应商内容安全拒绝：这一层是 minimax-only，再问一次还是同样的拒绝。
+    # 当成终态（不再回队列），并记下为什么。
+    if rejected_marker:
+        for entry in batch:
+            key = entry.get("imageKey")
+            if not key or retry_results.get(key) != rejected_marker:
+                continue
+            _ocr_log(
+                f"[msg_id={entry.get('feishuMsgId')}] failed_queue provider rejected "
+                f"(provider_rejected_sensitive); 不再重试",
+                "WARN",
+                task_tid,
+            )
+            retry_results[key] = no_text_marker
 
     retry_decision = process_ocr_retry_results(
         batch,

@@ -246,11 +246,16 @@ def build_failed_ocr_retry_entries(
 
     failed_entries = []
     skipped_self_sufficient = 0
+    # 「正文已经带链接了，不用再认图」这个跳过，**只在单图消息上成立**。
+    # 2026-11-30 实测：一条消息带两张图（一张早已被删除的旧图 + 一张内容截图），
+    # 正文里带了链接 → 整条消息的图都被跳过 → 那张内容截图永远没被识别，
+    # 库里一直 pending。多图消息里，正文带链接不代表图里的内容也在正文里。
+    self_sufficient_skip = is_text_self_sufficient(content) and len(image_keys) <= 1
     for image_key in image_keys:
         ocr_text = image_ocr_results.get(image_key)
         if has_ocr_text(ocr_text):
             continue
-        if is_text_self_sufficient(content):
+        if self_sufficient_skip:
             skipped_self_sufficient += 1
             continue
         entry = {
