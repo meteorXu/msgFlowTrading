@@ -227,6 +227,22 @@ excluding `/app/msgflowweb.env`, the server Compose file, runtime state, and oth
 server-owned data. Verify the target route tree and run `npm run build` before
 changing the live container.
 
+### `/app/msgFlowWeb` is not a Git checkout
+
+Do not use `git -C /app/msgFlowWeb rev-parse HEAD` as Web release proof.
+On 2026-12-01 the canonical production directory reported
+`No commits yet on master` and every source file as untracked, while a staged
+Actions deployment had deployed successfully. The Web workflow updates this tree
+from `.deploy-staging/web-<sha>` and records the release in `.deployed_commit`;
+the directory's `.git` metadata is not the source of truth.
+
+For Web, require all of these together:
+
+1. The GitHub Actions run's `head_sha` equals the intended commit and the run succeeded.
+2. `/app/msgFlowWeb/.deployed_commit` equals that same full SHA.
+3. The image/container start time is after the deployment began, and the container is healthy.
+4. `/api/health` reports `status: ok` and `db: up`.
+5. A real page or API response reflects the release-specific behavior.
 ### Release proof
 
 A green image build or Git push is not deployment proof. For Web, record the exact
