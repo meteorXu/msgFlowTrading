@@ -177,6 +177,45 @@ class OcrEngineFallbackTests(unittest.TestCase):
         finally:
             ocr_engine._reset_minimax_breaker()
 
+    def test_minimax_content_rejection_is_permanent_not_retryable(self):
+        """内容安全拒绝（1026/sensitive）是永久性的：换供应商，不要回队列重试。"""
+        response = Mock()
+        response.status_code = 500
+        response.text = (
+            '{"type":"error","error":{"type":"api_error","message":'
+            '"input new_sensitive, messages[0] content[0] image is sensitive, '
+            'please check your input (1026)"}}'
+        )
+
+        with (
+            patch("ocr_engine.requests.post", return_value=response),
+            patch("ocr_engine._get_minimax_api_token", return_value="token"),
+            patch("ocr_engine._load_runtime_tunables"),
+            patch("ocr_engine._ocr_event"),
+            patch("ocr_engine._ocr_log") as log,
+        ):
+            result = ocr_engine._call_minimax_ocr(
+                b"\xff\xd8\xff", "msg-1", None, lambda **fields: fields, "test"
+            )
+
+        self.assertEqual(result, ocr_engine._OCR_PROVIDER_REJECTED)
+        self.assertNotEqual(result, ocr_engine._OCR_RETRY_LATER)
+        logged = " ".join(str(call) for call in log.call_args_list)
+        self.assertIn("provider_rejected_sensitive", logged)
+
+    def test_content_rejection_detection_only_matches_safety_errors(self):
+        self.assertTrue(
+            ocr_engine._is_provider_content_rejection(
+                RuntimeError("minimax HTTP 500: image is sensitive (1026)")
+            )
+        )
+        self.assertFalse(
+            ocr_engine._is_provider_content_rejection(RuntimeError("timeout>90s"))
+        )
+        self.assertFalse(
+            ocr_engine._is_provider_content_rejection(RuntimeError("HTTP 429: rate limited"))
+        )
+
     @patch("ocr_engine._ocr_event")
     @patch("ocr_engine._has_minimax_key_source", return_value=False)
     @patch("ocr_engine._has_aistudio_token_source", return_value=False)

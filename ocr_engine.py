@@ -346,6 +346,9 @@ PROMPT_VERSION_SILICONFLOW = "sf-freeocr-v1"
 NO_TEXT = "\x00__OCR_NO_TEXT__\x00"
 _LONG_SPLIT_TRUNCATED = "\x00__OCR_LONG_SPLIT_TRUNCATED__\x00"
 _OCR_RETRY_LATER = "\x00__OCR_RETRY_LATER__\x00"
+# 供应商「永久性拒绝」哨兵（内容安全）：这张图问这个供应商没戏了，
+# 换一家，别再回队列问同一个供应商。
+_OCR_PROVIDER_REJECTED = "\x00__OCR_PROVIDER_REJECTED__\x00"
 # Paddle 返回空时是否直接视为终态无字
 OCR_PRIMARY_EMPTY_FALLBACK = os.environ.get("OCR_PRIMARY_EMPTY_FALLBACK", "1") not in ("0", "false", "False", "")
 
@@ -2588,6 +2591,16 @@ def _call_aistudio_primary(raw_bytes, message_id, task_tid, base_event, reason, 
     return _call_aistudio_ocr(raw_bytes, message_id, task_tid, base_event, reason, reserved_pages=reserved_pages, stage="primary")
 
 
+def _is_provider_content_rejection(exc) -> bool:
+    """供应商的内容安全拒绝（MiniMax: 1026 / sensitive）。
+
+    这类拒绝是**永久性**的：同一张图换时间、换次数再问同一家，结果一样。
+    所以它不能和「超时 / 5xx」一样当瞬时错误重试 —— 必须换供应商。
+    """
+    text = str(exc).lower()
+    return "sensitive" in text or "1026" in text
+
+
 def _call_minimax_ocr(raw_bytes, message_id, task_tid, base_event, reason, stage="fallback"):
     """调用 MiniMax-M3 OCR（OpenAI 兼容 /v1/chat/completions 接口）"""
     _load_runtime_tunables()
@@ -2706,11 +2719,23 @@ def _call_minimax_ocr(raw_bytes, message_id, task_tid, base_event, reason, stage
         return _OCR_RETRY_LATER
     except Exception as exc:
         latency_ms = int((_time.perf_counter() - t0) * 1000)
-        _register_minimax_error(f"{type(exc).__name__}: {exc}")
+        detail = f"{type(exc).__name__}: {exc}"
+        # 内容安全拒绝（MiniMax 1026 / sensitive）是**永久性**的：
+        # 同一张图再问 minimax 只会再被拒一次，白耗配额。
+        # 区别对待 —— 换一家供应商（siliconflow）问，不要回队列反复重试。
+        if _is_provider_content_rejection(exc):
+            _ocr_event(base_event(stage=stage, provider="minimax", model=model,
+                                  latency_ms=latency_ms, status="rejected",
+                                  fallback_reason=f"{reason}|provider_rejected_sensitive",
+                                  error_code=detail[:200]))
+            _ocr_log(f"[msg_id={message_id}] minimax {stage} content-rejected "
+                     f"(provider_rejected_sensitive): {detail[:160]}", "WARN", task_tid)
+            return _OCR_PROVIDER_REJECTED
+        _register_minimax_error(detail)
         _ocr_event(base_event(stage=stage, provider="minimax", model=model,
                               latency_ms=latency_ms, status="error",
-                              fallback_reason=reason, error_code=str(exc)[:200]))
-        _ocr_log(f"[msg_id={message_id}] minimax {stage} failed: {type(exc).__name__}: {exc}",
+                              fallback_reason=reason, error_code=detail[:200]))
+        _ocr_log(f"[msg_id={message_id}] minimax {stage} failed: {detail}",
                  "ERROR", task_tid)
         return _OCR_RETRY_LATER
 
@@ -3288,7 +3313,12 @@ def _ocr_one(args, task_tid=None, ctx=None):
                 _ocr_log(f"{msg_tag} image decode failed: {exc}", "ERROR", task_tid)
         return raw_bytes
 
-    for provider in provider_order:
+    # 供应商顺序会被「供应商拒绝」改写：minimax 判了内容敏感的图，
+    # 后面就优先问 siliconflow —— 同一张图再问 minimax 只会再被拒一次。
+    # （2026-11-30：6 张图在 3 天里被 minimax 拒了 64 次，其中 2 张至今 pending。）
+    pending_providers = list(provider_order)
+    while pending_providers:
+        provider = pending_providers.pop(0)
         preferred_sf_account = _find_siliconflow_account(provider)
         if sf_family_rejected and preferred_sf_account is not None:
             continue
@@ -3324,6 +3354,20 @@ def _ocr_one(args, task_tid=None, ctx=None):
 
         if text == _LONG_SPLIT_TRUNCATED:
             return (message_id, text)
+        if text == _OCR_PROVIDER_REJECTED:
+            # 换供应商：把 siliconflow 槽位提到最前，并记下为什么换。
+            # 不设 saw_retry_later —— 这个供应商已经明确拒绝过它了，
+            # 回到队列只会再问同一家。
+            sf_slots = [p for p in pending_providers if _find_siliconflow_account(p) is not None]
+            if sf_slots:
+                pending_providers = sf_slots + [p for p in pending_providers if p not in sf_slots]
+            _ocr_log(f"{msg_tag} provider switch {provider} -> "
+                     f"{'siliconflow' if sf_slots else 'next available'} "
+                     f"reason=provider_rejected_sensitive", task_tid=task_tid)
+            _ocr_event(base_event(stage="provider_switch", provider=provider,
+                                  status="switched", fallback_reason="provider_rejected_sensitive",
+                                  error_code=f"{provider}->{'siliconflow' if sf_slots else 'next'}"))
+            continue
         if text not in (None, _OCR_RETRY_LATER):
             return (message_id, text)
         if text == _OCR_RETRY_LATER:
