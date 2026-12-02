@@ -1775,6 +1775,23 @@
       "fail_count": 0,
       "ocr_enabled": true,
       "poll_tier": "normal"
+    },
+    {
+      "group_name": "布鲁斯",
+      "channelUuid": "cmx62apmo17x2ddfhz1oxir5m",
+      "init_time": "2026-12-01T00:48",
+      "chat_ids": [
+        {
+          "chat_id": "oc_6f5757e28ade51c3ea5829a8476cb5cc",
+          "chat_group_name": "布鲁斯"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true,
+      "poll_tier": "normal"
     }
   ]
 }
