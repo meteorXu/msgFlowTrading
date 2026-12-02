@@ -6,7 +6,11 @@ import os
 from content_filter import clean_text, contains_any_keyword
 from ingest_contract import build_ingest_message
 from ocr_image_pipeline import has_ocr_text, image_ingest_entry
-from worker_message_pipeline import collect_ingest_links, normalize_image_placeholder_text
+from worker_message_pipeline import (
+    collect_ingest_links,
+    normalize_image_placeholder_text,
+    strip_inline_image_placeholders,
+)
 
 # 单张图片的最大 OCR 尝试次数。超过即判定为"这张图 OCR 不出来",
 # 移出重试循环(交给 exhausted_entries,由 consumer 落终态)。
@@ -70,6 +74,8 @@ def process_ocr_retry_results(batch, retry_results, filters, no_text_marker=None
             continue
         msg_id = entry.get("feishuMsgId")
         normalized_content = normalize_image_placeholder_text(entry.get("content") or "")
+        # 这一条本身就是某张图的记录 → 一定有图 → 行尾的「图片」是占位符，清掉。
+        normalized_content = strip_inline_image_placeholders(normalized_content, True)
         original_links, _ = collect_ingest_links([], normalized_content)
         payload = successful_messages.setdefault(
             msg_id,

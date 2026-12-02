@@ -4,6 +4,7 @@ import unittest
 from worker_message_pipeline import (
     build_baidu_pan_notify_text,
     build_failed_ocr_retry_entries,
+    strip_inline_image_placeholders,
     build_final_message_text,
     build_image_ingest_entries,
     build_message_ingest_payload,
@@ -237,6 +238,23 @@ class WorkerMessagePipelineTests(unittest.TestCase):
 
         self.assertEqual([entry["imageKey"] for entry in entries], ["img-old", "img-shot"])
         self.assertEqual(skipped, 0)
+
+    def test_strip_inline_image_placeholders_removes_trailing_marker_only_with_images(self):
+        """行尾的「图片」是飞书的图片占位符 —— 但只有这条消息确实带图时才删。"""
+        self.assertEqual(
+            strip_inline_image_placeholders("荷兰首相称出口限制图片", True),
+            "荷兰首相称出口限制",
+        )
+        # 不带图 → 正常中文里的「图片」不动
+        self.assertEqual(
+            strip_inline_image_placeholders("他给我发了一张图片", False),
+            "他给我发了一张图片",
+        )
+        # 带图但有量词搭配 → 仍然不动
+        self.assertEqual(
+            strip_inline_image_placeholders("他给我发了一张图片", True),
+            "他给我发了一张图片",
+        )
 
     def test_build_failed_ocr_retry_entries_queues_placeholder_image_without_body_text(self):
         entries, skipped = build_failed_ocr_retry_entries(

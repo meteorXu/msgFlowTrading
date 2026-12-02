@@ -65,6 +65,7 @@ from worker_message_pipeline import (
     message_created_at_iso,
     message_has_time_head,
     normalize_image_placeholder_text,
+    strip_inline_image_placeholders,
     should_discard_empty_clean_message,
     should_skip_empty_raw_message,
     text_self_sufficient,
@@ -836,6 +837,9 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
             raw_text_for_check = "".join(text_parts)
             placeholder_only = is_feishu_placeholder(raw_text_for_check) and bool(image_keys)
             raw_text_for_check = normalize_image_placeholder_text(raw_text_for_check)
+            # 行尾的「图片」（和文字同一行）是飞书给那张图的占位符 —— 入库前清掉。
+            # 只有确实带图时才清，正文里正常的「图片」不动。
+            raw_text_for_check = strip_inline_image_placeholders(raw_text_for_check, bool(image_keys))
             if placeholder_only:
                 print(f"[{tid}] Chat {chat_id} Feishu placeholder detected; deferring ingest until OCR: msg={_log_msg_id(msg_id)}")
                 raw_text_for_check = ""

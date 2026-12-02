@@ -54,6 +54,37 @@ def normalize_image_placeholder_text(text):
     return "\n".join(lines).strip()
 
 
+# 「一张图片」「这幅图片」这种量词搭配 —— 行尾的「图片」是正常中文，不能删。
+IMAGE_PLACEHOLDER_WORD_GUARDS = ("张", "个", "幅", "份", "些", "这", "那", "一", "两", "几")
+
+
+def strip_inline_image_placeholders(text, has_images: bool):
+    """去掉正文里**行尾**的「图片」占位符。
+
+    飞书渲染一张图时，会把占位文字「图片」插在图所在的位置 —— 常常是**追加在
+    一行文字的末尾**（和文字同一行），而不是单独占一行。
+    整行占位符由 normalize_image_placeholder_text 处理，这里管同行那种。
+
+    只有这条消息**确实带图**时才删：否则「他给我发了一张图片」这种正常中文
+    会被误删。量词搭配（「一张图片」）也不删。
+
+    为什么要清：采集端**第一次入库**时正文原样写入，OCR 完成后 Web 只更新
+    图片行、不重写正文 —— 于是这个占位符会一直留在库里并展示出来
+    （2026-12-02 实测近 7 天 3,018 条消息带这个占位符）。
+    """
+    if not text or not has_images:
+        return text
+    out = []
+    for line in str(text).splitlines():
+        stripped = line.rstrip()
+        if stripped.endswith(IMAGE_PLACEHOLDER):
+            head = stripped[: -len(IMAGE_PLACEHOLDER)].rstrip()
+            if not head or head[-1] not in IMAGE_PLACEHOLDER_WORD_GUARDS:
+                stripped = head
+        out.append(stripped)
+    return "\n".join(out).strip()
+
+
 
 
 def text_self_sufficient(content):
