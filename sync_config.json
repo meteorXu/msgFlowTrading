@@ -1792,6 +1792,23 @@
       "fail_count": 0,
       "ocr_enabled": true,
       "poll_tier": "normal"
+    },
+    {
+      "group_name": "奇衡三",
+      "channelUuid": "cmxdgol7z03oxc4xpd0ysv2er",
+      "init_time": "2026-12-08T00:05",
+      "chat_ids": [
+        {
+          "chat_id": "oc_c9b8e0f200c63a6dcd4fa37b9dca17d7",
+          "chat_group_name": "奇衡三"
+        }
+      ],
+      "webhooks": [],
+      "interval_windows": [],
+      "enable": true,
+      "fail_count": 0,
+      "ocr_enabled": true,
+      "poll_tier": "fast"
     }
   ]
 }
