@@ -59,6 +59,7 @@ closed by user scope.
 
 ## Release evidence log
 
+- 2026-12-09: Web `bbe5b2f0d6f81f0a203f1ffec2fb3a6a7c250a1c` production acceptance for unfilled sell intents: `/app/msgFlowWeb/.deployed_commit` matched exactly; `msgflow-web` was `running/healthy`; `/api/health` returned HTTP 200 with `status=ok/db=up/latencyMs=1`; anonymous `/api/paper/channels/b3f740e0-b246-41a3-a158-f97d783e06ce/trades` returned 401 with `Cache-Control: private, no-store`. A signed active-admin session returned HTTP 200 with the same private/no-store header and included `unfilledSellIntents` (4 rows), 12 closed-trade rows, and 12 open positions. Temporary signing material was removed after the read-only check.
 - 2026-11-25: Trading `HEAD` was `100dd4e` and matched `origin/master`; Web `HEAD` was `ff65c4b`, with paper-trading/classification implementation still uncommitted.
 - 2026-11-28: User delegated `/recap` (item 22) and the `/channels` scorecard-spacing/investment-style UI work (items 15-16) to another agent. This workstream retains item 17's backend/data tracing but must not edit the protected `/channels` page. Verified clean release baselines: Trading `HEAD=9644de1`, Web `HEAD=98dba97`, both matching `origin/master`.
 - 2026-11-28: Web `5c4fbd76fcadd6390118b34f54592a996c289404` deployed with the `/recap` off-screen-card boundary fix. Production marker matched the pushed SHA; `msgflow-web` was running; `/api/health` returned `{status:ok,db:up}`; anonymous `/recap` returned the expected 307 guard; the user confirmed the live PC page now renders correctly.
