@@ -139,6 +139,11 @@ def test_clean_text_still_masks_standalone_phone_numbers():
     assert clean_text("\u7535\u8bdd 13800138000") == "\u7535\u8bdd ****_mask****"
 
 
+def test_clean_text_preserves_semantic_blank_line_between_blocks():
+    text = "speaker 12-08 19:10:58\nprose text\n\nnext speaker\nnext prose"
+    assert clean_text(text) == text
+
+
 def test_collect_ingest_links_scans_the_raw_text_too():
     """链接清单不能只看清洗后的正文 —— 清洗动过的链接等于丢了。"""
     from worker_message_pipeline import collect_ingest_links

@@ -75,6 +75,14 @@ class WorkerMessagePipelineTests(unittest.TestCase):
             "正文\nOCR文本",
         )
 
+    def test_build_final_message_text_preserves_block_boundaries(self):
+        raw = "speaker one\nprose one\n\nspeaker two\nprose two"
+        ocr = "ocr header\nocr prose\n\nocr next\nocr next prose"
+        self.assertEqual(
+            build_final_message_text(raw, ["img-1"], {"img-1": ocr}),
+            raw + "\n" + ocr,
+        )
+
     def test_build_final_message_text_ignores_legacy_image_placeholder(self):
         self.assertEqual(
             build_final_message_text("正文", ["img-1"], {"img-1": LEGACY_IMAGE_PLACEHOLDER}),

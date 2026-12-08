@@ -36,6 +36,36 @@ class MessageParserTests(unittest.TestCase):
     def test_cli_plain_text_content_remains_parseable(self):
         self.assertEqual(extract_text_and_images(get_message_body_content({"content": "hello"}))[0], ["hello"])
 
+    def test_rich_text_br_keeps_speaker_header_on_its_own_line(self):
+        content = {
+            "body": {
+                "elements": [
+                    {
+                        "tag": "markdown",
+                        "property": {
+                            "elements": [
+                                {
+                                    "tag": "plain_text",
+                                    "property": {"content": "speaker 12-08 19:10:58"},
+                                },
+                                {"tag": "br"},
+                                {
+                                    "tag": "plain_text",
+                                    "property": {"content": "prose follows"},
+                                },
+                            ]
+                        },
+                    }
+                ]
+            }
+        }
+
+        text_parts, _, _ = extract_text_and_images(content)
+        expected = "speaker 12-08 19:10:58\nprose follows"
+        self.assertEqual("".join(text_parts), expected)
+        self.assertEqual(extract_text(content), expected)
+        self.assertEqual(clean_text(expected), expected)
+
     def test_raw_card_content_extracts_schema_2_text_and_attachment_image_origin(self):
         placeholder = "\u8bf7\u5347\u7ea7\u81f3\u6700\u65b0\u7248\u672c\u5ba2\u6237\u7aef\uff0c\u4ee5\u67e5\u770b\u5185\u5bb9"
         card = {

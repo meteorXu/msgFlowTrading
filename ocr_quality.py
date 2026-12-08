@@ -46,24 +46,30 @@ def _looks_like_prompt_echo(text):
 
 
 def collapse_repeated_lines(text):
-    lines = _non_empty_lines(text or "")
-    if len(lines) <= 1:
-        return (text or "").strip()
-    collapsed = []
-    current_group = []
-    current_key = None
-    for line in lines:
-        key = _normalize_compare_line(line)
-        if current_group and key == current_key and key:
-            current_group.append(line)
+    normalized = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    blocks = []
+    for block in re.split(r"\n[ \t]*\n+", normalized):
+        lines = [line.strip() for line in block.split("\n")]
+        lines = [line for line in lines if line]
+        if not lines:
             continue
+
+        collapsed = []
+        current_group = []
+        current_key = None
+        for line in lines:
+            key = _normalize_compare_line(line)
+            if current_group and key == current_key and key:
+                current_group.append(line)
+                continue
+            if current_group:
+                collapsed.append(max(current_group, key=lambda item: (len(item), item.count(","), item.count("."))))
+            current_group = [line]
+            current_key = key
         if current_group:
             collapsed.append(max(current_group, key=lambda item: (len(item), item.count(","), item.count("."))))
-        current_group = [line]
-        current_key = key
-    if current_group:
-        collapsed.append(max(current_group, key=lambda item: (len(item), item.count(","), item.count("."))))
-    return "\n".join(collapsed).strip()
+        blocks.append("\n".join(collapsed))
+    return "\n\n".join(blocks).strip()
 
 
 def classify_ocr_text(text):

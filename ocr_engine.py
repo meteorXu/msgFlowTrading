@@ -337,9 +337,12 @@ OCR_PADDLE_SKIP_CHANNELS = {
 OCR_SLOW_CHANNEL_MAX_LONG = int(os.environ.get("OCR_SLOW_CHANNEL_MAX_LONG", "900"))
 
 # SiliconFlow(Paddle)主路提示词:专用 OCR 模型对 verbose 中文提示会陷入"指令回声/重复循环",
-# 必须用原生短指令。实测 "Free OCR." 可消除循环并显著提速。
-SILICONFLOW_OCR_PROMPT = os.environ.get("SILICONFLOW_OCR_PROMPT", "Free OCR.")
-PROMPT_VERSION_SILICONFLOW = "sf-freeocr-v1"
+# 因此保持短指令,同时明确要求保留换行和空行。
+SILICONFLOW_OCR_PROMPT = os.environ.get(
+    "SILICONFLOW_OCR_PROMPT",
+    "OCR. Preserve every line break and blank line exactly; output only visible text.",
+)
+PROMPT_VERSION_SILICONFLOW = "sf-layout-v2"
 
 # 终态"无文字"哨兵:区别于 None(瞬时失败需重试)。worker 见到它=该图确实无字,
 # 从队列移除、不再重试、不入正文。
@@ -1640,12 +1643,20 @@ def _clean_ocr_text(text):
         text = text.replace(item, "")
     for pattern in _OCR_META_PREFIX_PATTERNS:
         text = pattern.sub("", text)
-    lines = [line.strip() for line in text.split("\n")]
-    lines = [line for line in lines if line]
-    lines = _normalize_vertical_rank_table(lines)
-    lines = _normalize_vertical_stock_table(lines)
-    lines = _normalize_vertical_compare_table(lines)
-    return _collapse_repeated_lines("\n".join(lines).strip())
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned_blocks = []
+    for block in re.split(r"\n[ \t]*\n+", text):
+        lines = [line.strip() for line in block.split("\n")]
+        lines = [line for line in lines if line]
+        if not lines:
+            continue
+        lines = _normalize_vertical_rank_table(lines)
+        lines = _normalize_vertical_stock_table(lines)
+        lines = _normalize_vertical_compare_table(lines)
+        cleaned = _collapse_repeated_lines("\n".join(lines))
+        if cleaned:
+            cleaned_blocks.append(cleaned)
+    return "\n\n".join(cleaned_blocks).strip()
 
 
 OCR_SILICONFLOW_PAUSE_SEC = int(os.environ.get("OCR_SILICONFLOW_PAUSE_SEC", "120"))
