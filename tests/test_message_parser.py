@@ -95,7 +95,7 @@ class MessageParserTests(unittest.TestCase):
 
         text_parts, image_keys, _ = extract_text_and_images(json.dumps(content, ensure_ascii=False))
 
-        self.assertEqual(text_parts, ["\u5468\u4e8c\u76d8\u524d\u601d\u8def", "\u652f\u6491\u4f4d\u4e0e\u98ce\u9669"])
+        self.assertEqual(text_parts, ["\u5468\u4e8c\u76d8\u524d\u601d\u8def", "\n", "\u652f\u6491\u4f4d\u4e0e\u98ce\u9669"])
         self.assertEqual(image_keys, ["img_v3_actual"])
         self.assertNotIn(placeholder, text_parts)
 
@@ -163,7 +163,7 @@ class MessageParserTests(unittest.TestCase):
 
         self.assertEqual(
             text_parts,
-            ["\u7fa4\u6d88\u606f\u6807\u9898", "\u8fd9\u662f\u6b63\u6587\u5185\u5bb9"],
+            ["\u7fa4\u6d88\u606f\u6807\u9898", "\n", "\u8fd9\u662f\u6b63\u6587\u5185\u5bb9"],
         )
         self.assertEqual(image_keys, ["img_v3_shared"])
 
@@ -239,7 +239,7 @@ class MessageParserTests(unittest.TestCase):
 
         self.assertIsNone(extract_card_message_time(content))
         text_parts, _, _ = extract_text_and_images(content)
-        self.assertEqual(text_parts, ["Not a timestamp", "Body"])
+        self.assertEqual(text_parts, ["Not a timestamp", "\n", "Body"])
 
     def test_content_v2_falls_back_to_legacy_content_when_empty(self):
         content = {
@@ -325,7 +325,7 @@ class MessageParserTests(unittest.TestCase):
             json.dumps(content, ensure_ascii=False)
         )
 
-        self.assertEqual(text_parts, ["正文内容", "面板正文"])
+        self.assertEqual(text_parts, ["正文内容", "\n", "面板正文"])
 
     def test_normalize_extracted_url_strips_attachment_suffix(self):
         raw = "https://pushmedia.oss-cn-beijing.aliyuncs.com/zsxq/20260718/sample.pdf,fileName=sample.pdf"
@@ -365,6 +365,128 @@ class MessageParserTests(unittest.TestCase):
             "https://pushmedia.oss-cn-beijing.aliyuncs.com/zsxq/20260718/sample.pdf",
         )
 
+
+    def _schema2_card(self, inner_elements, attachment=None, sent_time="2026-12-10 21:08:37"):
+        card = {
+            "schema": "2.0",
+            "body": {
+                "property": {
+                    "elements": [
+                        {
+                            "tag": "markdown",
+                            "property": {
+                                "elements": [
+                                    {"tag": "plain_text", "property": {"content": sent_time}}
+                                ]
+                            },
+                        },
+                        {
+                            "tag": "collapsible_panel",
+                            "property": {
+                                "header": {"title": {"tag": "plain_text", "property": {"content": "1一手订阅"}}},
+                                "elements": [
+                                    {"tag": "markdown", "property": {"elements": inner_elements}}
+                                ],
+                            },
+                        },
+                    ]
+                },
+                "tag": "body",
+            },
+        }
+        obj = {"json_card": json.dumps(card, ensure_ascii=False), "card_schema": 2}
+        if attachment is not None:
+            obj["json_attachment"] = attachment
+        return json.dumps(obj, ensure_ascii=False)
+
+    def test_inline_link_node_mid_line_is_kept_and_ingested(self):
+        # Mirrors the 2026-12-10 21:08 咕咕侠 card: "...板-周五：" + link + "策略已更"
+        url = "https://share.note.youdao.com/s/XW6HBpLU"
+        content = self._schema2_card([
+            {"tag": "plain_text", "property": {"content": "咕咕侠  12-10 21:08:36"}},
+            {"tag": "br"},
+            {"tag": "plain_text", "property": {"content": "板-周五："}},
+            {"tag": "link", "property": {"content": url, "url": {"url": url}}},
+            {"tag": "plain_text", "property": {"content": "   策略已更"}},
+        ])
+        text_parts, _, links = extract_text_and_images(content)
+        self.assertEqual(
+            "".join(text_parts),
+            "咕咕侠  12-10 21:08:36\n板-周五：" + url + "   策略已更",
+        )
+        self.assertEqual([entry["url"] for entry in links], [url])
+
+    def test_speaker_heading_runs_join_but_plain_text_blocks_break_lines(self):
+        # Mirrors the 2026-12-10 19:41 嘴哥 card: inline heading runs glued, then
+        # separate plain_text speakers each on their own line.
+        content = self._schema2_card([
+            {
+                "tag": "heading",
+                "property": {
+                    "elements": [
+                        {"tag": "plain_text", "property": {"content": "嘴哥3906  12-10 18"}},
+                        {"tag": "plain_text", "property": {"content": ":54"}},
+                        {"tag": "plain_text", "property": {"content": ":53"}},
+                        {"tag": "plain_text", "property": {"content": "刚进群几天，还得找找节奏"}},
+                    ]
+                },
+            },
+            {"tag": "plain_text", "property": {"content": "凤雏  12-10 19:41:09"}},
+            {"tag": "br"},
+            {"tag": "plain_text", "property": {"content": "节奏挺好的"}},
+        ])
+        text_parts, _, _ = extract_text_and_images(content)
+        self.assertEqual(
+            "".join(text_parts),
+            "嘴哥3906  12-10 18:54:53刚进群几天，还得找找节奏\n"
+            "凤雏  12-10 19:41:09\n"
+            "节奏挺好的",
+        )
+
+    def test_file_link_node_renders_label_and_url_and_is_ingested(self):
+        # Mirrors the 2026-12-10 21:10 复盘哥 card: a PDF attachment link after two <br>.
+        url = "https://pushmedia.oss-cn-beijing.aliyuncs.com/chat/2026/12/819a86e72e0549a1ad6960fc97383fcc.pdf"
+        content = self._schema2_card([
+            {"tag": "plain_text", "property": {"content": "复盘哥交易决策室 2026-12-10 21:10:42"}},
+            {"tag": "br"},
+            {"tag": "br"},
+            {
+                "tag": "link",
+                "property": {"content": "2026.12.10深度复盘.pdf,fileSize=7845023", "url": {"url": url}},
+            },
+        ])
+        text_parts, _, links = extract_text_and_images(content)
+        self.assertEqual(
+            "".join(text_parts),
+            "复盘哥交易决策室 2026-12-10 21:10:42\n\n2026.12.10深度复盘.pdf " + url,
+        )
+        self.assertEqual([entry["url"] for entry in links], [url])
+
+    def test_link_url_under_property_is_extracted_even_without_top_level_url(self):
+        card = {
+            "body": {
+                "elements": [
+                    {
+                        "tag": "markdown",
+                        "property": {
+                            "elements": [
+                                {"tag": "plain_text", "property": {"content": "参见"}},
+                                {
+                                    "tag": "link",
+                                    "property": {
+                                        "content": "研报",
+                                        "url": {"url": "https://example.com/report.pdf"},
+                                    },
+                                },
+                            ]
+                        },
+                    }
+                ]
+            }
+        }
+        text_parts, _, links = extract_text_and_images(card)
+        self.assertEqual("".join(text_parts), "参见研报 https://example.com/report.pdf")
+        self.assertEqual([entry["url"] for entry in links], ["https://example.com/report.pdf"])
 
 if __name__ == "__main__":
     unittest.main()

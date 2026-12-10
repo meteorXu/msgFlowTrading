@@ -140,17 +140,6 @@ def _append_image_key(node, image_keys, seen_image_keys, image_aliases=None):
         image_keys.append(image_key)
 
 
-def _append_card_text(value, text_parts):
-    if isinstance(value, str) and value:
-        text_parts.append(value)
-    elif isinstance(value, dict):
-        for key in ("text", "content", "plain_text", "value"):
-            nested = value.get(key)
-            if isinstance(nested, str) and nested:
-                text_parts.append(nested)
-                return
-
-
 def _card_body_elements(card):
     if not isinstance(card, dict):
         return []
@@ -213,69 +202,163 @@ def extract_card_message_time(body_content):
     value, _ = _card_time_element(card)
     return value
 
+RICH_CONTAINER_TAGS = ("markdown", "heading", "text", "plain_text")
+STRUCTURAL_TAGS = (
+    "body", "property", "collapsible_panel", "blockquote", "column",
+    "column_set", "table", "row", "cell", "div",
+)
 
-def _extract_rich_parts(
-    node,
-    text_parts,
-    image_keys,
-    seen_image_keys,
-    link_entries=None,
-    seen_link_urls=None,
-    image_aliases=None,
-    skip_node=None,
-):
-    if isinstance(node, list):
-        for item in node:
-            _extract_rich_parts(
-                item, text_parts, image_keys, seen_image_keys, link_entries, seen_link_urls,
-                image_aliases, skip_node
-            )
-        return
 
+def _card_node_children(node):
+    """Return a card element's child element list, if it has one."""
     if not isinstance(node, dict):
-        return
-    if node is skip_node:
-        return
+        return None
+    prop = node.get("property") if isinstance(node.get("property"), dict) else {}
+    for holder in (prop, node):
+        elements = holder.get("elements")
+        if isinstance(elements, list):
+            return elements
+    return None
 
-    # Header titles are card metadata, regardless of their nesting depth.
-    if node.get("tag") == "header":
-        return
 
-    tag = node.get("tag")
-    if tag == "br":
-        text_parts.append("\n")
-        return
-    if tag in ("text", "markdown", "plain_text"):
-        card_property = node.get("property") if isinstance(node.get("property"), dict) else {}
-        _append_card_text(
-            node.get("text")
-            or node.get("content")
-            or node.get("plain_text")
-            or card_property.get("content"),
-            text_parts,
-        )
-    elif tag == "img":
-        _append_image_key(node, image_keys, seen_image_keys, image_aliases)
-    elif tag == "a":
-        attrs = node.get("attrs") if isinstance(node.get("attrs"), dict) else {}
-        href = attrs.get("href") or attrs.get("url") or node.get("href") or node.get("url") or ""
-        label = node.get("text", "")
-        if link_entries is not None and seen_link_urls is not None:
-            append_link(href, link_entries, seen_link_urls, source="rich_a")
-        text_parts.append(f"{label} {href}".strip() if href else label)
-    elif tag == "hr":
-        text_parts.append("-----")
-    elif node.get("image_key") or node.get("img_key") or node.get("origin_key"):
-        _append_image_key(node, image_keys, seen_image_keys, image_aliases)
+def _card_node_text(node):
+    if not isinstance(node, dict):
+        return ""
+    prop = node.get("property") if isinstance(node.get("property"), dict) else {}
+    value = (
+        node.get("text")
+        or node.get("content")
+        or node.get("plain_text")
+        or prop.get("content")
+        or prop.get("text")
+    )
+    return value if isinstance(value, str) else ""
 
-    for key, value in node.items():
-        if key == "header":
+
+def _card_link_href(node):
+    prop = node.get("property") if isinstance(node.get("property"), dict) else {}
+    raw = (
+        node.get("href")
+        or node.get("url")
+        or node.get("link")
+        or prop.get("href")
+        or prop.get("url")
+        or prop.get("link")
+    )
+    if isinstance(raw, dict):
+        raw = raw.get("url") or raw.get("href")
+    if isinstance(raw, str):
+        return raw.strip()
+    return ""
+
+
+def _link_display(node, href):
+    """Render a link node as readable text: a URL once, or 'label url' for files."""
+    label = _card_node_text(node)
+    label = re.sub(r",fileSize=\d+", "", label).strip()
+    if not href:
+        return label
+    if not label or label == href or label.startswith(("http://", "https://")):
+        return href
+    return f"{label} {href}"
+
+
+def _render_children(children, mode, ctx):
+    """Render sibling card elements into a list of text lines.
+
+    mode == "inline": children are runs of one rich-text line; only ``br`` and
+    block-level elements (e.g. a ``heading``) start a new line, plain text and
+    link runs are glued. mode == "block": each child element is its own block.
+    """
+    lines = []
+    buffer = []
+
+    def flush(blank=False):
+        if buffer:
+            lines.append("".join(buffer))
+            buffer.clear()
+        elif blank:
+            lines.append("")
+
+    for child in children:
+        if isinstance(child, list):
+            flush()
+            lines.extend(_render_children(child, mode, ctx))
             continue
-        if isinstance(value, (dict, list)):
-            _extract_rich_parts(
-                value, text_parts, image_keys, seen_image_keys, link_entries, seen_link_urls,
-                image_aliases, skip_node
-            )
+        if not isinstance(child, dict):
+            continue
+        if child is ctx["skip_node"]:
+            continue
+        tag = child.get("tag")
+        if tag == "header":
+            continue
+        if tag == "br":
+            flush(blank=True)
+            continue
+        if tag == "img" or child.get("image_key") or child.get("img_key") or child.get("origin_key"):
+            flush()
+            _append_image_key(child, ctx["image_keys"], ctx["seen_image_keys"], ctx["image_aliases"])
+            continue
+        if tag in ("a", "link"):
+            href = _card_link_href(child)
+            if href and ctx["link_entries"] is not None:
+                append_link(href, ctx["link_entries"], ctx["seen_link_urls"], source=f"rich_{tag}")
+            buffer.append(_link_display(child, href))
+            continue
+        if tag == "hr":
+            flush()
+            lines.append("-----")
+            continue
+
+        kids = _card_node_children(child)
+        if kids is not None:
+            # A container element.
+            if tag in RICH_CONTAINER_TAGS:
+                if tag == "heading":
+                    # A heading always occupies its own block; its children are
+                    # inline runs of that single line.
+                    flush()
+                    lines.extend(_render_children(kids, "inline", ctx))
+                elif mode == "inline":
+                    # Nested rich container within an inline run: merge inline.
+                    buffer.extend(_render_children(kids, "inline", ctx))
+                else:
+                    flush()
+                    lines.extend(_render_children(kids, "inline", ctx))
+            else:
+                # Structural wrapper (body / property / collapsible_panel / ...).
+                flush()
+                lines.extend(_render_children(kids, "block", ctx))
+            continue
+
+        text = _card_node_text(child)
+        if text:
+            if mode == "inline":
+                buffer.append(text)
+            else:
+                flush()
+                lines.append(text)
+    flush()
+    return lines
+
+
+def _trim_blank_lines(lines):
+    start = 0
+    end = len(lines)
+    while start < end and lines[start].strip() == "":
+        start += 1
+    while end > start and lines[end - 1].strip() == "":
+        end -= 1
+    return lines[start:end]
+
+
+def _lines_to_parts(lines):
+    parts = []
+    for index, line in enumerate(lines):
+        if index:
+            parts.append("\n")
+        parts.append(line)
+    return parts
 
 
 def extract_text_and_images(body_content):
@@ -313,27 +396,26 @@ def extract_text_and_images(body_content):
         candidates.append((obj, False))
 
     for root, has_card_attachments in candidates:
-        text_parts = []
         image_keys = []
-        links = []
         seen_image_keys = set()
+        links = []
         seen_link_urls = set()
         _, skip_node = _card_time_element(root)
-        _extract_rich_parts(
-            root,
-            text_parts,
-            image_keys,
-            seen_image_keys,
-            links,
-            seen_link_urls,
-            image_aliases,
-            skip_node,
-        )
+        ctx = {
+            "image_keys": image_keys,
+            "seen_image_keys": seen_image_keys,
+            "link_entries": links,
+            "seen_link_urls": seen_link_urls,
+            "image_aliases": image_aliases,
+            "skip_node": skip_node,
+        }
+        lines = _trim_blank_lines(_render_lines(root, ctx))
         if has_card_attachments:
             for image_key in attachment_image_keys:
                 if image_key not in seen_image_keys:
                     seen_image_keys.add(image_key)
                     image_keys.append(image_key)
+        text_parts = _lines_to_parts(lines)
         for part in text_parts:
             for url in extract_urls(part):
                 append_link(url, links, seen_link_urls, source="raw_text")
@@ -349,14 +431,30 @@ def extract_text_and_images(body_content):
     return [], [], []
 
 
+def _render_lines(root, ctx):
+    if isinstance(root, list):
+        return _render_children(root, "block", ctx)
+    if not isinstance(root, dict):
+        return []
+    kids = _card_node_children(root)
+    if kids is not None:
+        mode = "inline" if root.get("tag") in RICH_CONTAINER_TAGS else "block"
+        return _render_children(kids, mode, ctx)
+    for key in ("body", "content", "content_v2", "property"):
+        value = root.get(key)
+        if isinstance(value, (dict, list)):
+            sub = _render_lines(value, ctx)
+            if sub:
+                return sub
+    for value in root.values():
+        if isinstance(value, (dict, list)):
+            sub = _render_lines(value, ctx)
+            if sub:
+                return sub
+    text = _card_node_text(root)
+    return [text] if text else []
+
+
 def extract_text(body_content):
     parts, _, _ = extract_text_and_images(body_content)
-    output = []
-    for part in parts:
-        if part == "\n":
-            output.append(part)
-        else:
-            if output and output[-1] != "\n":
-                output.append("\n")
-            output.append(part)
-    return "".join(output)
+    return "".join(parts)
