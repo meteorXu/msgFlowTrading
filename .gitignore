@@ -26,3 +26,12 @@ models/*.pt
 
 # 服务器凭据：不进版本库（2026-11-09 轮换密码后停止跟踪）
 SERVER_CONFIG.md
+
+# Local scratch probes/patches and shell-expansion junk (never commit)
+.tmp_*
+tmp[0-9a-zA-Z_]*/
+*.patch
+*.patch_*
+*.diff
+$null
+paper_*.sql
