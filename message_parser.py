@@ -10,6 +10,11 @@ _ATTACHMENT_META_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _CARD_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
+_CARD_SPEAKER_TIME_RE = re.compile(
+    r"^\s*(?P<speaker>\S.*?)\s+"
+    r"(?P<stamp>(?:\d{4}-)?\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}:\d{2})"
+    r"(?P<tail>\s*\S.*)$"
+)
 
 
 def extract_urls(text):
@@ -316,9 +321,12 @@ def _render_children(children, mode, ctx):
             if tag in RICH_CONTAINER_TAGS:
                 if tag == "heading":
                     # A heading always occupies its own block; its children are
-                    # inline runs of that single line.
+                    # inline runs of that single line. Some Feishu cards glue a
+                    # speaker timestamp to the speaker's first sentence inside
+                    # that heading, so restore the semantic block boundary.
                     flush()
-                    lines.extend(_render_children(kids, "inline", ctx))
+                    heading_lines = _render_children(kids, "inline", ctx)
+                    lines.extend(_split_card_speaker_lines(heading_lines))
                 elif mode == "inline":
                     # Nested rich container within an inline run: merge inline.
                     buffer.extend(_render_children(kids, "inline", ctx))
@@ -350,6 +358,20 @@ def _trim_blank_lines(lines):
     while end > start and lines[end - 1].strip() == "":
         end -= 1
     return lines[start:end]
+
+
+def _split_card_speaker_lines(lines):
+    """Keep a card speaker's identity/timestamp separate from the message body."""
+    split_lines = []
+    for line in lines:
+        match = _CARD_SPEAKER_TIME_RE.fullmatch(line)
+        header = line[: match.end("stamp")].rstrip() if match else ""
+        body = line[match.start("tail"):].lstrip() if match else ""
+        if match and body:
+            split_lines.extend([header, body])
+        else:
+            split_lines.append(line)
+    return split_lines
 
 
 def _lines_to_parts(lines):

@@ -417,30 +417,55 @@ class MessageParserTests(unittest.TestCase):
         self.assertEqual([entry["url"] for entry in links], [url])
 
     def test_speaker_heading_runs_join_but_plain_text_blocks_break_lines(self):
-        # Mirrors the 2026-12-10 19:41 嘴哥 card: inline heading runs glued, then
-        # separate plain_text speakers each on their own line.
+        # Mirrors the 2026-12-10 19:41 and 19:44 cards: inline heading runs
+        # glued the speaker timestamp to the body before the next speaker.
+        cases = [
+            (
+                ["嘴哥3906  12-10 18", ":54", ":53", "刚进群几天，还得找找节奏"],
+                "凤雏  12-10 19:41:09",
+                "节奏挺好的",
+            ),
+            (
+                ["嫑孬  12-10 19:42", ":29", "扯，我是个菜鸡"],
+                "凤雏  12-10 19:44:18",
+                "自信一点",
+            ),
+        ]
+        for heading_runs, next_speaker, next_body in cases:
+            with self.subTest(next_speaker=next_speaker):
+                content = self._schema2_card([
+                    {
+                        "tag": "heading",
+                        "property": {
+                            "elements": [
+                                {"tag": "plain_text", "property": {"content": value}}
+                                for value in heading_runs
+                            ]
+                        },
+                    },
+                    {"tag": "plain_text", "property": {"content": next_speaker}},
+                    {"tag": "br"},
+                    {"tag": "plain_text", "property": {"content": next_body}},
+                ])
+                text_parts, _, _ = extract_text_and_images(content)
+                self.assertEqual(
+                    "".join(text_parts),
+                    f"{''.join(heading_runs[:-1])}\n"
+                    f"{heading_runs[-1]}\n"
+                    f"{next_speaker}\n"
+                    f"{next_body}",
+                )
+
+    def test_timestamp_inside_plain_text_body_is_not_split(self):
         content = self._schema2_card([
-            {
-                "tag": "heading",
-                "property": {
-                    "elements": [
-                        {"tag": "plain_text", "property": {"content": "嘴哥3906  12-10 18"}},
-                        {"tag": "plain_text", "property": {"content": ":54"}},
-                        {"tag": "plain_text", "property": {"content": ":53"}},
-                        {"tag": "plain_text", "property": {"content": "刚进群几天，还得找找节奏"}},
-                    ]
-                },
-            },
-            {"tag": "plain_text", "property": {"content": "凤雏  12-10 19:41:09"}},
+            {"tag": "plain_text", "property": {"content": "盘后记录"}},
             {"tag": "br"},
-            {"tag": "plain_text", "property": {"content": "节奏挺好的"}},
+            {"tag": "plain_text", "property": {"content": "会议 2026-12-10 19:41:09 继续讨论"}},
         ])
         text_parts, _, _ = extract_text_and_images(content)
         self.assertEqual(
             "".join(text_parts),
-            "嘴哥3906  12-10 18:54:53刚进群几天，还得找找节奏\n"
-            "凤雏  12-10 19:41:09\n"
-            "节奏挺好的",
+            "盘后记录\n会议 2026-12-10 19:41:09 继续讨论",
         )
 
     def test_file_link_node_renders_label_and_url_and_is_ingested(self):
