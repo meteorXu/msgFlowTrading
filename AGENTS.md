@@ -25,7 +25,7 @@ Do not assume a successful Git push means the server updated. Verify the same pa
 
 ## Shell and patch rules
 
-Use the shell syntax that matches the command. Bash heredocs and `<` redirection are not PowerShell syntax. On Windows, pass UTF-8 patches to the repository patch tool without relying on the PowerShell pipeline's default encoding. After any command failure, inspect state and the exact error before retrying.
+Use the shell syntax that matches the command. Bash heredocs and `<` redirection are not PowerShell syntax. On Windows, pass UTF-8 patches to the repository patch tool without relying on the PowerShell pipeline's default encoding. After any command failure, inspect state and the exact error before retrying. Before using `apply_patch`, read `DEVELOPMENT_LESSONS_WINDOWS_AGENT_EDITING.md`; the local wrapper is known to be broken, so use the documented UTF-8 edit flow instead.
 
 ## Data repair rules
 
