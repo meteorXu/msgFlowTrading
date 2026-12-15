@@ -51,11 +51,13 @@ baseline and contains only work that still requires action or verification.
 
 9. `DONE` Make the TODO intake contract enforceable across the workspace: add the missing root `AGENTS.md`, update both repository entry files, require one clarifying question only when needed before execution, and gate commits/releases with a runnable validator. Evidence: root, Trading, and Web `AGENTS.md` rules added; `scripts/verify_project_todo.py` plus 7 passing unit tests; both repositories use `.githooks` and passed `pre-commit`; Trading CI, Web gate/deploy, and Web `verify-release.sh` run the ledger gate; Web CI removes the temporary ledger checkout and `.dockerignore`/rsync exclude `workspace` to prevent deployment contamination; 2026-12-15 validation reports `9 items, 9 active`. Next: retain this gate and update the ledger before every future request.
 
+10. `BLOCKED` Rebuild the 2026-12-14 intraday session archive, which is still a 188-byte empty shell (`channels:[]`, `totalSignals:0`, `digest:null`) while the v15 ledger holds 101 buy / 58 sell rows for that window. Evidence: production readback 2026-12-15 of `ChannelSessionArchive` MD5 `032ebee0316b0765b6327254575b1c61`; verified targeted backup `/app/backups/intraday-archive-rebuild-20261215/pre_rebuild.dump` sha-256 `c4f2cd81e99e2d36514f73853015437293975c2bffb4d8d976f1c71d98e9a127` with `pg_restore --list` showing both tables; `SIGNAL_RULE_VERSION=2026-12-09.v15` is ready (96/96 channels) and `lastClosedSessionUtc` resolves to 2026-12-14, so the no-code call `/api/cron/channel-archive?kind=intraday` is the correct path. Blocked by: item 1 — 8 retries all returned HTTP 500 `Unable to start a transaction in the given time`, and `/api/health` now times out at 20s. Next: rerun the same call once item 1 clears, then verify a non-empty payload and an unchanged plan MD5 `7f39747bb2792e60193b2940ffdfbe17`.
+
 ## Status summary
 
 - `OPEN`: 1, 2, 3, 5, 6, 7, 8.
 - `VERIFY`: 4.
 - `IN_PROGRESS`: none.
 - `DONE`: 9.
-- `BLOCKED`: none.
+- `BLOCKED`: 10.
 - Historical items retained: 0.
