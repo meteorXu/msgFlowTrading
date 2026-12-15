@@ -33,7 +33,7 @@ baseline and contains only work that still requires action or verification.
 
 ## Current queue
 
-1. `IN_PROGRESS` P0 production incident: the Web container's Prisma connection pool is saturated by concurrent `MessageImage` queries inside ingest transactions; `/api/health` intermittently times out and Actions verification can fail. Evidence: production logs show `Timed out fetching a new connection from the connection pool`, `Transaction already closed`, 6 long-running `MessageImage` active queries, long `idle in transaction` `BEGIN` sessions, and host load/short available memory. Next: reduce ingest transaction work (`upsertImageRows` / OCR propagation in `src/lib/ingest-service.ts`), verify pool wait and health recovery under real ingest.
+1. `VERIFY` P0 production incident: the Web container's Prisma connection pool is saturated by concurrent `MessageImage` queries inside ingest transactions; `/api/health` intermittently times out and Actions verification can fail. Evidence: commit `89c3604` (`fix(ingest): bound database work outside long transaction`, 623 insertions / 261 deletions in `src/lib/ingest-service.ts`) replaces the single ingest-wide interactive transaction with bounded short transactions: message upsert 500 rows per transaction, content updates as one `UPDATE ... FROM (VALUES ...)` statement per 500 rows, image upsert 100 rows per transaction, sibling image propagation 50 image keys x 500 rows per transaction with paged termination, links 100 rows per transaction, and `INGEST_TRANSACTION_MAX_WAIT_MS` / `INGEST_TRANSACTION_TIMEOUT_MS` (default 15s) bounding every transaction. Classification enqueue now runs inside the same short transaction as the write it describes (transactional outbox) plus a `findUnclassifiedMessageIds` backfill, so splitting the transaction cannot lose classification work. Verification on 2026-12-15: `tsc --noEmit` clean, `eslint src/lib/ingest-service.ts` clean, `node --test tests/business/ingest-service.test.ts tests/business/ocr-ledger-propagation.test.ts` 29/29 pass, `git diff --check` clean. Next: deploy `89c3604` and read back production `/api/health`, Prisma pool wait time, and `MessageImage` query duration under real ingest to confirm the pool no longer saturates.
 
 2. `OPEN` P0 production incident: release marker and verification are not closed for Web `21a751b`; the running image contains the code but `/app/msgFlowWeb/.deployed_commit` still reads `14bff2715fd036362ee48872b14ccf3f0f9452b5` and the CI Verify stage is blocked by health timeouts. Evidence: production marker mismatch plus failed deployment verification. Next: fix the health/pool cause, complete the normal deployment marker update, and record the Actions run plus `/api/health` readback.
 
@@ -58,8 +58,7 @@ baseline and contains only work that still requires action or verification.
 ## Status summary
 
 - `OPEN`: 2, 3, 5, 6, 7, 8.
-- `VERIFY`: 4, 11.
-- `IN_PROGRESS`: 1.
+- `VERIFY`: 1, 4, 11.
 - `DONE`: 9.
 - `BLOCKED`: 10.
 - Historical items retained: 0.
