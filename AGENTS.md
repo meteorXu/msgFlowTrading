@@ -1,5 +1,22 @@
 # Repository Operating Rules
 
+## Mandatory TODO intake
+
+The single work ledger is `E:\msgflow\msgflowtrading\PROJECT_TODO.md`.
+Before investigation, code changes, tests, deployment, or cleanup, read it and
+register or update a numbered item with objective, status, evidence, and
+`Next:` or `Blocked by:`. Set the item to `IN_PROGRESS` before acting. Before
+finishing, run `python scripts/verify_project_todo.py PROJECT_TODO.md --max-age-days 7`.
+Never report `DONE` without reproducible evidence.
+
+Every progress or final reply must report the current item, completed items,
+all remaining non-DONE items, and the next action from the ledger.
+
+If the request is ambiguous, ask at most one concise question about the single
+fact that materially changes the implementation. If the code, data, and context
+are sufficient, record the reasonable interpretation and proceed without
+waiting for repeated confirmation.
+
 ## Deployment memory
 
 Before changing deployment or server runtime behavior, read `DEPLOYMENT_TROUBLESHOOTING.md`. The production runtime is under `/app`; the active Trading tree is `/app/msgflowtrading` and the active Web tree is `/app/msgFlowWeb`.

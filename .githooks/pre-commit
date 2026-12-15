@@ -1,0 +1,7 @@
+#!/usr/bin/env sh
+set -eu
+
+repo_root=$(git rev-parse --show-toplevel)
+cd $repo_root
+
+python scripts/verify_project_todo.py PROJECT_TODO.md --max-age-days 7
