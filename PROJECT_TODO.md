@@ -33,7 +33,7 @@ baseline and contains only work that still requires action or verification.
 
 ## Current queue
 
-1. `OPEN` P0 production incident: the Web container's Prisma connection pool is saturated by concurrent `MessageImage` queries inside ingest transactions; `/api/health` intermittently times out and Actions verification can fail. Evidence: production logs show `Timed out fetching a new connection from the connection pool`, `Transaction already closed`, 6 long-running `MessageImage` active queries, long `idle in transaction` `BEGIN` sessions, and host load/short available memory. Next: reduce ingest transaction work (`upsertImageRows` / OCR propagation in `src/lib/ingest-service.ts`), verify pool wait and health recovery under real ingest.
+1. `IN_PROGRESS` P0 production incident: the Web container's Prisma connection pool is saturated by concurrent `MessageImage` queries inside ingest transactions; `/api/health` intermittently times out and Actions verification can fail. Evidence: production logs show `Timed out fetching a new connection from the connection pool`, `Transaction already closed`, 6 long-running `MessageImage` active queries, long `idle in transaction` `BEGIN` sessions, and host load/short available memory. Next: reduce ingest transaction work (`upsertImageRows` / OCR propagation in `src/lib/ingest-service.ts`), verify pool wait and health recovery under real ingest.
 
 2. `OPEN` P0 production incident: release marker and verification are not closed for Web `21a751b`; the running image contains the code but `/app/msgFlowWeb/.deployed_commit` still reads `14bff2715fd036362ee48872b14ccf3f0f9452b5` and the CI Verify stage is blocked by health timeouts. Evidence: production marker mismatch plus failed deployment verification. Next: fix the health/pool cause, complete the normal deployment marker update, and record the Actions run plus `/api/health` readback.
 
@@ -55,9 +55,9 @@ baseline and contains only work that still requires action or verification.
 
 ## Status summary
 
-- `OPEN`: 1, 2, 3, 5, 6, 7, 8.
+- `OPEN`: 2, 3, 5, 6, 7, 8.
 - `VERIFY`: 4.
-- `IN_PROGRESS`: none.
+- `IN_PROGRESS`: 1.
 - `DONE`: 9.
 - `BLOCKED`: 10.
 - Historical items retained: 0.
