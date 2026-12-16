@@ -2,6 +2,7 @@ import unittest
 
 from worker_ocr_outbox import (
     enqueue_ocr_retry_entries,
+    filter_terminal_ocr_entries,
     merge_ocr_retry_entries,
     ocr_retry_entry_key,
     save_ocr_retry_outbox_preserving_new,
@@ -99,3 +100,81 @@ class WorkerOcrOutboxTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TerminalOcrEntryTests(unittest.TestCase):
+    """The images that are gone at the source must not be queued again."""
+
+    def setUp(self):
+        import worker_ocr_outbox
+
+        worker_ocr_outbox._TERMINAL_IMAGE_KEYS.clear()
+        self.module = worker_ocr_outbox
+
+    def test_entries_of_a_deleted_image_are_dropped(self):
+        calls = []
+
+        class Response:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"terminalImageKeys": ["img-gone"]}
+
+        class Session:
+            @staticmethod
+            def post(url, headers=None, json=None, timeout=None):
+                calls.append((url, json))
+                return Response()
+
+        entries = [
+            {"imageKey": "img-gone", "attempts": 0},
+            {"imageKey": "img-alive", "attempts": 0},
+        ]
+        kept = filter_terminal_ocr_entries(
+            entries, "https://example.test", "token", session=Session()
+        )
+
+        self.assertEqual([entry["imageKey"] for entry in kept], ["img-alive"])
+        self.assertEqual(calls[0][0], "https://example.test/api/internal/ocr-terminal-keys")
+        self.assertEqual(sorted(calls[0][1]["imageKeys"]), ["img-alive", "img-gone"])
+
+    def test_the_answer_is_remembered(self):
+        calls = []
+
+        class Response:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"terminalImageKeys": ["img-gone"]}
+
+        class Session:
+            @staticmethod
+            def post(url, headers=None, json=None, timeout=None):
+                calls.append(json)
+                return Response()
+
+        filter_terminal_ocr_entries(
+            [{"imageKey": "img-gone"}], "https://example.test", "token", session=Session()
+        )
+        kept = filter_terminal_ocr_entries(
+            [{"imageKey": "img-gone"}], "https://example.test", "token", session=Session()
+        )
+
+        self.assertEqual(kept, [])
+        # The second call did not ask again: the picture is still gone.
+        self.assertEqual(len(calls), 1)
+
+    def test_a_failing_lookup_keeps_the_entries(self):
+        class Session:
+            @staticmethod
+            def post(url, headers=None, json=None, timeout=None):
+                raise RuntimeError("network down")
+
+        entries = [{"imageKey": "img-1"}]
+        kept = filter_terminal_ocr_entries(
+            entries, "https://example.test", "token", session=Session()
+        )
+
+        self.assertEqual(kept, entries)

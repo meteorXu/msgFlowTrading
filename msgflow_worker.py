@@ -96,6 +96,7 @@ from worker_ocr_outbox import (
     enqueue_ocr_retry_entries,
     merge_ocr_retry_entries,
     ocr_retry_entry_key,
+    filter_terminal_ocr_entries,
     save_ocr_retry_outbox_preserving_new,
 )
 
@@ -111,6 +112,18 @@ STATE_DIR.mkdir(exist_ok=True)
 INLINE_OCR_RETRY_ENABLED = os.environ.get("MSGFLOW_INLINE_OCR_RETRY_ENABLED", "0") == "1"
 
 _HTTP = requests.Session()
+
+# The web app is the only one that knows which images are gone at the source.
+# The base url and the token come from the collector configuration.
+_MSGFLOW_API_BASE = ""
+_MSGFLOW_INGEST_TOKEN = ""
+
+
+def _set_msgflow_api(cfg):
+    global _MSGFLOW_API_BASE, _MSGFLOW_INGEST_TOKEN
+    url = str((cfg or {}).get("msgflowweb_ingest_url") or "")
+    _MSGFLOW_API_BASE = url.split("/api/", 1)[0].rstrip("/")
+    _MSGFLOW_INGEST_TOKEN = str((cfg or {}).get("msgflowweb_ingest_token") or "").strip()
 _HTTP.mount("http://", requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=50))
 _HTTP.mount("https://", requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=50))
 def _chat_file_lock(chat_id):
@@ -971,11 +984,21 @@ def _process_one_chat_locked(tid, task, chat_id, group_name, webhooks, ts, filte
                     ingestQueued=True,
                     **({"ocrStatus": "ocr_pending"} if ocr_retry_enabled else {}),
                 )
-                _enqueue_ocr_retry_entries(channel_uuid, failed_ocr_entries)
+                _enqueue_ocr_retry_entries(
+                    channel_uuid,
+                    filter_terminal_ocr_entries(
+                        failed_ocr_entries, _MSGFLOW_API_BASE, _MSGFLOW_INGEST_TOKEN, session=_HTTP
+                    ),
+                )
                 if ingest_flush is not None:
                     ingest_flush()
             elif channel_uuid and not skip_ingest_only and placeholder_only:
-                _enqueue_ocr_retry_entries(channel_uuid, failed_ocr_entries)
+                _enqueue_ocr_retry_entries(
+                    channel_uuid,
+                    filter_terminal_ocr_entries(
+                        failed_ocr_entries, _MSGFLOW_API_BASE, _MSGFLOW_INGEST_TOKEN, session=_HTTP
+                    ),
+                )
 
             # 拆分段落，逐段发卡
             push_failed = False
@@ -1037,6 +1060,7 @@ def run_task(tid, task, cfg, filters=None, notify_user_id=None):
     进程内调用时，输出由调用方按线程捕获：批处理汇要是解析 worker 的
     输出标记算出来的，多个任务并行时输出会串。
     """
+    _set_msgflow_api(cfg)
     flt = filters if filters is not None else cfg.get("global_filters", {})
     notify_ids = notify_user_id
     if notify_ids is None:
