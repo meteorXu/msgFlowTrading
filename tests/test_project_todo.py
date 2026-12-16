@@ -1,4 +1,5 @@
 import importlib.util
+import sys
 import tempfile
 import unittest
 from datetime import date
@@ -10,6 +11,13 @@ MODULE_PATH = ROOT / "scripts" / "verify_project_todo.py"
 SPEC = importlib.util.spec_from_file_location("verify_project_todo", MODULE_PATH)
 assert SPEC and SPEC.loader
 MODULE = importlib.util.module_from_spec(SPEC)
+# The module has to be in sys.modules before it is executed: the dataclass
+# decorator looks the module up by name, and on Python 3.11 a module that is
+# not registered yet makes it fail with
+# "AttributeError: 'NoneType' object has no attribute '__dict__'".
+# That is why the trading pipeline has been red since 2026-12-15 and the
+# collector was never deployed.
+sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
 
 
