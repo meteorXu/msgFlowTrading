@@ -121,11 +121,13 @@ baseline and contains only work that still requires action or verification.
 
 51. `DONE` The paper desk required a strict one-minute bar strictly after a signal before it could fill, and the user wants real-time K/quote behavior so a KOL's execution strength is visible. Objective: replace that anchor with a verifiable signal-minute bar-open anchor, define lookahead-safe timing, and rerun all paper fills and PnL. Evidence: commit `d108959` sets `PAPER_MARKET_SEMANTICS = signal_minute_bar_open`, selects the latest trustworthy one-minute bar at or before the signal minute, records `fillAt = leg.signalAt` and `fillBarAt = selectedBar.time`, rejects `no_bar_at_signal` without coarser/daily fallback, and allows limit-up/limit-down fills. Focused `paper-trading.test.ts` passes 57/57, `tsc --noEmit --incremental false` passes, ESLint passes, and `git diff --check` passes. Production markers `/app/msgFlowWeb/.deployed_commit` and `.deployed_verified` both equal `d10895976752c0c0339f6c00e86218a708a2bedf`; `/api/health` returns `{"status":"ok","db":"up"}`. Full replay enqueued 96 eligible channels and the queue ends `completed=100`, with no pending/failed job. Production readback: 675 current-semantics fills have 0 null bars, 0 bars after the signal and 0 fill-price/bar-open mismatches; the leaderboard for 2026-12-16 reads `monthPnl=20671.98` for rank 1. The only legacy-semantics row belongs to the excluded research/unlisted channel recorded in item 50 and does not invalidate the current active replay. Next: none.
 
+52. `VERIFY` The `/recap` real-trading leaderboard does not let readers sort by `当日盈亏`, `当月盈亏` or `累计盈亏`, and the channel name is not a route into the paper desk detail. Objective: make the three PnL columns sortable in the UI, default to `当日盈亏` descending, and make each channel name link to the existing simulated-paper detail page. Evidence: the workspace now adds `src/lib/paper-leaderboard-sort.ts` (default `dayPnl desc`, first click on a new column opens `desc`, a second click reverses it, rows are copied before sorting) and `src/components/paper-leaderboard.tsx` (sortable headers with `aria-sort`, direction icons, recomputed ranks, and channel links to `/content/{channelId}?tab=performance`); `daily-recap-report.tsx` now delegates the board to that component. Focused tests passed 9/9 (`daily-recap-leaderboard.test.ts` 4/4 and `paper-daily-leaderboard.test.ts` 5/5), `npm run typecheck:full` and ESLint both passed, and `git diff --check` is clean. Next: commit only the four item-52 Web files plus the ledger update, push Web and Trading, wait for the Actions deploy, then verify both production markers and the deployed `/recap` HTML/board link and sort controls.
+
 ## Status summary
 
 - `OPEN`: 35.
 - `IN_PROGRESS`: 40, 50.
-- `VERIFY`: 45.
+- `VERIFY`: 45, 52.
 - `DONE`: 1-34, 36-39, 41-44, 46-49, 51.
 - `BLOCKED`: none.
 - Historical items retained: 0.
