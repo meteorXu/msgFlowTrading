@@ -11,6 +11,31 @@ BACKUP_ROOT="/app/backups/trading-deploy"
 STAMP="$(date +%Y%m%d_%H%M%S)"
 
 exec 9>"$LOCK_FILE"
+
+# ---------------------------------------------------------------------------
+# 2026-12-17: production releases are CI-only.
+#
+# This script is the one place that stops services, swaps the checkout and
+# starts them again. Every hand-run path (the webhook's /deploy/manual, an
+# operator typing it from a shell) used to reach it as well. A release that
+# skips the gate - unit tests, the ledger check, the staged source - is a
+# release nobody verified, so the script now refuses unless the caller says
+# it is the GitHub Actions job.
+#
+# CI sets MSGFLOW_CI_RELEASE=1 in the `Deploy latest master on server` step.
+# If that is missing, print what to do instead of guessing:
+# ---------------------------------------------------------------------------
+if [[ "${MSGFLOW_CI_RELEASE:-}" != "1" ]]; then
+  cat >&2 <<'MSG'
+trading-deploy.sh refused: manual deployment is disabled.
+Production is released by CI only. Push to master and let the
+`Deploy Trading` workflow run, or start that workflow by hand from the
+Actions tab (workflow_dispatch). If you are the CI job and see this
+message, export MSGFLOW_CI_RELEASE=1 before calling the script.
+MSG
+  exit 3
+fi
+
 flock -n 9 || { echo "deployment already running" >&2; exit 2; }
 
 log() { printf '[trading-deploy] %s\n' "$*"; }

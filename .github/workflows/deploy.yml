@@ -47,7 +47,7 @@ jobs:
           cat > "$RUNNER_TEMP/deploy-trading.sh" <<'DEPLOY_SCRIPT'
             set -e
             test -x /app/.deploy-staging/${{ github.sha }}/deploy/trading-deploy.sh
-            SOURCE_DIR=/app/.deploy-staging/${{ github.sha }} DEPLOY_COMMIT=${{ github.sha }} /app/.deploy-staging/${{ github.sha }}/deploy/trading-deploy.sh
+            MSGFLOW_CI_RELEASE=1 SOURCE_DIR=/app/.deploy-staging/${{ github.sha }} DEPLOY_COMMIT=${{ github.sha }} /app/.deploy-staging/${{ github.sha }}/deploy/trading-deploy.sh
           DEPLOY_SCRIPT
           sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=deploy/known_hosts "$SSH_USER@$SSH_HOST" 'bash -s' < "$RUNNER_TEMP/deploy-trading.sh"
       - name: Verify runtime

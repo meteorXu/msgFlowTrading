@@ -19,7 +19,6 @@ app = Flask(__name__)
 SERVER_PATH = "/app/msgflowtrading"
 GIT_BRANCH = "master"
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "").strip()
-MANUAL_DEPLOY_TOKEN = os.environ.get("MANUAL_DEPLOY_TOKEN", "").strip()
 SYNC_TOKEN = os.environ.get("SYNC_TOKEN", "").strip()
 
 # 日志配置
@@ -49,20 +48,6 @@ def run_command(cmd, cwd=None):
         logger.warning(f"错误: {result.stderr}")
     return result.returncode == 0, result.stdout, result.stderr
 
-def deploy():
-    """Run the canonical full-stop/full-start deployment."""
-    logger.info("=" * 60)
-    logger.info("开始部署 msgflowtrading...")
-    deploy_script = os.path.join(SERVER_PATH, "deploy", "trading-deploy.sh")
-    if not os.path.isfile(deploy_script):
-        logger.error("部署脚本不存在: %s", deploy_script)
-        return False
-    success, out, err = run_command(deploy_script, cwd=SERVER_PATH)
-    if not success:
-        logger.error("部署失败: %s", err)
-        return False
-    logger.info("部署完成: %s", out)
-    return True
 @app.route('/webhook/gitlab', methods=['POST'])
 def gitlab_webhook():
     """GitLab webhook"""
@@ -80,11 +65,14 @@ def gitlab_webhook():
         logger.info(f"仓库: {data.get('project', {}).get('name_with_namespace')}")
         logger.info(f"分支: {data.get('ref')}")
 
-        # 只处理 push 事件且是 master 分支
+        # 2026-12-17: hand-triggered deploys are disabled. GitHub Actions owns
+        # the Trading release, so this webhook must never start one.
         if event_type == 'Push Hook' and data.get('ref') == f'refs/heads/{GIT_BRANCH}':
-            # 后台运行部署（避免超时）
-            threading.Thread(target=deploy, daemon=True).start()
-            return jsonify({"status": "deploying"}), 202
+            logger.info("GitHub Actions owns Trading deployment; refusing webhook deploy")
+            return jsonify({
+                "status": "handled_by_github_actions",
+                "error": "webhook deploys are disabled",
+            }), 410
 
         return jsonify({"status": "ignored"}), 200
 
@@ -141,13 +129,21 @@ def health_check():
 
 @app.route('/deploy/manual', methods=['POST'])
 def manual_deploy():
-    """手动触发部署"""
-    token = request.headers.get('X-Manual-Deploy-Token', '')
-    if not verify_token(token, MANUAL_DEPLOY_TOKEN):
-        logger.warning("Manual deploy authorization failed")
-        return jsonify({"error": "Unauthorized"}), 401
-    threading.Thread(target=deploy, daemon=True).start()
-    return jsonify({"status": "deploying"}), 202
+    """REMOVED 2026-12-17: manual deployment is disabled.
+
+    This route used to run deploy/trading-deploy.sh for any caller holding
+    MANUAL_DEPLOY_TOKEN. GitHub Actions owns the Trading release now, so a
+    second deploy path means a second set of orders the gate never saw.
+    The route stays only to answer 410 Gone, which tells a stale caller
+    exactly what happened instead of silently doing nothing.
+    """
+    logger.warning(
+        "rejected a manual deploy request: GitHub Actions owns Trading deployment"
+    )
+    return jsonify({
+        "error": "manual deployment is disabled",
+        "release": "push to master; GitHub Actions workflow `Deploy Trading`",
+    }), 410
 
 def run_sync_channels():
     """执行 channels 同步到 GitHub"""
