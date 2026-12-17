@@ -1,6 +1,6 @@
 # Project Work Queue
 
-Last reviewed: 2026-12-16 (Asia/Shanghai)
+Last reviewed: 2026-12-17 (Asia/Shanghai)
 
 This is the single acceptance queue for `E:\msgflow\msgFlowWeb` and
 `E:\msgflow\msgflowtrading`. Historical `DONE` and `HISTORICAL` records were
@@ -108,11 +108,15 @@ baseline and contains only work that still requires action or verification.
 
 45. `IN_PROGRESS` The temperature of the day was the score of a third party and nothing more, and the calls of the official service were not coordinated. Evidence: the score was `snapshot.breadth.temperature` and nothing else (`src/lib/daily-recap.ts`), and the service answers with the structure of the limit ups (`special-data/limit-up-statistics`: the seal rate, the stocks that opened the board and the promotion rate of every board level - the promotion rate is the shortest term mood of the market). The score is now the temperature refined by four explainable factors (the promotion rate, the seal rate, the height of the ladder and the share of the stocks that advanced), each bounded and each shown under the score, so the number can be read instead of believed; the base stays the temperature so the series of the days stays comparable. The quota of the service was measured on 2026-12-17: the answers carry `X-RateLimit-Limit: 15` and `X-RateLimit-Remaining`, the bucket is a token bucket of 15 that refills at about two requests a second (a burst of twenty parallel calls left 5.5 remaining and it was full again five seconds later); the daily facts cost four or five calls a day, so they are far below the limit, and the calls that are not daily (the corporate actions of every code the simulation trades - 473 codes) would not fit and go through the market dumps instead (item 40). The client now reads the budget, waits a moment when the bucket is nearly empty, and the daily facts are cached by day - and a call that fails is **not** cached as an empty answer, so a rate limit cannot leave the day without its facts. Next: deploy, read the score back and watch the budget.
 
+46. `IN_PROGRESS` The footer under the plan/intraday digest says "汇总 0 条原始消息"; determine whether the snapshot truly had no source messages or the count was dropped while assembling per-channel records. Evidence: `src/components/report-kit.tsx:155` renders `digest.sourceCount`, the generation path sets it from `candidates.length` at `src/lib/channel-digest.ts:430`, while the subscription/archive assembly path hardcodes `sourceCount: 0` at `src/lib/channel-digest.ts:669`. Production readback on 2026-12-17: the merged `channel_digest_plan` snapshot has `sourceCount=29`, `points=12` and the 12-16 15:00 through 12-17 09:30 raw window has 410 messages across 50 channels, so the session was not empty; the live page instead assembles 20 per-channel records, none of which persist a source count, and the assembly therefore replaces 29 with 0. Fix implemented: each channel summary now persists `sourceCount = items.length`; merged snapshots sum successful channel counts, `assembleDigestFromRecords` sums persisted counts for subscribed/archive views, and legacy records lacking the field render "汇总来源未统计" instead of a false 0. Tests: `tests/business/digest-assembly.test.ts` 8/8 passing, TypeScript `--noEmit` and ESLint clean; commit `c320b2d` pushed and manually deployed. Next: trigger a fresh digest and read the production source count back.
+
+47. `DONE` Production Web became unavailable after the manual deploy: `/api/health` returned 503 and the container was unhealthy. Evidence: on 2026-12-17 the host, PostgreSQL and Redis were healthy but `docker inspect msgflow-web` showed a 0-byte `DATABASE_URL`. Root cause: `/app/msgflowweb.env` held the real URL in single quotes while `deploy/debian/docker-compose.yml` also declared `DATABASE_URL: "${DATABASE_URL}"` under `environment`; compose gives `environment` precedence over `env_file`, and `scripts/deploy.py` exported only `POSTGRES_PASSWORD`, so a manual `docker compose up` expanded the line to an empty string. Recovery and proof: parsed the quoted env value, recreated the container, and observed `DATABASE_URL` at 145 bytes with `/api/health` 200 on both `127.0.0.1:3000` and `https://www.msgflow.vip`; then removed the duplicate override on the server and deliberately ran `env -u DATABASE_URL docker compose up -d --force-recreate app` (the exact failing manual path), which still produced a 145-byte URL, health 200 and a healthy container. Permanent fix: commit `887485e` removes the compose override and makes `scripts/deploy.py` fail when the runtime URL is empty or `/api/health` is not 200; `docs/AGENT_OPERATING_NOTES.md` records the cause and the readback commands. Next: none.
+
 ## Status summary
 
-- `OPEN`: 40.
-- `IN_PROGRESS`: 39.
+- `OPEN`: 35, 40.
+- `IN_PROGRESS`: 39, 43, 44, 45, 46.
 - `VERIFY`: none.
-- `DONE`: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 36, 37, 38, 41, 42.
+- `DONE`: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 36, 37, 38, 41, 42, 47.
 - `BLOCKED`: none.
 - Historical items retained: 0.
