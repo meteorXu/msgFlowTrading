@@ -221,7 +221,8 @@
       "init_time": "2026-10-17 00:00:00",
       "chat_ids": [
         {
-          "chat_id": "oc_f23f926aded997fba978458f48ca14cf"
+          "chat_id": "oc_f23f926aded997fba978458f48ca14cf",
+          "chat_group_name": "杰哥进阶"
         }
       ],
       "webhooks": [],
