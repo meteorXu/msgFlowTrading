@@ -100,10 +100,12 @@ baseline and contains only work that still requires action or verification.
 
 41. `DONE` The data of the official service has to name its source wherever it is used. Evidence: the service asks for the attribution ("按同花顺金融数据 API 的…署名", "仅对正文确实采用、来源可核实的同花顺数据署名"), and the user decided on 2026-12-17 to write "数据来源于同花顺金融数据" where the data is really used. The places that show it: the two new sections of the recap (13 竞价风向标 and 14 龙虎榜) carry the line under the table, the data note of the report names the source of these two blocks, and the fact sheet marks the three blocks so the model attributes the sentences that use them. The calendar and the corporate actions are not shown to the reader - they are the facts behind the pages - so they carry no attribution. The release `6c82371` carries it and the recap of 2026-12-16 was regenerated with it: the stored report has the data note ("竞价风向标、龙虎榜与游资席位的数据来源为同花顺金融数据"), 6 auction rows, 20 dragon tiger rows and 10 seats, and the narrative cites the source where it uses the data ("龙虎榜上常山北明净买入-3.64亿、荣联科技净买入-2.63亿、华胜天成净买入-2.54亿（来源:同花顺金融数据）"). The regression cases are in `tests/business/daily-recap-market-facts.test.ts` (the two sections carry the line, the fact sheet carries the source three times). Next: none.
 
+42. `IN_PROGRESS` The dragon tiger list showed its money in the wrong unit for the values it carries. Evidence: the section reused the money helper of the report, which writes the billions with no decimals - a seat that net bought 36.4 million was written as "0亿", which says nothing (the seats move tens and hundreds of millions, not billions). Next: a money of its own for that section - the billions with two decimals and, below one hundred million, the unit 万 - with the regression case that a smaller value never rounds to "0亿".
+
 ## Status summary
 
 - `OPEN`: 40.
-- `IN_PROGRESS`: 39.
+- `IN_PROGRESS`: 39, 42.
 - `VERIFY`: none.
 - `DONE`: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 36, 37, 38, 41.
 - `BLOCKED`: none.
