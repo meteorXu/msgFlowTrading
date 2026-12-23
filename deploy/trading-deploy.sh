@@ -106,6 +106,14 @@ restore_failed_deploy() {
         return "$rc"
       fi
     fi
+    if (( MEMORY_DROPIN_TOUCHED == 1 )); then
+      if (( OLD_MEMORY_DROPIN == 1 )); then
+        mkdir -p "$MEMORY_DROPIN_DIR" >/dev/null 2>&1 || true
+        install -m 644 -o root -g root "$MEMORY_DROPIN_BACKUP" "$MEMORY_DROPIN" >/dev/null 2>&1 || true
+      else
+        rm -f "$MEMORY_DROPIN" >/dev/null 2>&1 || true
+      fi
+    fi
     if [[ -e "$STATE_BACKUP/.deployed_commit" ]]; then
       cp -a "$STATE_BACKUP/.deployed_commit" "$APP_DIR/.deployed_commit" || {
         log "ERROR: deployment marker rollback failed; services will remain stopped"
@@ -131,6 +139,12 @@ trap 'rc=$?; if (( rc != 0 && DEPLOY_OK == 0 )); then restore_failed_deploy "$rc
 
 DEPENDENCY_SOURCE="$APP_DIR"
 if [[ -n "$SOURCE_DIR" ]]; then DEPENDENCY_SOURCE="$SOURCE_DIR"; fi
+
+MEMORY_DROPIN_DIR="/etc/systemd/system/${SERVICE}.d"
+MEMORY_DROPIN="$MEMORY_DROPIN_DIR/10-memory.conf"
+MEMORY_DROPIN_BACKUP="$STATE_BACKUP/10-memory.conf"
+OLD_MEMORY_DROPIN=0
+MEMORY_DROPIN_TOUCHED=0
 if [[ -f "$DEPENDENCY_SOURCE/requirements.txt" ]]; then
   log "installing and verifying Python dependencies before stopping services"
   if ! python3 -m pip install --break-system-packages --disable-pip-version-check --no-input -r "$DEPENDENCY_SOURCE/requirements.txt" >>"$STATE_BACKUP/pip-install.log" 2>&1; then
@@ -152,6 +166,11 @@ rsync -a "${RUNTIME_SOURCE_EXCLUDES[@]}" "$APP_DIR/" "$RUNTIME_SOURCE_BACKUP/" |
 if [[ -e "$APP_DIR/.deployed_commit" ]]; then
   cp -a "$APP_DIR/.deployed_commit" "$STATE_BACKUP/.deployed_commit" || \
     die "could not back up deployment marker"
+fi
+if [[ -e "$MEMORY_DROPIN" ]]; then
+  cp -a "$MEMORY_DROPIN" "$MEMORY_DROPIN_BACKUP" || \
+    die "could not back up memory drop-in"
+  OLD_MEMORY_DROPIN=1
 fi
 
 log "stopping services"
@@ -216,7 +235,29 @@ fi
 
 chmod 600 "$APP_DIR/.env" 2>/dev/null || true
 chown -R root:root "$APP_DIR"
+
+# Install the worker memory cap as a systemd drop-in.  The directory may also
+# contain env.conf; never read, print, replace or remove those sibling files.
+MEMORY_DROPIN_SOURCE="$DEPENDENCY_SOURCE/deploy/systemd/msgflow-dynamic-worker.service.d/10-memory.conf"
+test -f "$MEMORY_DROPIN_SOURCE" || die "memory drop-in source is missing: $MEMORY_DROPIN_SOURCE"
+mkdir -p "$MEMORY_DROPIN_DIR"
+MEMORY_DROPIN_TOUCHED=1
+install -m 644 -o root -g root "$MEMORY_DROPIN_SOURCE" "/etc/systemd/system/${SERVICE}.d/10-memory.conf.new" || \
+  die "could not stage worker memory drop-in"
+test -s "/etc/systemd/system/${SERVICE}.d/10-memory.conf.new" || \
+  die "staged worker memory drop-in is empty"
+mv -f "/etc/systemd/system/${SERVICE}.d/10-memory.conf.new" "$MEMORY_DROPIN" || \
+  die "could not promote worker memory drop-in"
 systemctl daemon-reload
+memory_high="$(systemctl show "$SERVICE" -p MemoryHigh --value)"
+memory_max="$(systemctl show "$SERVICE" -p MemoryMax --value)"
+if [[ -z "$memory_high" || "$memory_high" == "infinity" ]]; then
+  die "MemoryHigh is unbounded for $SERVICE: ${memory_high:-unset}"
+fi
+if [[ -z "$memory_max" || "$memory_max" == "infinity" ]]; then
+  die "MemoryMax is unbounded for $SERVICE: ${memory_max:-unset}"
+fi
+log "memory limits active: MemoryHigh=$memory_high MemoryMax=$memory_max"
 systemctl start "$WEBHOOK_SERVICE" "$SERVICE"
 sleep 8
 systemctl is-active --quiet "$SERVICE" || { journalctl -u "$SERVICE" -n 80 --no-pager; die "$SERVICE failed"; }

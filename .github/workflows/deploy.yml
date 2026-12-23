@@ -60,6 +60,11 @@ jobs:
             set -e
             systemctl is-active --quiet msgflow-dynamic-worker.service
             systemctl is-active --quiet msgflow-webhook.service
+            memory_high="$(systemctl show msgflow-dynamic-worker.service -p MemoryHigh --value)"
+            memory_max="$(systemctl show msgflow-dynamic-worker.service -p MemoryMax --value)"
+            test -n "$memory_high" && test "$memory_high" != "infinity"
+            test -n "$memory_max" && test "$memory_max" != "infinity"
+            test "MemoryMax=$memory_max" = "MemoryMax=1342177280"
             test "$(cat /app/msgflowtrading/.deployed_commit)" = "${{ github.sha }}"
             for file in channel_config_sync.py content_filter.py message_parser.py msgflowtrading.py msgflow_worker.py ocr_retry_pipeline.py; do
               cmp -s "/app/.deploy-staging/${{ github.sha }}/$file" "/app/msgflowtrading/$file"
