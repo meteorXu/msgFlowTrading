@@ -88,6 +88,43 @@ MINIMAX_OCR_DEFAULT_ENDPOINT = "https://api.minimax.cn/anthropic/v1/messages"
 MINIMAX_OCR_ENDPOINT = os.environ.get("MINIMAX_OCR_ENDPOINT", MINIMAX_OCR_DEFAULT_ENDPOINT)
 MINIMAX_OCR_TIMEOUT_SEC = int(os.environ.get("MINIMAX_OCR_TIMEOUT_SEC", "90"))
 
+DEFAULT_ANYTOKENS_OCR_ENDPOINT = "https://anytokens.cc/v1/chat/completions"
+DEFAULT_ANYTOKENS_OCR_MODEL = "MiniMax-M3.1-Flash"
+ANYTOKENS_OCR_API_KEY = os.environ.get("ANYTOKENS_OCR_API_KEY", "")
+ANYTOKENS_OCR_ENDPOINT = os.environ.get("ANYTOKENS_OCR_ENDPOINT", DEFAULT_ANYTOKENS_OCR_ENDPOINT)
+ANYTOKENS_OCR_MODEL = os.environ.get("ANYTOKENS_OCR_MODEL", DEFAULT_ANYTOKENS_OCR_MODEL)
+ANYTOKENS_OCR_TIMEOUT_SEC = int(os.environ.get("ANYTOKENS_OCR_TIMEOUT_SEC", "60"))
+
+VERIFIED_VISION_MODELS = {
+    "minimax-m3",
+    "minimax-m3.1-flash",
+    "minimax-m4",
+    "deepseek-v4-flash",
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-1017",
+    "glm-5.3-flash",
+    "glm-5.4",
+    "kimi-k3",
+    "kimi-k3.1-pro",
+    "qwen3.8-max",
+    "qwen4-max",
+    "hy4std",
+}
+
+_LEGACY_VISION_PATTERNS = (
+    re.compile(r"^glm-.*(vl|vision|4v)", re.I),
+    re.compile(r"qwen.*-?vl", re.I),
+    re.compile(r"qwen2-vl", re.I),
+    re.compile(r"deepseek.*(vl|vision)", re.I),
+)
+
+
+def _is_vision_model(model):
+    normalized = str(model or "").strip().lower()
+    if normalized in VERIFIED_VISION_MODELS:
+        return True
+    return any(pattern.search(normalized) for pattern in _LEGACY_VISION_PATTERNS)
+
 # 本机代理地址 —— 不允许作为 OCR 端点（代理随时会关）。
 # 命中就换回直连默认端点，并记一条日志说明为什么换了。
 MINIMAX_OCR_BLOCKED_PROXY_HOSTS = ("39.99.128.225",)
@@ -461,6 +498,11 @@ _ENV_FILE_NAMES = (
 )
 
 _ENV_KEYS_TO_IMPORT = {
+    "ANYTOKENS_OCR_API_KEY",
+    "ANYTOKENS_OCR_ENDPOINT",
+    "ANYTOKENS_OCR_MODEL",
+    "ANYTOKENS_OCR_TIMEOUT_SEC",
+    "LLM_FIRST_FALLBACK_API_KEY",
     "SILICONFLOW_API_KEY",
     "SiliconFlow_API_KEY",
     "SILICONFLOW_API_KEYS",
@@ -574,6 +616,7 @@ def _load_runtime_tunables():
     global OCR_AISTUDIO_MAX_WORKERS, OCR_MINIMAX_MAX_WORKERS
     global AISTUDIO_OCR_JOB_URL, AISTUDIO_OCR_MODEL, AISTUDIO_OCR_DAILY_PAGE_LIMIT, AISTUDIO_OCR_POLL_SEC
     global MINIMAX_OCR_API_KEY, MINIMAX_OCR_MODEL, MINIMAX_OCR_ENDPOINT, MINIMAX_OCR_TIMEOUT_SEC
+    global ANYTOKENS_OCR_API_KEY, ANYTOKENS_OCR_ENDPOINT, ANYTOKENS_OCR_MODEL, ANYTOKENS_OCR_TIMEOUT_SEC
     if _tunables_loaded:
         return
     _load_env_files_once()
@@ -628,6 +671,10 @@ def _load_runtime_tunables():
     MINIMAX_OCR_MODEL = os.environ.get("MINIMAX_OCR_MODEL", MINIMAX_OCR_MODEL) or MINIMAX_OCR_MODEL
     MINIMAX_OCR_ENDPOINT = os.environ.get("MINIMAX_OCR_ENDPOINT", MINIMAX_OCR_ENDPOINT) or MINIMAX_OCR_ENDPOINT
     MINIMAX_OCR_TIMEOUT_SEC = _i("MINIMAX_OCR_TIMEOUT_SEC", MINIMAX_OCR_TIMEOUT_SEC)
+    ANYTOKENS_OCR_API_KEY = os.environ.get("ANYTOKENS_OCR_API_KEY", ANYTOKENS_OCR_API_KEY) or ANYTOKENS_OCR_API_KEY
+    ANYTOKENS_OCR_ENDPOINT = os.environ.get("ANYTOKENS_OCR_ENDPOINT", ANYTOKENS_OCR_ENDPOINT) or ANYTOKENS_OCR_ENDPOINT
+    ANYTOKENS_OCR_MODEL = os.environ.get("ANYTOKENS_OCR_MODEL", ANYTOKENS_OCR_MODEL) or ANYTOKENS_OCR_MODEL
+    ANYTOKENS_OCR_TIMEOUT_SEC = _i("ANYTOKENS_OCR_TIMEOUT_SEC", ANYTOKENS_OCR_TIMEOUT_SEC)
     _sync_provider_lane_semaphores()
     SILICONFLOW_OCR_PROMPT = os.environ.get("SILICONFLOW_OCR_PROMPT", SILICONFLOW_OCR_PROMPT) or SILICONFLOW_OCR_PROMPT
     OCR_PRIMARY_EMPTY_FALLBACK = os.environ.get("OCR_PRIMARY_EMPTY_FALLBACK",
@@ -642,6 +689,10 @@ def _candidate_env_paths():
     for root in (BASE_DIR, BASE_DIR.parent / "msgFlowWeb"):
         for name in _ENV_FILE_NAMES:
             paths.append(root / name)
+    # Production web env lives at /app/msgflowweb.env, a sibling of both
+    # /app/msgFlowWeb and /app/msgflowtrading. Keep it last so a local .env can
+    # still override it when running from a checkout.
+    paths.append(BASE_DIR.parent / "msgflowweb.env")
     return paths
 
 
@@ -1012,6 +1063,23 @@ def _get_minimax_api_token():
 def _has_minimax_key_source() -> bool:
     try:
         return bool(_get_minimax_api_token())
+    except Exception:
+        return False
+
+
+def _get_anytokens_api_token():
+    _load_runtime_tunables()
+    token = (ANYTOKENS_OCR_API_KEY or os.environ.get("LLM_FIRST_FALLBACK_API_KEY", "")).strip()
+    if token:
+        return token
+    _load_env_files_once()
+    _env_name, value = _read_key_from_env(("ANYTOKENS_OCR_API_KEY", "LLM_FIRST_FALLBACK_API_KEY"))
+    return value
+
+
+def _has_anytokens_key_source() -> bool:
+    try:
+        return bool(_get_anytokens_api_token())
     except Exception:
         return False
 
@@ -2612,6 +2680,107 @@ def _is_provider_content_rejection(exc) -> bool:
     return "sensitive" in text or "1026" in text
 
 
+def _call_anytokens_ocr(raw_bytes, message_id, task_tid, base_event, reason, stage="fallback"):
+    """Call AnyTokens OpenAI-compatible OCR endpoint as the final fallback."""
+    _load_runtime_tunables()
+    api_key = _get_anytokens_api_token()
+    model = ANYTOKENS_OCR_MODEL
+    url = ANYTOKENS_OCR_ENDPOINT
+    if not _is_vision_model(model):
+        _ocr_event(base_event(stage=stage, provider="anytokens", model=model,
+                              status="disabled", fallback_reason=reason,
+                              error_code="model_not_vision_capable"))
+        _ocr_log(f"[msg_id={message_id}] anytokens {stage} refused non-vision model {model}",
+                 "WARN", task_tid)
+        return None
+    if not api_key:
+        _ocr_event(base_event(stage=stage, provider="anytokens", model=model,
+                              status="disabled", fallback_reason=reason,
+                              error_code="ANYTOKENS_OCR_API_KEY not configured"))
+        return None
+
+    prompt = "??????????????????????????????"
+    _ocr_event(base_event(stage=stage, provider="anytokens", model=model,
+                          status="start", fallback_reason=reason))
+    t0 = _time.perf_counter()
+    try:
+        image_b64 = base64.b64encode(raw_bytes).decode("ascii")
+        payload = {
+            "model": model,
+            "temperature": 0,
+            "max_tokens": 4096,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
+                    {"type": "text", "text": prompt},
+                ],
+            }],
+        }
+        resp = requests.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=ANYTOKENS_OCR_TIMEOUT_SEC,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(f"anytokens HTTP {resp.status_code}: {resp.text[:300]}")
+        j = resp.json()
+        choice = (j.get("choices") or [{}])[0]
+        content = (choice.get("message") or {}).get("content")
+        if isinstance(content, list):
+            text = "".join(
+                block.get("text", "") if isinstance(block, dict) else str(block)
+                for block in content
+            ).strip()
+        elif isinstance(content, str):
+            text = content.strip()
+        else:
+            text = str((j.get("data") or {}).get("text") or "").strip()
+        latency_ms = int((_time.perf_counter() - t0) * 1000)
+        cleaned = _clean_ocr_text(text)
+        verdict = _classify_ocr_text(cleaned)
+        if verdict == "good":
+            _increment_llm_count()
+            _ocr_event(base_event(stage=stage, provider="anytokens", model=model,
+                                  latency_ms=latency_ms, status="success", verdict=verdict,
+                                  output_len=len(cleaned), text_preview=cleaned[:200],
+                                  fallback_reason=reason))
+            _ocr_log(f"[msg_id={message_id}] anytokens {stage} success len={len(cleaned)} "
+                     f"time={latency_ms}ms", task_tid=task_tid)
+            return cleaned
+        if verdict == "empty":
+            _ocr_event(base_event(stage=stage, provider="anytokens", model=model,
+                                  latency_ms=latency_ms, status="no_text", verdict=verdict,
+                                  output_len=0, fallback_reason=reason))
+            return NO_TEXT
+        _ocr_event(base_event(stage=stage, provider="anytokens", model=model,
+                              latency_ms=latency_ms, status="reject", verdict=verdict,
+                              output_len=len(cleaned), text_preview=cleaned[:200],
+                              fallback_reason=reason))
+        return None
+    except requests.exceptions.Timeout:
+        latency_ms = int((_time.perf_counter() - t0) * 1000)
+        _ocr_event(base_event(stage=stage, provider="anytokens", model=model,
+                              latency_ms=latency_ms, status="timeout",
+                              fallback_reason=reason,
+                              error_code=f"timeout>{ANYTOKENS_OCR_TIMEOUT_SEC}s"))
+        _ocr_log(f"[msg_id={message_id}] anytokens {stage} timeout", "ERROR", task_tid)
+        return _OCR_RETRY_LATER
+    except Exception as exc:
+        latency_ms = int((_time.perf_counter() - t0) * 1000)
+        detail = f"{type(exc).__name__}: {exc}"
+        _ocr_event(base_event(stage=stage, provider="anytokens", model=model,
+                              latency_ms=latency_ms, status="error",
+                              fallback_reason=reason, error_code=detail[:200]))
+        _ocr_log(f"[msg_id={message_id}] anytokens {stage} failed: {detail}",
+                 "ERROR", task_tid)
+        return _OCR_RETRY_LATER
+
+
 def _call_minimax_ocr(raw_bytes, message_id, task_tid, base_event, reason, stage="fallback"):
     """调用 MiniMax-M3 OCR（OpenAI 兼容 /v1/chat/completions 接口）"""
     _load_runtime_tunables()
@@ -3304,7 +3473,20 @@ def _ocr_one(args, task_tid=None, ctx=None):
 
     provider_order = _resolve_primary_provider_order(img_hash, message_id=message_id, ctx=ctx)
     if not provider_order:
-        return (message_id, None)
+        raw = None
+        try:
+            raw = base64.b64decode(b64_data, validate=False)
+        except Exception as exc:
+            _ocr_log(f"{msg_tag} image decode failed: {exc}", "ERROR", task_tid)
+            return (message_id, None)
+        fallback_text = _call_anytokens_ocr(
+            raw, message_id, task_tid, base_event, "no_primary_provider", stage="fallback"
+        )
+        if fallback_text not in (None, _OCR_RETRY_LATER, NO_TEXT):
+            return (message_id, fallback_text)
+        if fallback_text == NO_TEXT:
+            return (message_id, NO_TEXT)
+        return (message_id, _OCR_RETRY_LATER if fallback_text == _OCR_RETRY_LATER else None)
 
     if len(provider_order) > 1:
         _ocr_log(f"{msg_tag} primary provider order={' > '.join(provider_order)}", task_tid=task_tid)
@@ -3390,6 +3572,18 @@ def _ocr_one(args, task_tid=None, ctx=None):
                 f"{msg_tag} siliconflow rejected/truncated on {provider}; skipping remaining siliconflow slots",
                 task_tid=task_tid,
             )
+
+    raw = _get_raw_bytes()
+    if raw is not None:
+        fallback_text = _call_anytokens_ocr(
+            raw, message_id, task_tid, base_event, "all_primary_providers_failed", stage="fallback"
+        )
+        if fallback_text not in (None, _OCR_RETRY_LATER, NO_TEXT):
+            return (message_id, fallback_text)
+        if fallback_text == NO_TEXT:
+            return (message_id, NO_TEXT)
+        if fallback_text == _OCR_RETRY_LATER:
+            saw_retry_later = True
 
     if saw_retry_later:
         return (message_id, _OCR_RETRY_LATER)
@@ -3539,7 +3733,15 @@ def _ocr_one_minimax_only(args, task_tid=None, ctx=None):
         return (message_id, None)
 
     if not _has_minimax_key_source():
-        return (message_id, _OCR_RETRY_LATER)
+        text = _call_anytokens_ocr(
+            raw,
+            message_id,
+            task_tid,
+            base_event,
+            "failed_queue_minimax_missing",
+            stage="failed_queue",
+        )
+        return (message_id, text)
 
     text = _call_minimax_ocr(
         raw,
@@ -3549,6 +3751,15 @@ def _ocr_one_minimax_only(args, task_tid=None, ctx=None):
         "failed_queue_minimax_only",
         stage="failed_queue",
     )
+    if text in (None, _OCR_RETRY_LATER):
+        text = _call_anytokens_ocr(
+            raw,
+            message_id,
+            task_tid,
+            base_event,
+            "failed_queue_minimax_failed",
+            stage="failed_queue",
+        )
     return (message_id, text)
 
 

@@ -443,5 +443,181 @@ class OcrEngineFallbackTests(unittest.TestCase):
         mock_minimax.assert_not_called()
 
 
+    @patch("ocr_engine._increment_llm_count")
+    @patch("ocr_engine._ocr_log")
+    @patch("ocr_engine._ocr_event")
+    @patch("ocr_engine._load_runtime_tunables")
+    @patch("ocr_engine._get_anytokens_api_token", return_value="any-token")
+    @patch("ocr_engine.ANYTOKENS_OCR_ENDPOINT", "https://anytokens.test/v1/chat/completions")
+    @patch("ocr_engine.ANYTOKENS_OCR_MODEL", "MiniMax-M3.1-Flash")
+    @patch("ocr_engine.requests.post")
+    def test_call_anytokens_ocr_sends_base64_image_and_parses_content_blocks(
+        self,
+        mock_post,
+        _mock_token,
+        _mock_load_runtime_tunables,
+        _mock_ocr_event,
+        _mock_ocr_log,
+        _mock_increment_llm_count,
+    ):
+        response = Mock()
+        response.status_code = 200
+        response.json.return_value = {
+            "choices": [{
+                "message": {"content": [{"type": "text", "text": "MSGFLOW 7391"}]}
+            }]
+        }
+        mock_post.return_value = response
+
+        result = ocr_engine._call_anytokens_ocr(
+            b"\xff\xd8\xff",
+            "msg-any",
+            None,
+            lambda **fields: fields,
+            "all_primary_providers_failed",
+        )
+
+        self.assertEqual(result, "MSGFLOW 7391")
+        call = mock_post.call_args
+        self.assertEqual(call.args[0], "https://anytokens.test/v1/chat/completions")
+        self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer any-token")
+        payload = call.kwargs["json"]
+        self.assertEqual(payload["model"], "MiniMax-M3.1-Flash")
+        self.assertIn("data:image/jpeg;base64,/9j/", str(payload["messages"]))
+
+    @patch("ocr_engine._increment_llm_count")
+    @patch("ocr_engine._ocr_log")
+    @patch("ocr_engine._ocr_event")
+    @patch("ocr_engine._load_runtime_tunables")
+    @patch("ocr_engine._get_anytokens_api_token", return_value="any-token")
+    @patch("ocr_engine.ANYTOKENS_OCR_MODEL", "deepseek-v4-pro")
+    @patch("ocr_engine.requests.post")
+    def test_call_anytokens_ocr_refuses_text_only_model(
+        self,
+        mock_post,
+        _mock_token,
+        _mock_load_runtime_tunables,
+        _mock_ocr_event,
+        _mock_ocr_log,
+        _mock_increment_llm_count,
+    ):
+        result = ocr_engine._call_anytokens_ocr(
+            b"\xff\xd8\xff",
+            "msg-any",
+            None,
+            lambda **fields: fields,
+            "all_primary_providers_failed",
+        )
+        self.assertIsNone(result)
+        mock_post.assert_not_called()
+
+    def test_vision_model_registry_matches_web_capabilities(self):
+        for model in [
+            "MiniMax-M3",
+            "MiniMax-M3.1-Flash",
+            "MiniMax-M4",
+            "deepseek-v4-flash",
+            "deepseek-v4.1-flash",
+            "deepseek-v4.1-flash-1017",
+            "glm-5.3-flash",
+            "glm-5.4",
+            "kimi-k3",
+            "kimi-k3.1-pro",
+            "minimax-m3",
+            "minimax-m3.1-flash",
+            "minimax-m4",
+            "qwen3.8-max",
+            "qwen4-max",
+            "hy4std",
+        ]:
+            self.assertTrue(ocr_engine._is_vision_model(model), model)
+        for model in ["deepseek-v4-pro", "glm-5.3", "deepseek-flash"]:
+            self.assertFalse(ocr_engine._is_vision_model(model), model)
+
+    @patch("ocr_engine._call_anytokens_ocr", return_value="anytokens text")
+    @patch("ocr_engine._run_minimax_primary", return_value=None)
+    @patch("ocr_engine._run_aistudio_primary", return_value=None)
+    @patch("ocr_engine._run_siliconflow_primary", return_value=None)
+    @patch("ocr_engine._find_siliconflow_account", return_value=None)
+    @patch("ocr_engine._resolve_primary_provider_order", return_value=["minimax", "aistudio", "sf-1"])
+    @patch("ocr_engine._has_siliconflow_key_source", return_value=False)
+    @patch("ocr_engine._should_split_long_image", return_value=False)
+    @patch("ocr_engine._cache_get", return_value=None)
+    @patch("ocr_engine._image_meta", return_value=(3, 100, 200))
+    @patch("ocr_engine._image_sha256", return_value="abc123")
+    @patch("ocr_engine._resolve_b64", return_value="YQ==")
+    @patch("ocr_engine._ocr_log")
+    @patch("ocr_engine._load_runtime_tunables")
+    def test_main_queue_falls_back_to_anytokens_after_all_primary_providers_fail(
+        self,
+        _mock_load_runtime_tunables,
+        _mock_ocr_log,
+        _mock_resolve_b64,
+        _mock_sha,
+        _mock_meta,
+        _mock_cache_get,
+        _mock_should_split,
+        _mock_has_sf,
+        _mock_provider_order,
+        _mock_find_sf,
+        mock_siliconflow,
+        mock_aistudio,
+        mock_minimax,
+        mock_anytokens,
+    ):
+        message_id, text = ocr_engine._ocr_one(("input", "msg-any-main"), ctx={"image_key": "img-any-main"})
+        self.assertEqual(message_id, "msg-any-main")
+        self.assertEqual(text, "anytokens text")
+        mock_minimax.assert_called_once()
+        mock_anytokens.assert_called_once()
+
+    @patch("ocr_engine._call_anytokens_ocr", return_value="anytokens no-primary text")
+    @patch("ocr_engine._resolve_primary_provider_order", return_value=[])
+    @patch("ocr_engine._should_split_long_image", return_value=False)
+    @patch("ocr_engine._cache_get", return_value=None)
+    @patch("ocr_engine._image_meta", return_value=(3, 100, 200))
+    @patch("ocr_engine._image_sha256", return_value="abc123")
+    @patch("ocr_engine._resolve_b64", return_value="YQ==")
+    @patch("ocr_engine._ocr_log")
+    @patch("ocr_engine._load_runtime_tunables")
+    def test_main_queue_uses_anytokens_when_no_primary_provider_is_available(
+        self,
+        _mock_load_runtime_tunables,
+        _mock_ocr_log,
+        _mock_resolve_b64,
+        _mock_sha,
+        _mock_meta,
+        _mock_cache_get,
+        _mock_should_split,
+        _mock_provider_order,
+        mock_anytokens,
+    ):
+        message_id, text = ocr_engine._ocr_one(("input", "msg-any-no-primary"), ctx={"image_key": "img-any-no-primary"})
+        self.assertEqual(message_id, "msg-any-no-primary")
+        self.assertEqual(text, "anytokens no-primary text")
+        mock_anytokens.assert_called_once()
+
+    @patch("ocr_engine._call_anytokens_ocr", return_value="anytokens failed-queue text")
+    @patch("ocr_engine._has_minimax_key_source", return_value=False)
+    @patch("ocr_engine._image_meta", return_value=(3, 100, 200))
+    @patch("ocr_engine._image_sha256", return_value="abc123")
+    @patch("ocr_engine._resolve_b64", return_value="YQ==")
+    @patch("ocr_engine._load_runtime_tunables")
+    def test_failed_queue_falls_back_to_anytokens_without_minimax_key(
+        self,
+        _mock_load_runtime_tunables,
+        _mock_resolve_b64,
+        _mock_sha,
+        _mock_meta,
+        _mock_has_minimax,
+        mock_anytokens,
+    ):
+        message_id, text = ocr_engine._ocr_one_minimax_only(
+            ("input", "msg-any-queue"), ctx={"image_key": "img-any-queue"}
+        )
+        self.assertEqual(message_id, "msg-any-queue")
+        self.assertEqual(text, "anytokens failed-queue text")
+        mock_anytokens.assert_called_once()
+
 if __name__ == "__main__":
     unittest.main()
